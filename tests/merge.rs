@@ -594,11 +594,16 @@ fn a_patch_that_introduces_a_banner_is_refused() {
             ..bare("evade")
         },
     );
-    let err = format!("{}", refused.expect_err("introducing a banner must be refused"));
+    let err = format!(
+        "{}",
+        refused.expect_err("introducing a banner must be refused")
+    );
     assert!(err.contains("BANNER"), "the class is named: {err}");
     assert!(err.contains("SUPERSEDED"), "the word that fired: {err}");
 
-    let after = store::get(&conn, "evade").unwrap().expect("the row survives");
+    let after = store::get(&conn, "evade")
+        .unwrap()
+        .expect("the row survives");
     assert_eq!(
         after.body, "A real claim, one per line.",
         "a refused patch writes nothing"
@@ -616,7 +621,11 @@ fn a_patch_that_introduces_a_banner_is_refused() {
             ..bare("evade")
         },
     );
-    assert!(forced.is_ok(), "force must still override: {:?}", forced.err());
+    assert!(
+        forced.is_ok(),
+        "force must still override: {:?}",
+        forced.err()
+    );
 }
 
 /// The other half of the introduction rule: a row that ALREADY carries a banner must remain
@@ -641,7 +650,11 @@ fn a_row_that_already_carries_a_banner_can_be_patched_clean() {
             ..Default::default()
         },
     );
-    assert!(bannered.is_ok(), "pre-existing rot, forced: {:?}", bannered.err());
+    assert!(
+        bannered.is_ok(),
+        "pre-existing rot, forced: {:?}",
+        bannered.err()
+    );
 
     let cleaned = common::merge_now(
         &conn,

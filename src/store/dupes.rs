@@ -146,6 +146,21 @@ pub fn plan(conn: &Connection, pairs: &[DupePair]) -> Result<MergePlan> {
             out.refused.push(refusal(pair, pair.class));
             continue;
         }
+        let gate = supersession(conn, pair)?.or(signals_disagree(conn, pair)?);
+        if let Some(reason) = gate {
+            let (ka, kb) = if pair.key_a <= pair.key_b {
+                (pair.key_a.clone(), pair.key_b.clone())
+            } else {
+                (pair.key_b.clone(), pair.key_a.clone())
+            };
+            out.refused.push(Refusal {
+                key_a: ka,
+                key_b: kb,
+                class: Class::Duplicate,
+                reason,
+            });
+            continue;
+        }
         let a = slot(&mut ids, &mut parent, &pair.key_a);
         let b = slot(&mut ids, &mut parent, &pair.key_b);
         let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
@@ -232,54 +247,78 @@ fn refusal(pair: &DupePair, class: Class) -> Refusal {
     }
 }
 
+
 fn keeper(conn: &Connection, a: &str, b: &str) -> Result<(String, String, String)> {
-    let (edges_a, visits_a, created_a) = evidence(conn, a)?;
-    let (edges_b, visits_b, created_b) = evidence(conn, b)?;
-    let keep_a = if (edges_a, visits_a) != (edges_b, visits_b) {
-        (edges_a, visits_a) > (edges_b, visits_b)
-    } else if created_a != created_b {
-        created_a < created_b
-    } else {
-        a < b
-    };
-    let (keep, absorb, reason) = if keep_a {
+    let a_ev = evidence(conn, a)?;
+    let b_ev = evidence(conn, b)?;
+    let (keep, absorb, reason) = if a_ev.updated != b_ev.updated {
+        let a_later = a_ev.updated > b_ev.updated;
         (
-            a,
-            b,
-            if edges_a != edges_b {
-                format!("more inbound references ({edges_a} vs {edges_b})")
-            } else if visits_a != visits_b {
-                format!("more reads ({visits_a} vs {visits_b} visits)")
-            } else if created_a != created_b {
-                format!("older ({created_a} vs {created_b})")
-            } else {
-                "tie: the lexicographically smaller key".to_string()
-            },
+            if a_later { a } else { b },
+            if a_later { b } else { a },
+            format!(
+                "later `updated` ({} vs {}): the later row is usually the repaired one",
+                if a_later { &a_ev.updated } else { &b_ev.updated },
+                if a_later { &b_ev.updated } else { &a_ev.updated },
+            ),
+        )
+    } else if a_ev.edges != b_ev.edges {
+        let a_more = a_ev.edges > b_ev.edges;
+        (
+            if a_more { a } else { b },
+            if a_more { b } else { a },
+            format!(
+                "same `updated`, so inbound references are a fair tiebreak ({} vs {})",
+                if a_more { a_ev.edges } else { b_ev.edges },
+                if a_more { b_ev.edges } else { a_ev.edges },
+            ),
+        )
+    } else if a_ev.visits != b_ev.visits {
+        let a_more = a_ev.visits > b_ev.visits;
+        (
+            if a_more { a } else { b },
+            if a_more { b } else { a },
+            format!(
+                "more reads ({} vs {} visits)",
+                if a_more { a_ev.visits } else { b_ev.visits },
+                if a_more { b_ev.visits } else { a_ev.visits },
+            ),
+        )
+    } else if a_ev.created != b_ev.created {
+        let a_older = a_ev.created < b_ev.created;
+        (
+            if a_older { a } else { b },
+            if a_older { b } else { a },
+            format!(
+                "older ({}) and every stronger signal tied",
+                if a_older { &a_ev.created } else { &b_ev.created },
+            ),
         )
     } else {
         (
-            b,
-            a,
-            if edges_b != edges_a {
-                format!("more inbound references ({edges_b} vs {edges_a})")
-            } else if visits_b != visits_a {
-                format!("more reads ({visits_b} vs {visits_a} visits)")
-            } else if created_b != created_a {
-                format!("older ({created_b} vs {created_a})")
-            } else {
-                "tie: the lexicographically smaller key".to_string()
-            },
+            if a < b { a } else { b },
+            if a < b { b } else { a },
+            "tie: the lexicographically smaller key".to_string(),
         )
     };
     Ok((keep.to_string(), absorb.to_string(), reason))
 }
 
-fn evidence(conn: &Connection, key: &str) -> Result<(i64, i64, String)> {
-    let (visits, created): (i64, String) = conn
+#[derive(Debug, Clone)]
+struct Evidence {
+    edges: i64,
+    visits: i64,
+    created: String,
+    updated: String,
+    text: String,
+}
+
+fn evidence(conn: &Connection, key: &str) -> Result<Evidence> {
+    let (visits, created, updated, title, body): (i64, String, String, String, String) = conn
         .query_row(
-            "SELECT visits, created FROM memory WHERE key = ?1",
+            "SELECT visits, created, updated, title, body FROM memory WHERE key = ?1",
             rusqlite::params![key],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .map_err(|e| match e {
             rusqlite::Error::QueryReturnedNoRows => Error::NotFound(key.to_string()),
@@ -290,7 +329,129 @@ fn evidence(conn: &Connection, key: &str) -> Result<(i64, i64, String)> {
         rusqlite::params![key],
         |r| r.get(0),
     )?;
-    Ok((edges, visits, created))
+    Ok(Evidence {
+        edges,
+        visits,
+        created,
+        updated,
+        text: format!("{title}\n{body}"),
+    })
+}
+
+/// How current a row is, from the words it carries. A revision marker outranks every count:
+/// a supersession pair is never a merge (there is nothing to integrate, only a row to delete).
+fn revision_rank(text: &str) -> Option<(u32, String)> {
+    let t = text.to_lowercase();
+    if t.contains("superseded") || t.contains("retracted") || t.contains("obsolete") {
+        return Some((0, "names itself superseded".to_string()));
+    }
+    if t.contains("verbatim") {
+        return Some((1, "a verbatim capture".to_string()));
+    }
+    let mut best: Option<(u32, String)> = if t.contains("mirror") {
+        Some((2, "a mirror".to_string()))
+    } else {
+        None
+    };
+    let tokens: Vec<&str> = t
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    for (i, tok) in tokens.iter().enumerate() {
+        if *tok == "rev" || *tok == "revision" {
+            if let Some(next) = tokens.get(i + 1) {
+                if let Ok(n) = next.parse::<u32>() {
+                    let rank = 2 + n;
+                    if best.as_ref().map(|(r, _)| rank > *r).unwrap_or(true) {
+                        best = Some((rank, format!("revision {n}")));
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+fn cites(ev: &Evidence, key: &str) -> bool {
+    ev.text.contains(&format!("[[{key}]]"))
+}
+
+fn ordered_keys(pair: &DupePair) -> (&str, &str) {
+    if pair.key_a <= pair.key_b {
+        (&pair.key_a, &pair.key_b)
+    } else {
+        (&pair.key_b, &pair.key_a)
+    }
+}
+
+/// A pair whose rows name revisions of one record is a SUPERSESSION: the plan must refuse it and
+/// name the direction, because the act is "delete the superseded one", never "merge two revisions".
+fn supersession(conn: &Connection, pair: &DupePair) -> Result<Option<String>> {
+    let (lo_key, hi_key) = ordered_keys(pair);
+    let lo = evidence(conn, lo_key)?;
+    let hi = evidence(conn, hi_key)?;
+    let lo_rank = revision_rank(&lo.text);
+    let hi_rank = revision_rank(&hi.text);
+    let reason = match (lo_rank, hi_rank) {
+        (Some((lr, lm)), Some((hr, hm))) if lr != hr => {
+            let (old, old_m, new, new_m) = if lr < hr {
+                (lo_key, lm, hi_key, hm)
+            } else {
+                (hi_key, hm, lo_key, lm)
+            };
+            Some(format!(
+                "a SUPERSESSION, not a duplicate: {new} carries the later state ({new_m}) and {old} is the superseded record ({old_m}). Delete {old} and leave a pointer from {new} — never merge two revisions of one record."
+            ))
+        }
+        (Some((_, lm)), Some((_, hm))) => Some(format!(
+            "both rows name a revision ({lo_key}: {lm}; {hi_key}: {hm}) and the markers do not order them. Read both and delete the superseded one, leaving a pointer — never merge two revisions of one record."
+        )),
+        (Some((_, m)), None) => Some(format!(
+            "a SUPERSESSION, not a duplicate: {lo_key} names a revision ({m}). Read both and delete the superseded one, leaving a pointer from the survivor — never merge two revisions of one record."
+        )),
+        (None, Some((_, m))) => Some(format!(
+            "a SUPERSESSION, not a duplicate: {hi_key} names a revision ({m}). Read both and delete the superseded one, leaving a pointer from the survivor — never merge two revisions of one record."
+        )),
+        (None, None) => {
+            if cites(&lo, hi_key) || cites(&hi, lo_key) {
+                Some(format!(
+                    "one row cites the other ({lo_key} <-> {hi_key}), so the relationship is already known: delete the older and leave a pointer — merging would absorb the correction into the row that lacked it."
+                ))
+            } else {
+                None
+            }
+        }
+    };
+    Ok(reason)
+}
+
+/// The two currency signals can point at opposite rows. Refusing and naming both beats a plausible
+/// keeper: a wrong keeper deletes a correct row and certifies the wrong one as the survivor.
+fn signals_disagree(conn: &Connection, pair: &DupePair) -> Result<Option<String>> {
+    let (lo_key, hi_key) = ordered_keys(pair);
+    let lo = evidence(conn, lo_key)?;
+    let hi = evidence(conn, hi_key)?;
+    if lo.updated == hi.updated || lo.edges == hi.edges {
+        return Ok(None);
+    }
+    let updated_winner = if lo.updated > hi.updated { lo_key } else { hi_key };
+    let refs_winner = if lo.edges > hi.edges { lo_key } else { hi_key };
+    if updated_winner == refs_winner {
+        return Ok(None);
+    }
+    let (upd_win, upd_lose) = if updated_winner == lo_key {
+        (&lo.updated, &hi.updated)
+    } else {
+        (&hi.updated, &lo.updated)
+    };
+    let (refs_win, refs_lose) = if refs_winner == lo_key {
+        (lo.edges, hi.edges)
+    } else {
+        (hi.edges, lo.edges)
+    };
+    Ok(Some(format!(
+        "the currency signals disagree: `updated` favours {updated_winner} ({upd_win} vs {upd_lose}) but inbound references favour {refs_winner} ({refs_win} vs {refs_lose}). Refusing to guess a keeper — re-read both and decide which is current."
+    )))
 }
 
 fn classify(key_a: &str, body_a: &str, key_b: &str, body_b: &str) -> Class {

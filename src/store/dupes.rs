@@ -233,12 +233,26 @@ fn refusal(pair: &DupePair, class: Class) -> Refusal {
 }
 
 fn keeper(conn: &Connection, a: &str, b: &str) -> Result<(String, String, String)> {
-    let (edges_a, visits_a, created_a) = evidence(conn, a)?;
-    let (edges_b, visits_b, created_b) = evidence(conn, b)?;
-    let keep_a = if (edges_a, visits_a) != (edges_b, visits_b) {
-        (edges_a, visits_a) > (edges_b, visits_b)
-    } else if created_a != created_b {
-        created_a < created_b
+    let ea = evidence(conn, a)?;
+    let eb = evidence(conn, b)?;
+
+    // ★ #252: a supersession pair must not be decided by POPULARITY. Inbound references count
+    // who cited a row, not which row is current, and they systematically favour whichever row was
+    // written first — exactly the wrong direction when the older row has since been superseded.
+    // So the rows' own revision language is checked BEFORE edges/visits.
+    if let Some(keep_a) = supersession(&ea, &eb) {
+        let (keep, absorb, reason) = if keep_a {
+            (a, b, supersession_reason(&ea, &eb))
+        } else {
+            (b, a, supersession_reason(&eb, &ea))
+        };
+        return Ok((keep.to_string(), absorb.to_string(), reason));
+    }
+
+    let keep_a = if (ea.edges, ea.visits) != (eb.edges, eb.visits) {
+        (ea.edges, ea.visits) > (eb.edges, eb.visits)
+    } else if ea.created != eb.created {
+        ea.created < eb.created
     } else {
         a < b
     };
@@ -246,12 +260,12 @@ fn keeper(conn: &Connection, a: &str, b: &str) -> Result<(String, String, String
         (
             a,
             b,
-            if edges_a != edges_b {
-                format!("more inbound references ({edges_a} vs {edges_b})")
-            } else if visits_a != visits_b {
-                format!("more reads ({visits_a} vs {visits_b} visits)")
-            } else if created_a != created_b {
-                format!("older ({created_a} vs {created_b})")
+            if ea.edges != eb.edges {
+                format!("more inbound references ({} vs {})", ea.edges, eb.edges)
+            } else if ea.visits != eb.visits {
+                format!("more reads ({} vs {} visits)", ea.visits, eb.visits)
+            } else if ea.created != eb.created {
+                format!("older ({} vs {})", ea.created, eb.created)
             } else {
                 "tie: the lexicographically smaller key".to_string()
             },
@@ -260,12 +274,12 @@ fn keeper(conn: &Connection, a: &str, b: &str) -> Result<(String, String, String
         (
             b,
             a,
-            if edges_b != edges_a {
-                format!("more inbound references ({edges_b} vs {edges_a})")
-            } else if visits_b != visits_a {
-                format!("more reads ({visits_b} vs {visits_a} visits)")
-            } else if created_b != created_a {
-                format!("older ({created_b} vs {created_a})")
+            if eb.edges != ea.edges {
+                format!("more inbound references ({} vs {})", eb.edges, ea.edges)
+            } else if eb.visits != ea.visits {
+                format!("more reads ({} vs {} visits)", eb.visits, ea.visits)
+            } else if eb.created != ea.created {
+                format!("older ({} vs {})", eb.created, ea.created)
             } else {
                 "tie: the lexicographically smaller key".to_string()
             },
@@ -274,12 +288,23 @@ fn keeper(conn: &Connection, a: &str, b: &str) -> Result<(String, String, String
     Ok((keep.to_string(), absorb.to_string(), reason))
 }
 
-fn evidence(conn: &Connection, key: &str) -> Result<(i64, i64, String)> {
-    let (visits, created): (i64, String) = conn
+#[derive(Debug, Clone)]
+struct Evidence {
+    edges: i64,
+    visits: i64,
+    created: String,
+    /// The highest revision number the row declares about itself, if any.
+    revision: Option<u32>,
+    /// The row says of itself that it is superseded / outdated / no longer valid.
+    superseded: bool,
+}
+
+fn evidence(conn: &Connection, key: &str) -> Result<Evidence> {
+    let (visits, created, title, body): (i64, String, String, String) = conn
         .query_row(
-            "SELECT visits, created FROM memory WHERE key = ?1",
+            "SELECT visits, created, title, body FROM memory WHERE key = ?1",
             rusqlite::params![key],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .map_err(|e| match e {
             rusqlite::Error::QueryReturnedNoRows => Error::NotFound(key.to_string()),
@@ -290,7 +315,90 @@ fn evidence(conn: &Connection, key: &str) -> Result<(i64, i64, String)> {
         rusqlite::params![key],
         |r| r.get(0),
     )?;
-    Ok((edges, visits, created))
+    Ok(Evidence {
+        edges,
+        visits,
+        created,
+        revision: declared_revision(key, &title, &body),
+        superseded: declares_superseded(&title, &body),
+    })
+}
+
+/// Which of a pair is the LIVE row, when the rows themselves say they are revisions of one fact.
+///
+/// Returns `Some(true)` when `a` is the live/later row, `Some(false)` when `b` is, and `None` when
+/// neither row carries a supersession signal. A signal is: one row declares itself superseded, or
+/// both rows declare a revision number and the numbers differ. Revision numbers are never inferred
+/// from absence — not carrying a `rev N` is not a claim to be current.
+fn supersession(a: &Evidence, b: &Evidence) -> Option<bool> {
+    match (a.superseded, b.superseded) {
+        (true, false) => return Some(false),
+        (false, true) => return Some(true),
+        _ => {}
+    }
+    match (a.revision, b.revision) {
+        (Some(ra), Some(rb)) if ra != rb => Some(ra > rb),
+        _ => None,
+    }
+}
+
+fn supersession_reason(keep: &Evidence, absorb: &Evidence) -> String {
+    if let (Some(k), Some(x)) = (keep.revision, absorb.revision)
+        && k != x
+    {
+        return format!(
+            "a later revision of the same fact (rev {k} vs rev {x}): the older row is \
+             superseded, not merely cited — inbound references count who cited first, not \
+             what is current"
+        );
+    }
+    if absorb.superseded {
+        "the absorbed row declares itself superseded; the newer row is the live one".to_string()
+    } else {
+        "the absorbed row is the earlier revision; the newer row is the live one".to_string()
+    }
+}
+
+/// The highest revision number a row declares about itself: `rev N` / `revision N` / `rev-N` in
+/// the key, title or body, or the `verbatim` key convention that names a rev-1 fetch. `None` when
+/// the row carries no revision language at all.
+fn declared_revision(key: &str, title: &str, body: &str) -> Option<u32> {
+    let words: Vec<String> = format!("{key} {title} {body}")
+        .to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect();
+
+    let mut best: Option<u32> = None;
+    for (i, w) in words.iter().enumerate() {
+        if (w == "rev" || w == "revision")
+            && let Some(n) = words.get(i + 1).and_then(|s| s.parse::<u32>().ok())
+        {
+            best = Some(best.map_or(n, |b| b.max(n)));
+        } else if let Some(tail) = w.strip_prefix("revision").or_else(|| w.strip_prefix("rev"))
+            && let Ok(n) = tail.parse::<u32>()
+        {
+            best = Some(best.map_or(n, |b| b.max(n)));
+        }
+    }
+    if best.is_none() && words.iter().any(|w| w == "verbatim") {
+        return Some(1);
+    }
+    best
+}
+
+fn declares_superseded(title: &str, body: &str) -> bool {
+    let text = format!("{title} {body}").to_lowercase();
+    [
+        "superseded",
+        "outdated",
+        "do not use",
+        "no longer valid",
+        "deprecated",
+    ]
+    .iter()
+    .any(|m| text.contains(m))
 }
 
 fn classify(key_a: &str, body_a: &str, key_b: &str, body_b: &str) -> Class {

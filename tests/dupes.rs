@@ -373,3 +373,71 @@ fn close_by_embedding_but_different_in_content_is_distinct() {
     assert!(plan.steps.is_empty());
     assert_eq!(plan.refused[0].class, dupes::Class::Distinct);
 }
+
+/// #252: the plan's keeper rule was decided by inbound references, a POPULARITY signal that
+/// systematically favours whichever row was written first — so a supersession pair could be
+/// planned with the SUPERSEDED row as keeper. The live row is the later revision, regardless of
+/// how many older rows happen to cite the dead one. This test fails on the pre-#252 behaviour
+/// (which kept `spine-issue-52-verbatim` because it had two inbound links and the live row none).
+#[test]
+fn the_plan_keeps_the_later_revision_even_when_the_older_row_is_more_cited() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(4);
+
+    let live_body = "The turn boundary is offered once per wake, and a miss is not a failure. \
+                     A miss counts only against the channel that offered it.";
+    let older_key = "spine-issue-52-verbatim";
+    let newer_key = "spine-issue-52-turn-boundary";
+    // The older row is a rev-1 verbatim fetch; the newer is the rev-2 mirror that carries the
+    // correction. The bodies overlap enough to be `duplicate`, so they reach the keeper rule.
+    let newer_body = format!("rev 2 mirror for Stet.\n{live_body}");
+    pair(
+        &conn,
+        &embedder,
+        older_key,
+        live_body,
+        newer_key,
+        &newer_body,
+    );
+
+    // Two rows cite the OLDER key, so the popularity signal points at the superseded row.
+    for (i, body) in [
+        "The queue note cites [[spine-issue-52-verbatim]] as its source.",
+        "A review comment also links [[spine-issue-52-verbatim]] for the boundary.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        common::add_now(
+            &conn,
+            &embedder,
+            &memory(&format!("citer-{i}"), &format!("Citer {i}"), body),
+        )
+        .unwrap();
+    }
+
+    let pairs = dupes::find(&conn, 0.05, 50).unwrap();
+    let supersession = pairs
+        .iter()
+        .find(|p| p.key_a == older_key && p.key_b == newer_key)
+        .unwrap_or_else(|| panic!("the supersession pair is missing: {pairs:?}"));
+    assert_eq!(supersession.class, dupes::Class::Duplicate);
+
+    let plan = dupes::plan(&conn, &pairs).unwrap();
+    let step = plan
+        .steps
+        .iter()
+        .find(|s| s.absorb == older_key || s.keep == older_key)
+        .unwrap_or_else(|| panic!("no step names the older row: {plan:?}"));
+
+    assert_eq!(
+        step.keep, newer_key,
+        "the plan kept the SUPERSEDED row because it had more inbound references: {plan:?}"
+    );
+    assert_eq!(step.absorb, older_key);
+    assert!(
+        step.reason.contains("rev 2") || step.reason.contains("superseded"),
+        "the reason must name the supersession, not popularity: {plan:?}"
+    );
+}

@@ -247,7 +247,6 @@ fn refusal(pair: &DupePair, class: Class) -> Refusal {
     }
 }
 
-
 fn keeper(conn: &Connection, a: &str, b: &str) -> Result<(String, String, String)> {
     let a_ev = evidence(conn, a)?;
     let b_ev = evidence(conn, b)?;
@@ -258,8 +257,16 @@ fn keeper(conn: &Connection, a: &str, b: &str) -> Result<(String, String, String
             if a_later { b } else { a },
             format!(
                 "later `updated` ({} vs {}): the later row is usually the repaired one",
-                if a_later { &a_ev.updated } else { &b_ev.updated },
-                if a_later { &b_ev.updated } else { &a_ev.updated },
+                if a_later {
+                    &a_ev.updated
+                } else {
+                    &b_ev.updated
+                },
+                if a_later {
+                    &b_ev.updated
+                } else {
+                    &a_ev.updated
+                },
             ),
         )
     } else if a_ev.edges != b_ev.edges {
@@ -291,7 +298,11 @@ fn keeper(conn: &Connection, a: &str, b: &str) -> Result<(String, String, String
             if a_older { b } else { a },
             format!(
                 "older ({}) and every stronger signal tied",
-                if a_older { &a_ev.created } else { &b_ev.created },
+                if a_older {
+                    &a_ev.created
+                } else {
+                    &b_ev.created
+                },
             ),
         )
     } else {
@@ -434,7 +445,11 @@ fn signals_disagree(conn: &Connection, pair: &DupePair) -> Result<Option<String>
     if lo.updated == hi.updated || lo.edges == hi.edges {
         return Ok(None);
     }
-    let updated_winner = if lo.updated > hi.updated { lo_key } else { hi_key };
+    let updated_winner = if lo.updated > hi.updated {
+        lo_key
+    } else {
+        hi_key
+    };
     let refs_winner = if lo.edges > hi.edges { lo_key } else { hi_key };
     if updated_winner == refs_winner {
         return Ok(None);

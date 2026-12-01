@@ -170,6 +170,12 @@ fn a_cluster_of_three_gets_one_keeper_and_executable_steps() {
         vec::upsert(&conn, id, "memory", key, &[1.0, 0.0, 0.0, 0.0]).unwrap();
     }
 
+    // Currency rule: pin distinct `updated` values so the keeper is the LATEST row and not an
+    // artefact of whether the three rapid inserts straddled a one-second boundary.
+    stamp(&conn, "aaa-cluster", "2026-01-01 00:00:00");
+    stamp(&conn, "bbb-cluster", "2026-01-01 00:00:01");
+    stamp(&conn, "ccc-cluster", "2026-01-01 00:00:02");
+
     let pairs = dupes::find(&conn, 0.05, 50).unwrap();
     assert_eq!(
         pairs.len(),
@@ -189,16 +195,23 @@ fn a_cluster_of_three_gets_one_keeper_and_executable_steps() {
         absorbed.len(),
         "a row is absorbed TWICE: {absorbed:?}"
     );
+    let keeper = plan
+        .steps
+        .first()
+        .expect("a cluster of 3 has steps")
+        .keep
+        .clone();
+    assert_eq!(
+        keeper, "ccc-cluster",
+        "the latest-updated row is the keeper: {plan:?}"
+    );
     for step in &plan.steps {
         assert!(
             !absorbed.contains(&step.keep.as_str()),
             "keeper {} is itself absorbed: {plan:?}",
             step.keep
         );
-        assert_eq!(
-            step.keep, "aaa-cluster",
-            "one keeper for the component: {plan:?}"
-        );
+        assert_eq!(step.keep, keeper, "one keeper for the component: {plan:?}");
         assert!(
             step.reason.contains("cluster of 3"),
             "the reason must name the cluster: {plan:?}"
@@ -448,7 +461,11 @@ fn a_revision_pair_is_refused_as_a_supersession_and_the_direction_is_named() {
         common::add_now(&conn, &embedder, &memory(citer, citer, "unrelated body")).unwrap();
         cite(&conn, citer, "issue-52-body-verbatim-2026-10-26");
     }
-    stamp(&conn, "issue-52-body-verbatim-2026-10-26", "2026-10-26 08:00:00");
+    stamp(
+        &conn,
+        "issue-52-body-verbatim-2026-10-26",
+        "2026-10-26 08:00:00",
+    );
     stamp(&conn, "spine-issue-52-turn-boundary", "2026-11-13 08:00:00");
 
     let pair = plan_pair(
@@ -497,7 +514,11 @@ fn when_updated_and_inbound_refs_point_at_opposite_rows_the_plan_refuses_and_nam
     common::add_now(
         &conn,
         &embedder,
-        &memory("bbb-new-but-uncited", "b", "the endpoint moved to /reviews/<id>/submit"),
+        &memory(
+            "bbb-new-but-uncited",
+            "b",
+            "the endpoint moved to /reviews/<id>/submit",
+        ),
     )
     .unwrap();
     for citer in ["citer-one", "citer-two"] {
@@ -552,8 +573,5 @@ fn with_no_markers_and_one_clear_updated_winner_the_later_row_is_the_keeper() {
     assert_eq!(plan.steps.len(), 1, "{plan:?}");
     assert_eq!(plan.steps[0].keep, "bbb-second-draft");
     assert_eq!(plan.steps[0].absorb, "aaa-first-draft");
-    assert!(
-        plan.steps[0].reason.contains("later `updated`"),
-        "{plan:?}"
-    );
+    assert!(plan.steps[0].reason.contains("later `updated`"), "{plan:?}");
 }

@@ -472,7 +472,7 @@ fn a_revision_pair_is_refused_as_a_supersession_and_the_direction_is_named() {
         "issue-52-body-verbatim-2026-10-26",
         "spine-issue-52-turn-boundary",
     );
-    let plan = dupes::plan(&conn, &[pair.clone()]).unwrap();
+    let plan = dupes::plan(&conn, std::slice::from_ref(&pair)).unwrap();
     assert!(
         plan.steps.is_empty(),
         "a supersession is never a merge step: {plan:?}"

@@ -369,14 +369,13 @@ fn revision_rank(text: &str) -> Option<(u32, String)> {
         .filter(|s| !s.is_empty())
         .collect();
     for (i, tok) in tokens.iter().enumerate() {
-        if *tok == "rev" || *tok == "revision" {
-            if let Some(next) = tokens.get(i + 1) {
-                if let Ok(n) = next.parse::<u32>() {
-                    let rank = 2 + n;
-                    if best.as_ref().map(|(r, _)| rank > *r).unwrap_or(true) {
-                        best = Some((rank, format!("revision {n}")));
-                    }
-                }
+        if (*tok == "rev" || *tok == "revision")
+            && let Some(next) = tokens.get(i + 1)
+            && let Ok(n) = next.parse::<u32>()
+        {
+            let rank = 2 + n;
+            if best.as_ref().map(|(r, _)| rank > *r).unwrap_or(true) {
+                best = Some((rank, format!("revision {n}")));
             }
         }
     }

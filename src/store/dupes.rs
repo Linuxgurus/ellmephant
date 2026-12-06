@@ -351,35 +351,41 @@ fn evidence(conn: &Connection, key: &str) -> Result<Evidence> {
 
 /// How current a row is, from the words it carries. A revision marker outranks every count:
 /// a supersession pair is never a merge (there is nothing to integrate, only a row to delete).
+///
+/// Rank 0 means the row names itself superseded. An explicit `rev N` / `revision N` ranks
+/// `2 + N`, saturating, and outranks the conventions below. Only a row that names no explicit
+/// revision falls back to a verbatim capture at 1 or a mirror at 2. Higher is later.
 fn revision_rank(text: &str) -> Option<(u32, String)> {
     let t = text.to_lowercase();
     if t.contains("superseded") || t.contains("retracted") || t.contains("obsolete") {
         return Some((0, "names itself superseded".to_string()));
     }
-    if t.contains("verbatim") {
-        return Some((1, "a verbatim capture".to_string()));
-    }
-    let mut best: Option<(u32, String)> = if t.contains("mirror") {
-        Some((2, "a mirror".to_string()))
-    } else {
-        None
-    };
     let tokens: Vec<&str> = t
         .split(|c: char| !c.is_alphanumeric())
         .filter(|s| !s.is_empty())
         .collect();
+    let mut best: Option<(u32, String)> = None;
     for (i, tok) in tokens.iter().enumerate() {
         if (*tok == "rev" || *tok == "revision")
             && let Some(next) = tokens.get(i + 1)
             && let Ok(n) = next.parse::<u32>()
         {
-            let rank = 2 + n;
+            let rank = 2u32.saturating_add(n);
             if best.as_ref().map(|(r, _)| rank > *r).unwrap_or(true) {
                 best = Some((rank, format!("revision {n}")));
             }
         }
     }
-    best
+    if best.is_some() {
+        return best;
+    }
+    if t.contains("verbatim") {
+        return Some((1, "a verbatim capture".to_string()));
+    }
+    if t.contains("mirror") {
+        return Some((2, "a mirror".to_string()));
+    }
+    None
 }
 
 fn cites(ev: &Evidence, key: &str) -> bool {

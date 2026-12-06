@@ -499,6 +499,83 @@ fn a_revision_pair_is_refused_as_a_supersession_and_the_direction_is_named() {
 }
 
 #[test]
+fn a_verbatim_row_that_names_a_later_revision_is_the_keeper() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(4);
+
+    common::add_now(
+        &conn,
+        &embedder,
+        &memory(
+            "issue-52-verbatim-rev4",
+            "issue 52 body",
+            "verbatim capture of soma/spine#52, revision 4",
+        ),
+    )
+    .unwrap();
+    common::add_now(
+        &conn,
+        &embedder,
+        &memory(
+            "issue-52-rev3",
+            "issue 52 draft",
+            "revision 3 of soma/spine#52: the correction is missing",
+        ),
+    )
+    .unwrap();
+
+    let pair = plan_pair("issue-52-verbatim-rev4", "issue-52-rev3");
+    let plan = dupes::plan(&conn, &[pair]).unwrap();
+    assert!(
+        plan.steps.is_empty(),
+        "a supersession is never a merge step: {plan:?}"
+    );
+    assert_eq!(plan.refused.len(), 1, "{plan:?}");
+    let reason = &plan.refused[0].reason;
+    assert!(reason.contains("SUPERSESSION"), "{reason}");
+    assert!(
+        reason.contains("Delete issue-52-rev3"),
+        "the later revision is the keeper: {reason}"
+    );
+    assert!(
+        !reason.contains("Delete issue-52-verbatim-rev4"),
+        "a verbatim capture that names revision 4 is not superseded by revision 3: {reason}"
+    );
+
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    common::add_now(
+        &conn,
+        &embedder,
+        &memory(
+            "plain-verbatim",
+            "capture",
+            "verbatim capture of soma/spine#52, no number",
+        ),
+    )
+    .unwrap();
+    common::add_now(
+        &conn,
+        &embedder,
+        &memory(
+            "named-rev1",
+            "revision 1",
+            "revision 1 of soma/spine#52: the drafted correction",
+        ),
+    )
+    .unwrap();
+
+    let plan = dupes::plan(&conn, &[plan_pair("named-rev1", "plain-verbatim")]).unwrap();
+    assert_eq!(plan.refused.len(), 1, "{plan:?}");
+    let reason = &plan.refused[0].reason;
+    assert!(
+        reason.contains("Delete plain-verbatim"),
+        "a bare verbatim still ranks below an explicit revision: {reason}"
+    );
+}
+
+#[test]
 fn when_updated_and_inbound_refs_point_at_opposite_rows_the_plan_refuses_and_names_both() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");

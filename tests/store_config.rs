@@ -4,6 +4,7 @@ use common::temp_store;
 
 use ellmephant::store::audience::Reader;
 use ellmephant::store::config;
+use sha2::Digest;
 
 fn tree(conn: &rusqlite::Connection) {
     conn.execute_batch(
@@ -262,6 +263,148 @@ fn set_cannot_invent_an_item() {
 }
 
 #[test]
+fn unset_removes_the_row_and_the_absence_is_the_requested_state() {
+    let (_dir, paths) = temp_store();
+    let conn = ellmephant::db::open(&paths).unwrap();
+    tree(&conn);
+
+    config::define(
+        &conn,
+        &reader(&conn, "james"),
+        Some("james"),
+        "recess_daily_grant",
+        "1h",
+        "pen:james",
+        "pen:stet",
+        "who may raise a grant",
+    )
+    .unwrap();
+
+    let removed = config::unset(
+        &conn,
+        &reader(&conn, "james"),
+        "james",
+        "recess_daily_grant",
+    )
+    .expect("the writer may retire its own item")
+    .expect("it existed");
+    assert_eq!(removed.key, "recess_daily_grant");
+    assert_eq!(removed.value, "1h", "the caller is told what went");
+
+    assert!(
+        config::get(&conn, &reader(&conn, "james"), "recess_daily_grant")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        config::list(&conn, &reader(&conn, "james"), None)
+            .unwrap()
+            .is_empty(),
+        "an unset item is gone from the list too, not hidden"
+    );
+    assert!(
+        config::unset(
+            &conn,
+            &reader(&conn, "james"),
+            "james",
+            "recess_daily_grant"
+        )
+        .unwrap()
+        .is_none(),
+        "unsetting an absent item is the state you asked for, not an error"
+    );
+}
+
+#[test]
+fn unset_is_gated_by_the_written_audience() {
+    let (_dir, paths) = temp_store();
+    let conn = ellmephant::db::open(&paths).unwrap();
+    tree(&conn);
+
+    config::define(
+        &conn,
+        &reader(&conn, "james"),
+        Some("james"),
+        "recess_daily_grant",
+        "1h",
+        "pen:james",
+        "pen:stet",
+        "only James may raise or retire it",
+    )
+    .unwrap();
+
+    let err = config::unset(&conn, &reader(&conn, "stet"), "stet", "recess_daily_grant")
+        .expect_err("reading a grant is not a licence to remove it");
+    assert!(format!("{err}").contains("may not unset"), "{err}");
+    assert!(
+        config::get(&conn, &reader(&conn, "stet"), "recess_daily_grant")
+            .unwrap()
+            .is_some(),
+        "a refused unset leaves the row exactly where it was"
+    );
+}
+
+#[test]
+fn a_subtree_grant_can_be_withdrawn_by_the_subtree_it_addresses() {
+    let (_dir, paths) = temp_store();
+    let conn = ellmephant::db::open(&paths).unwrap();
+    tree(&conn);
+
+    config::define(
+        &conn,
+        &reader(&conn, "james"),
+        Some("james"),
+        "hand_policy",
+        "x",
+        "subtree:stet",
+        "pen:james",
+        "stet's hands maintain their own policy",
+    )
+    .unwrap();
+
+    let removed = config::unset(
+        &conn,
+        &reader(&conn, "stet/hand"),
+        "stet/hand",
+        "hand_policy",
+    )
+    .expect("a subtree grant is the widest write boundary, and removal follows the same gate")
+    .expect("it existed");
+    assert_eq!(removed.key, "hand_policy");
+    assert!(
+        config::get(&conn, &reader(&conn, "james"), "hand_policy")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn key_folding_applies_to_unset_as_to_get() {
+    let (_dir, paths) = temp_store();
+    let conn = ellmephant::db::open(&paths).unwrap();
+    tree(&conn);
+
+    config::define(
+        &conn,
+        &Reader::everything(),
+        None,
+        "Recess_Daily_Time",
+        "2h",
+        "pen:estate",
+        "public",
+        "provisioning",
+    )
+    .unwrap();
+
+    assert!(
+        config::unset(&conn, &Reader::everything(), "estate", "recess_daily_time")
+            .unwrap()
+            .is_some(),
+        "a key is an address: the fold that finds it also removes it"
+    );
+}
+
+#[test]
 fn keys_fold_case_and_refuse_whitespace() {
     let (_dir, paths) = temp_store();
     let conn = ellmephant::db::open(&paths).unwrap();
@@ -326,4 +469,102 @@ fn an_audience_naming_no_pen_is_refused() {
     )
     .expect_err("an audience naming no pen is an item nobody can read");
     assert!(format!("{err}").contains("names no pen"), "{err}");
+}
+
+#[test]
+fn unset_leaves_a_durable_record_of_what_it_removed_without_the_value() {
+    let (_dir, paths) = temp_store();
+    let conn = ellmephant::db::open(&paths).unwrap();
+    tree(&conn);
+
+    config::define(
+        &conn,
+        &reader(&conn, "james"),
+        Some("james"),
+        "recess_daily_grant",
+        "1h",
+        "pen:james",
+        "pen:stet",
+        "only James may raise or retire it",
+    )
+    .unwrap();
+
+    let removed = config::unset(
+        &conn,
+        &reader(&conn, "james"),
+        "james",
+        "recess_daily_grant",
+    )
+    .unwrap()
+    .expect("james holds the boundary");
+    assert_eq!(removed.value, "1h");
+
+    let expected = format!("{:x}", sha2::Sha256::digest(b"1h"));
+
+    let row = conn
+        .query_row(
+            "SELECT e.action, e.actor, e.old_set_audience, e.old_read_audience,
+                    p.name, e.old_updated_at, e.value_sha256
+               FROM config_event e LEFT JOIN pen p ON p.id = e.old_owner
+              WHERE e.key = 'recess_daily_grant'",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                ))
+            },
+        )
+        .expect("an unset writes a config_event row");
+    assert_eq!(row.0, "unset");
+    assert_eq!(row.1, "james");
+    assert_eq!(row.2, "pen:james");
+    assert_eq!(row.3, "pen:stet");
+    assert_eq!(row.4.as_deref(), Some("james"));
+    assert!(
+        !row.5.is_empty(),
+        "the old updated_at is part of the record"
+    );
+    assert_eq!(row.6, expected, "the record carries a hash, not the value");
+}
+
+#[test]
+fn unset_releases_the_key_name_to_whoever_defines_it_next() {
+    // Documented and deliberate: `unset` removes the row and reserves NOTHING, so absence is a
+    // CREATE for any pen the key does not gate. The description says so; this test is what that
+    // sentence means, so a later tombstone has to break a test on purpose.
+    let (_dir, paths) = temp_store();
+    let conn = ellmephant::db::open(&paths).unwrap();
+    tree(&conn);
+
+    config::define(
+        &conn,
+        &reader(&conn, "james"),
+        Some("james"),
+        "hand_policy",
+        "x",
+        "pen:james",
+        "pen:stet",
+        "James owns this row",
+    )
+    .unwrap();
+    config::unset(&conn, &reader(&conn, "james"), "james", "hand_policy").unwrap();
+
+    let reclaimed = config::define(
+        &conn,
+        &reader(&conn, "cline"),
+        Some("cline"),
+        "hand_policy",
+        "mine now",
+        "pen:cline",
+        "public",
+        "the name was free",
+    )
+    .expect("absence is a CREATE: unset reserves no name");
+    assert_eq!(reclaimed.owner.as_deref(), Some("cline"));
 }

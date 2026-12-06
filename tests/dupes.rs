@@ -170,6 +170,12 @@ fn a_cluster_of_three_gets_one_keeper_and_executable_steps() {
         vec::upsert(&conn, id, "memory", key, &[1.0, 0.0, 0.0, 0.0]).unwrap();
     }
 
+    // Currency rule: pin distinct `updated` values so the keeper is the LATEST row and not an
+    // artefact of whether the three rapid inserts straddled a one-second boundary.
+    stamp(&conn, "aaa-cluster", "2026-01-01 00:00:00");
+    stamp(&conn, "bbb-cluster", "2026-01-01 00:00:01");
+    stamp(&conn, "ccc-cluster", "2026-01-01 00:00:02");
+
     let pairs = dupes::find(&conn, 0.05, 50).unwrap();
     assert_eq!(
         pairs.len(),
@@ -189,16 +195,23 @@ fn a_cluster_of_three_gets_one_keeper_and_executable_steps() {
         absorbed.len(),
         "a row is absorbed TWICE: {absorbed:?}"
     );
+    let keeper = plan
+        .steps
+        .first()
+        .expect("a cluster of 3 has steps")
+        .keep
+        .clone();
+    assert_eq!(
+        keeper, "ccc-cluster",
+        "the latest-updated row is the keeper: {plan:?}"
+    );
     for step in &plan.steps {
         assert!(
             !absorbed.contains(&step.keep.as_str()),
             "keeper {} is itself absorbed: {plan:?}",
             step.keep
         );
-        assert_eq!(
-            step.keep, "aaa-cluster",
-            "one keeper for the component: {plan:?}"
-        );
+        assert_eq!(step.keep, keeper, "one keeper for the component: {plan:?}");
         assert!(
             step.reason.contains("cluster of 3"),
             "the reason must name the cluster: {plan:?}"
@@ -372,4 +385,270 @@ fn close_by_embedding_but_different_in_content_is_distinct() {
     let plan = dupes::plan(&conn, &pairs).unwrap();
     assert!(plan.steps.is_empty());
     assert_eq!(plan.refused[0].class, dupes::Class::Distinct);
+}
+// ── #252 (A): the keeper rule needs a CURRENCY signal, not a popularity one ──────────────────────
+//
+// Three fixtures, as the issue's comment asked for: a supersession pair (refused, direction named),
+// a pair whose two currency signals point at OPPOSITE rows (refused, both signals named), and the
+// plain case (planned, the later row is the keeper).
+
+fn plan_pair(key_a: &str, key_b: &str) -> dupes::DupePair {
+    dupes::DupePair {
+        key_a: key_a.to_string(),
+        title_a: key_a.to_string(),
+        key_b: key_b.to_string(),
+        title_b: key_b.to_string(),
+        distance: 0.01,
+        class: dupes::Class::Duplicate,
+    }
+}
+
+fn row_id(conn: &rusqlite::Connection, key: &str) -> i64 {
+    conn.query_row(
+        "SELECT id FROM memory WHERE key = ?1",
+        rusqlite::params![key],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+fn cite(conn: &rusqlite::Connection, from: &str, to: &str) {
+    let id = row_id(conn, from);
+    conn.execute(
+        "INSERT OR IGNORE INTO memory_link (from_id, to_key, rel, to_type) VALUES (?1, ?2, 'see', 'memory')",
+        rusqlite::params![id, to],
+    )
+    .unwrap();
+}
+
+fn stamp(conn: &rusqlite::Connection, key: &str, updated: &str) {
+    conn.execute(
+        "UPDATE memory SET updated = ?1 WHERE key = ?2",
+        rusqlite::params![updated, key],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_revision_pair_is_refused_as_a_supersession_and_the_direction_is_named() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(4);
+
+    // The live specimen from #252 §1: a rev-1 verbatim with two citers beside a rev-4 mirror with
+    // none. Inbound refs favour the OLD row; that is exactly the signal that must not decide.
+    common::add_now(
+        &conn,
+        &embedder,
+        &memory(
+            "issue-52-body-verbatim-2026-10-26",
+            "issue 52 body",
+            "verbatim fetch of soma/spine#52, revision 1",
+        ),
+    )
+    .unwrap();
+    common::add_now(
+        &conn,
+        &embedder,
+        &memory(
+            "spine-issue-52-turn-boundary",
+            "turn boundary",
+            "revision 4 of soma/spine#52: the correction is added",
+        ),
+    )
+    .unwrap();
+    for citer in ["citer-one", "citer-two"] {
+        common::add_now(&conn, &embedder, &memory(citer, citer, "unrelated body")).unwrap();
+        cite(&conn, citer, "issue-52-body-verbatim-2026-10-26");
+    }
+    stamp(
+        &conn,
+        "issue-52-body-verbatim-2026-10-26",
+        "2026-10-26 08:00:00",
+    );
+    stamp(&conn, "spine-issue-52-turn-boundary", "2026-11-13 08:00:00");
+
+    let pair = plan_pair(
+        "issue-52-body-verbatim-2026-10-26",
+        "spine-issue-52-turn-boundary",
+    );
+    let plan = dupes::plan(&conn, std::slice::from_ref(&pair)).unwrap();
+    assert!(
+        plan.steps.is_empty(),
+        "a supersession is never a merge step: {plan:?}"
+    );
+    assert_eq!(plan.refused.len(), 1, "{plan:?}");
+    let reason = &plan.refused[0].reason;
+    assert!(reason.contains("SUPERSESSION"), "{reason}");
+    assert!(
+        reason.contains("Delete issue-52-body-verbatim-2026-10-26"),
+        "the refusal must name the direction: {reason}"
+    );
+
+    // The verdict may not depend on the order the pair arrived in.
+    let flipped = plan_pair(
+        "spine-issue-52-turn-boundary",
+        "issue-52-body-verbatim-2026-10-26",
+    );
+    let again = dupes::plan(&conn, &[flipped]).unwrap();
+    assert_eq!(
+        serde_json::to_string(&plan).unwrap(),
+        serde_json::to_string(&again).unwrap(),
+        "the refusal must not depend on pair order"
+    );
+}
+
+#[test]
+fn a_verbatim_row_that_names_a_later_revision_is_the_keeper() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(4);
+
+    common::add_now(
+        &conn,
+        &embedder,
+        &memory(
+            "issue-52-verbatim-rev4",
+            "issue 52 body",
+            "verbatim capture of soma/spine#52, revision 4",
+        ),
+    )
+    .unwrap();
+    common::add_now(
+        &conn,
+        &embedder,
+        &memory(
+            "issue-52-rev3",
+            "issue 52 draft",
+            "revision 3 of soma/spine#52: the correction is missing",
+        ),
+    )
+    .unwrap();
+
+    let pair = plan_pair("issue-52-verbatim-rev4", "issue-52-rev3");
+    let plan = dupes::plan(&conn, &[pair]).unwrap();
+    assert!(
+        plan.steps.is_empty(),
+        "a supersession is never a merge step: {plan:?}"
+    );
+    assert_eq!(plan.refused.len(), 1, "{plan:?}");
+    let reason = &plan.refused[0].reason;
+    assert!(reason.contains("SUPERSESSION"), "{reason}");
+    assert!(
+        reason.contains("Delete issue-52-rev3"),
+        "the later revision is the keeper: {reason}"
+    );
+    assert!(
+        !reason.contains("Delete issue-52-verbatim-rev4"),
+        "a verbatim capture that names revision 4 is not superseded by revision 3: {reason}"
+    );
+
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    common::add_now(
+        &conn,
+        &embedder,
+        &memory(
+            "plain-verbatim",
+            "capture",
+            "verbatim capture of soma/spine#52, no number",
+        ),
+    )
+    .unwrap();
+    common::add_now(
+        &conn,
+        &embedder,
+        &memory(
+            "named-rev1",
+            "revision 1",
+            "revision 1 of soma/spine#52: the drafted correction",
+        ),
+    )
+    .unwrap();
+
+    let plan = dupes::plan(&conn, &[plan_pair("named-rev1", "plain-verbatim")]).unwrap();
+    assert_eq!(plan.refused.len(), 1, "{plan:?}");
+    let reason = &plan.refused[0].reason;
+    assert!(
+        reason.contains("Delete plain-verbatim"),
+        "a bare verbatim still ranks below an explicit revision: {reason}"
+    );
+}
+
+#[test]
+fn when_updated_and_inbound_refs_point_at_opposite_rows_the_plan_refuses_and_names_both() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(4);
+
+    // No revision markers: only the two signal columns can speak, and they disagree.
+    common::add_now(
+        &conn,
+        &embedder,
+        &memory("aaa-old-but-cited", "a", "the endpoint is /reviews/<id>"),
+    )
+    .unwrap();
+    common::add_now(
+        &conn,
+        &embedder,
+        &memory(
+            "bbb-new-but-uncited",
+            "b",
+            "the endpoint moved to /reviews/<id>/submit",
+        ),
+    )
+    .unwrap();
+    for citer in ["citer-one", "citer-two"] {
+        common::add_now(&conn, &embedder, &memory(citer, citer, "unrelated body")).unwrap();
+        cite(&conn, citer, "aaa-old-but-cited");
+    }
+    stamp(&conn, "aaa-old-but-cited", "2026-10-25 08:00:00");
+    stamp(&conn, "bbb-new-but-uncited", "2026-11-17 08:00:00");
+
+    let pair = plan_pair("aaa-old-but-cited", "bbb-new-but-uncited");
+    let plan = dupes::plan(&conn, &[pair]).unwrap();
+    assert!(
+        plan.steps.is_empty(),
+        "a keeper is not guessed when the signals disagree: {plan:?}"
+    );
+    assert_eq!(plan.refused.len(), 1, "{plan:?}");
+    let reason = &plan.refused[0].reason;
+    assert!(reason.contains("disagree"), "{reason}");
+    assert!(
+        reason.contains("`updated` favours bbb-new-but-uncited"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("inbound references favour aaa-old-but-cited"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn with_no_markers_and_one_clear_updated_winner_the_later_row_is_the_keeper() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(4);
+
+    common::add_now(
+        &conn,
+        &embedder,
+        &memory("aaa-first-draft", "a", "the same claim, first wording"),
+    )
+    .unwrap();
+    common::add_now(
+        &conn,
+        &embedder,
+        &memory("bbb-second-draft", "b", "the same claim, repaired wording"),
+    )
+    .unwrap();
+    stamp(&conn, "aaa-first-draft", "2026-11-01 08:00:00");
+    stamp(&conn, "bbb-second-draft", "2026-11-02 08:00:00");
+
+    let pair = plan_pair("aaa-first-draft", "bbb-second-draft");
+    let plan = dupes::plan(&conn, &[pair]).unwrap();
+    assert_eq!(plan.steps.len(), 1, "{plan:?}");
+    assert_eq!(plan.steps[0].keep, "bbb-second-draft");
+    assert_eq!(plan.steps[0].absorb, "aaa-first-draft");
+    assert!(plan.steps[0].reason.contains("later `updated`"), "{plan:?}");
 }

@@ -734,3 +734,83 @@ fn the_untagged_predicate_intersects_and_agrees_with_the_stat() {
         "a new tag retires the row with no reparse"
     );
 }
+
+#[test]
+fn a_tags_only_listing_enumerates_past_the_default_k() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    for i in 0..25 {
+        seed(
+            &conn,
+            &embedder,
+            &format!("demo-{i:02}"),
+            "a project member",
+            &["prj:demo"],
+        );
+    }
+
+    let mut q = query(None);
+    q.tags = vec!["prj:demo".into()];
+    assert_eq!(q.k, 10, "the default cap a regression would trip over");
+    let keys = hit_keys(&conn, &q);
+    assert_eq!(keys.len(), 25, "a tags-only listing enumerates: {keys:?}");
+    assert_eq!(keys.first().map(String::as_str), Some("demo-00"));
+    assert_eq!(keys.last().map(String::as_str), Some("demo-24"));
+}
+
+#[test]
+fn a_pattern_only_listing_enumerates_past_the_default_k() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    for i in 0..25 {
+        seed(
+            &conn,
+            &embedder,
+            &format!("log-{i:02}"),
+            "the shared marker appears here",
+            &[],
+        );
+    }
+
+    let mut q = query(None);
+    q.pattern = Some("shared marker".into());
+    assert_eq!(q.k, 10, "the default cap a regression would trip over");
+    let keys = hit_keys(&conn, &q);
+    assert_eq!(
+        keys.len(),
+        25,
+        "a pattern-only listing enumerates: {keys:?}"
+    );
+    assert_eq!(keys.first().map(String::as_str), Some("log-00"));
+    assert_eq!(keys.last().map(String::as_str), Some("log-24"));
+}
+
+#[test]
+fn the_new_predicates_still_stop_at_k() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    for i in 0..5 {
+        seed(
+            &conn,
+            &embedder,
+            &format!("bare-{i}"),
+            "no tag, no edge",
+            &[],
+        );
+    }
+
+    for orphans in [true, false] {
+        let mut q = query(None);
+        q.orphans = orphans;
+        q.untagged = !orphans;
+        q.k = 2;
+        assert_eq!(
+            hit_keys(&conn, &q),
+            ["bare-0", "bare-1"],
+            "k caps a predicate listing"
+        );
+    }
+}

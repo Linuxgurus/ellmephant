@@ -60,10 +60,6 @@ impl Query {
             || self.updated_after.is_some()
             || self.updated_before.is_some()
     }
-
-    fn has_filters(&self) -> bool {
-        self.has_structured() || self.orphans || self.untagged
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -282,7 +278,7 @@ pub fn run(
     if q.semantic_only {
         ordered.retain(|(id, _)| semantic_ids.contains(id));
         ordered.truncate(q.k.max(1));
-    } else if ranked || lexical.is_some() || q.has_filters() {
+    } else if ranked || lexical.is_some() || q.orphans || q.untagged {
         ordered.truncate(q.k.max(1));
     }
 

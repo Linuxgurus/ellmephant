@@ -515,7 +515,9 @@ SELECT memory_id, distance FROM memory_vec WHERE embedding MATCH ?1 AND k = ?2 O
   *pairs* whose document embeddings sit within a tight cosine ceiling (default `0.05`), nearest
   first, `key`/title per side (`store::dupes::find` — one KNN pass per memory, pairs deduped).
   A **finder, not a judge**: same-topic memories still cluster (the documents are tersely worded),
-  so candidates are judged (`memory_get` both) before merging. No bodies.
+  so candidates are judged (`memory_get` both) before merging. No bodies. The reply carries a
+  `see_also` naming the store's adjudication note — why `class` is a hint, not a verdict — so the
+  note is read before two bodies are opened.
 - `memory_merge` **integrates one memory into another and deletes it**: every line of `from`'s body
   that `into` does not already carry is appended to `into` **verbatim** (`store::links::missing_lines`),
   so nothing is lost and nothing is paraphrased — the invariant "every line of `from` survives in

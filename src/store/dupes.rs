@@ -666,6 +666,10 @@ mod tests {
         ));
         assert!(wire.contains("\"count\":1"));
         assert!(
+            wire.contains("\"see_also\":\"dupes-class-is-a-body-distance-hint-not-a-verdict\""),
+            "{wire}"
+        );
+        assert!(
             wire.contains("[\"a\",\"A\",\"b\",\"B\",0.0123,\"duplicate\"]"),
             "{wire}"
         );
@@ -772,6 +776,10 @@ mod tests {
         };
         let wire = crate::wire::dupes::plan_to_wire_json(&plan).unwrap();
         assert!(wire.contains("\"count\":1"), "{wire}");
+        assert!(
+            wire.contains("\"see_also\":\"dupes-class-is-a-body-distance-hint-not-a-verdict\""),
+            "{wire}"
+        );
         assert!(
             wire.contains("[\"keeper\",\"loser\",\"more reads (9 vs 2 visits)\"]"),
             "{wire}"

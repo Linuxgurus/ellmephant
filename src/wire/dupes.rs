@@ -1,6 +1,15 @@
 use crate::error::Result;
 use crate::store::dupes::{DupePair, MergePlan};
 
+/// The store's adjudication note for a dupe pair: why `class` is a body-distance hint and NEVER a
+/// verdict, and which pairs in the closed set must not be re-read. Naming it in the output puts the
+/// note in front of the reader BEFORE it opens two bodies — a mistake this store made three times,
+/// each time paying 10–45 KB to re-confirm an answer the note already held.
+///
+/// ★ This is a pointer to a memory KEY, not a URL: a store that does not carry the row has a
+/// dangling `see_also`, which is honest (the note does not exist here) rather than hidden.
+pub const ADJUDICATION_KEY: &str = "dupes-class-is-a-body-distance-hint-not-a-verdict";
+
 pub fn plan_to_wire_json(plan: &MergePlan) -> Result<String> {
     let steps: Vec<serde_json::Value> = plan
         .steps
@@ -15,7 +24,7 @@ pub fn plan_to_wire_json(plan: &MergePlan) -> Result<String> {
     Ok(format!(
         "{{\"cols\":[\"keep\",\"absorb\",\"reason\"],\"count\":{},\"plan\":{},\
          \"refused_cols\":[\"key_a\",\"key_b\",\"class\",\"reason\"],\"refused_count\":{},\
-         \"refused\":{}}}",
+         \"refused\":{},\"see_also\":\"{ADJUDICATION_KEY}\"}}",
         plan.steps.len(),
         crate::wire::rows_array(&steps),
         plan.refused.len(),
@@ -39,7 +48,7 @@ pub fn to_wire_json(pairs: &[DupePair]) -> Result<String> {
         .collect();
     Ok(format!(
         "{{\"cols\":[\"key_a\",\"title_a\",\"key_b\",\"title_b\",\"distance\",\"class\"],\
-         \"count\":{},\"pairs\":{}}}",
+         \"count\":{},\"pairs\":{},\"see_also\":\"{ADJUDICATION_KEY}\"}}",
         pairs.len(),
         crate::wire::rows_array(&rows)
     ))

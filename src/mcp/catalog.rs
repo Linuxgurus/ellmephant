@@ -65,7 +65,6 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("mail_send", "core", true),
     ToolSpec::new("mail_inbox", "core", true),
     ToolSpec::new("mail_read", "core", true),
-    ToolSpec::new("mail_ack", "core", true),
     ToolSpec::new("mail_prune", "mail", false),
     ToolSpec::new("channel_list", "core", true),
     ToolSpec::new("channel_send", "core", true),

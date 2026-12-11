@@ -15,6 +15,9 @@ pub struct Envelope {
     pub subject: String,
     pub encoding: String,
     pub bytes: i64,
+    /// Whether the reader asking has fetched this letter's body (`mail_read`).
+    #[serde(default)]
+    pub read: bool,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub sent_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -92,24 +95,29 @@ pub fn send(
     read_envelope(conn, seq)?.ok_or_else(|| Error::Invalid("letter vanished after insert".into()))
 }
 
+/// A page of the box: letters after `since`, read or not. Paging is by `seq`;
+/// the `read` flag says whether a body was ever fetched, and filters nothing.
 pub fn inbox(
     conn: &Connection,
     recipient: &str,
-    since: i64,
+    since: Option<i64>,
     limit: usize,
 ) -> Result<Vec<Envelope>> {
     let mut stmt = conn.prepare(
         "SELECT seq, at, sender, subject, encoding, bytes,
                 CASE WHEN asserted_by IS NOT NULL AND lower(asserted_by) <> lower(sender)
                      THEN asserted_by END,
-                sent_under
+                sent_under, read
            FROM mail
           WHERE recipient = ?1 AND seq > ?2
-          ORDER BY seq
-          LIMIT ?3",
+          ORDER BY seq LIMIT ?3",
     )?;
     let rows = stmt.query_map(
-        params![recipient.trim().to_ascii_lowercase(), since, limit as i64],
+        params![
+            recipient.trim().to_ascii_lowercase(),
+            since.unwrap_or(0),
+            limit as i64
+        ],
         |r| {
             Ok(Envelope {
                 seq: r.get(0)?,
@@ -120,10 +128,28 @@ pub fn inbox(
                 bytes: r.get(5)?,
                 sent_by: r.get(6)?,
                 sent_under: r.get(7)?,
+                read: r.get(8)?,
             })
         },
     )?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// The owner has fetched this letter's body. Idempotent.
+pub fn mark_read(conn: &Connection, seq: i64) -> Result<usize> {
+    Ok(conn.execute(
+        "UPDATE mail SET read = 1 WHERE seq = ?1 AND read = 0",
+        params![seq],
+    )?)
+}
+
+/// A LETTER COUNT: how many letters in this box are still marked unread.
+pub fn unread(conn: &Connection, recipient: &str) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM mail WHERE recipient = ?1 AND read = 0",
+        params![recipient.trim().to_ascii_lowercase()],
+        |r| r.get(0),
+    )?)
 }
 
 pub fn read(conn: &Connection, seq: i64) -> Result<Option<Letter>> {
@@ -132,7 +158,7 @@ pub fn read(conn: &Connection, seq: i64) -> Result<Option<Letter>> {
             "SELECT seq, at, sender, recipient, subject, encoding, bytes, body,
                     CASE WHEN asserted_by IS NOT NULL AND lower(asserted_by) <> lower(sender)
                          THEN asserted_by END,
-                    sent_under
+                    sent_under, read
                FROM mail WHERE seq = ?1",
             params![seq],
             |r| {
@@ -144,6 +170,7 @@ pub fn read(conn: &Connection, seq: i64) -> Result<Option<Letter>> {
                         subject: r.get(4)?,
                         encoding: r.get(5)?,
                         bytes: r.get(6)?,
+                        read: r.get(10)?,
                         sent_by: r.get(8)?,
                         sent_under: r.get(9)?,
                     },
@@ -173,97 +200,11 @@ pub fn head(conn: &Connection, recipient: &str) -> Result<i64> {
     )?)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Cursor {
-    pub reader: String,
-    pub recipient: String,
-    pub seq: i64,
-    pub updated: String,
-    pub head: i64,
-    pub unread: i64,
-    pub moved: i64,
-}
-
-fn normalized(s: &str) -> String {
-    s.trim().to_ascii_lowercase()
-}
-
-pub fn cursor(conn: &Connection, reader: &str, recipient: &str) -> Result<Option<Cursor>> {
-    let reader = normalized(reader);
-    let recipient = normalized(recipient);
-    let seq: Option<i64> = conn
-        .query_row(
-            "SELECT seq FROM mail_cursor WHERE reader = ?1 AND recipient = ?2",
-            params![reader, recipient],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(match seq {
-        Some(seq) => Some(shape(conn, &reader, &recipient, seq, 0)?),
-        None => None,
-    })
-}
-
-pub fn cursor_or_zero(conn: &Connection, reader: &str, recipient: &str) -> Result<i64> {
-    Ok(cursor(conn, reader, recipient)?.map(|c| c.seq).unwrap_or(0))
-}
-
-pub fn advance(conn: &Connection, reader: &str, recipient: &str, seq: i64) -> Result<Cursor> {
-    let reader = normalized(reader);
-    let recipient = normalized(recipient);
-    if reader.is_empty() {
-        return Err(Error::Invalid(
-            "a cursor needs a reader: it belongs to the pen that proved itself".into(),
-        ));
-    }
-    if seq < 0 {
-        return Err(Error::Invalid(format!(
-            "`seq` must be >= 0 (got {seq}); 0 is the beginning of the box"
-        )));
-    }
-    let current = cursor_or_zero(conn, &reader, &recipient)?;
-    if seq < current {
-        return Err(Error::Invalid(format!(
-            "refused: `{reader}`'s cursor in `{recipient}` is already at {current}; moving it back to \
-             {seq} would re-deliver mail already dealt with. A cursor only moves forward."
-        )));
-    }
-    conn.execute(
-        "INSERT INTO mail_cursor (reader, recipient, seq) VALUES (?1, ?2, ?3)
-         ON CONFLICT(reader, recipient) DO UPDATE SET
-             seq = excluded.seq,
-             updated = datetime('now')",
-        params![reader, recipient, seq],
-    )?;
-    shape(conn, &reader, &recipient, seq, seq - current)
-}
-
-fn shape(conn: &Connection, reader: &str, recipient: &str, seq: i64, moved: i64) -> Result<Cursor> {
-    let updated: String = conn
-        .query_row(
-            "SELECT updated FROM mail_cursor WHERE reader = ?1 AND recipient = ?2",
-            params![reader, recipient],
-            |r| r.get(0),
-        )
-        .optional()?
-        .unwrap_or_default();
-    let head = head(conn, recipient)?;
-    Ok(Cursor {
-        reader: reader.to_string(),
-        recipient: recipient.to_string(),
-        seq,
-        updated,
-        head,
-        unread: (head - seq).max(0),
-        moved,
-    })
-}
-
 fn read_envelope(conn: &Connection, seq: i64) -> Result<Option<Envelope>> {
     Ok(read(conn, seq)?.map(|l| l.envelope))
 }
 
-const SCOPES: [&str; 3] = ["send", "read", "ack"];
+const SCOPES: [&str; 1] = ["send"];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Surrogate {
@@ -314,7 +255,7 @@ pub fn grant(
         ));
     }
     let scopes = scopes_valid(scopes)
-        .ok_or_else(|| Error::Invalid("scopes must be a comma list of: send, read, ack".into()))?;
+        .ok_or_else(|| Error::Invalid("scopes must be a comma list of: send".into()))?;
 
     conn.execute(
         "INSERT INTO mail_surrogate (grantor, surrogate, scopes, expires_at, note)
@@ -413,73 +354,16 @@ pub fn may_send_as(conn: &Connection, proven: &str, sender: &str) -> Result<()> 
     )))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BoxScope {
-    Read,
-    Ack,
-}
-
-impl BoxScope {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            BoxScope::Read => "read",
-            BoxScope::Ack => "ack",
-        }
-    }
-}
-
-pub fn may_open_box(
-    conn: &Connection,
-    reader: &str,
-    requested: &str,
-    scope: BoxScope,
-) -> Result<()> {
-    let allowed = match scope {
-        BoxScope::Read => may_read_box(conn, reader, requested)?,
-        BoxScope::Ack => may_ack_box(conn, reader, requested)?,
-    };
-    if allowed {
+/// One owner per spool: no grant may open another pen's letters.
+pub fn may_open_box(reader: &str, requested: &str) -> Result<()> {
+    if reader.eq_ignore_ascii_case(requested.trim()) {
         return Ok(());
     }
-    let verb = scope.as_str();
     Err(Error::Forbidden(format!(
-        "`{reader}` may not {verb} `{requested}`'s mail — only the recipient, or a live `{verb}` \
-         grant, may"
+        "`{reader}` may not read `{requested}`'s mail — only the recipient may"
     )))
 }
 
-pub fn may_read_box(conn: &Connection, reader: &str, requested: &str) -> Result<bool> {
-    if reader.eq_ignore_ascii_case(requested) {
-        return Ok(true);
-    }
-    live_grant(conn, requested, reader, "read")
-}
-
-pub fn may_ack_box(conn: &Connection, reader: &str, requested: &str) -> Result<bool> {
-    if reader.eq_ignore_ascii_case(requested) {
-        return Ok(true);
-    }
-    live_grant(conn, requested, reader, "ack")
-}
-
-pub fn import_env_surrogates(conn: &Connection) -> Result<usize> {
-    let raw = std::env::var("ELLMEPHANT_MAIL_SURROGATES").unwrap_or_default();
-    let mut imported = 0;
-    let tx = conn.unchecked_transaction()?;
-    for pair in raw.split(',') {
-        let Some((surrogate, grantor)) = pair.split_once('=') else {
-            continue;
-        };
-        let (surrogate, grantor) = (surrogate.trim(), grantor.trim());
-        if surrogate.is_empty() || grantor.is_empty() {
-            continue;
-        }
-        imported += tx.execute(
-            "INSERT OR IGNORE INTO mail_surrogate (grantor, surrogate, scopes, note)
-             VALUES (?1, ?2, 'read', 'imported from ELLMEPHANT_MAIL_SURROGATES')",
-            params![grantor, surrogate],
-        )?;
-    }
-    tx.commit()?;
-    Ok(imported)
+pub fn may_read_box(_conn: &Connection, reader: &str, requested: &str) -> Result<bool> {
+    Ok(reader.eq_ignore_ascii_case(requested))
 }

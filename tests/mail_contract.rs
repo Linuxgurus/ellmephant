@@ -185,13 +185,6 @@ fn cases() -> Vec<Case> {
             body: "",
         },
         Case {
-            tool: "mail_ack",
-            args: |_| serde_json::json!({ "recipient": OTHER, "seq": 1 }),
-            method: || Method::POST,
-            uri: |_| format!("/mail/ack?recipient={OTHER}&seq=1"),
-            body: "",
-        },
-        Case {
             tool: "mail_read",
             args: |_| serde_json::json!({ "seq": 1 }),
             method: || Method::GET,
@@ -233,12 +226,7 @@ async fn a_stranger_is_refused_on_both_doors_in_the_same_words() {
             .await
             .expect_err(&format!("MCP {} accepted a stranger", case.tool));
 
-        let verb = if case.tool == "mail_ack" {
-            "ack"
-        } else {
-            "read"
-        };
-        let clause = refusal_clause(verb);
+        let clause = refusal_clause("read");
         assert!(
             http_body.contains(&clause),
             "HTTP {} refused, but not with the box rule: {http_body}",
@@ -260,53 +248,6 @@ async fn a_stranger_is_refused_on_both_doors_in_the_same_words() {
             "the refusal contains a run of blanks — a word was cut out of it: {http_body}"
         );
     }
-}
-
-#[tokio::test]
-async fn an_ack_grant_opens_ack_on_both_doors() {
-    let dir = tempfile::tempdir().unwrap();
-    let (secret, other_secret) = provision(dir.path());
-    let (app, mcp) = doors(dir.path());
-    seed_letter(&app, &other_secret).await;
-
-    let ask = serde_json::json!({
-        "grantor": OTHER, "surrogate": PEN, "scopes": "ack",
-    })
-    .to_string();
-    let (status, body) = request(
-        &app,
-        Method::POST,
-        "/mail/surrogate/grant?format=json",
-        Some((OTHER, &other_secret)),
-        Some("application/json"),
-        &ask,
-    )
-    .await;
-    assert!(status.is_success(), "grant: {status} {body}");
-
-    let (status, body) = request(
-        &app,
-        Method::POST,
-        &format!("/mail/ack?recipient={OTHER}&seq=1"),
-        Some((PEN, &secret)),
-        None,
-        "",
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "HTTP refused an ack the grant allows (the read-grant bug): {body}"
-    );
-
-    mcp_call(
-        mcp,
-        Some(PEN),
-        "mail_ack",
-        serde_json::json!({ "recipient": OTHER, "seq": 1 }),
-    )
-    .await
-    .expect("MCP refused an ack the grant allows");
 }
 
 #[tokio::test]

@@ -60,13 +60,7 @@ pub(super) fn mail_reader_identity(
 }
 
 #[allow(clippy::result_large_err)]
-async fn mail_guard(
-    state: &HttpState,
-    reader: &str,
-    requested: &str,
-    json: bool,
-    scope: crate::store::mail::BoxScope,
-) -> ApiResult<()> {
+async fn mail_guard(state: &HttpState, reader: &str, requested: &str, json: bool) -> ApiResult<()> {
     let Some(server) = state.server() else {
         return Err(ApiError::internal(json, "server not attached"));
     };
@@ -75,7 +69,7 @@ async fn mail_guard(
         .with_read(
             "mail_guard",
             crate::store::audience::Reader::pen(&r),
-            move |s| s.mail_may_open_box(&r, &q, scope),
+            move |s| s.mail_may_open_box(&r, &q),
         )
         .await
         .map_err(|e| ApiError::store(json, e))
@@ -102,62 +96,44 @@ pub async fn mail_inbox(
         .and_then(|v| v.parse().ok())
         .unwrap_or(50_usize);
     let reader = mail_reader_identity(&caller, json)?;
-    mail_guard(
-        &state,
-        &reader,
-        &recipient,
-        json,
-        crate::store::mail::BoxScope::Read,
-    )
-    .await?;
-    let me = Some(reader.clone());
+    mail_guard(&state, &reader, &recipient, json).await?;
     match server
         .with_read(
             "mail_inbox",
             crate::store::audience::Reader::everything(),
             move |s| {
-                let stored = match &me {
-                    Some(name) => s.mail_cursor(name, &recipient)?,
-                    None => None,
-                };
-                let since = explicit.unwrap_or_else(|| stored.as_ref().map(|c| c.seq).unwrap_or(0));
                 Ok((
-                    s.mail_inbox(&recipient, since, limit)?,
+                    s.mail_inbox(&recipient, explicit, limit)?,
                     s.mail_head(&recipient)?,
-                    stored,
-                    since,
+                    s.mail_unread(&recipient)?,
+                    explicit,
                 ))
             },
         )
         .await
     {
-        Ok((rows, head, stored, since)) => {
+        Ok((rows, head, unread, since)) => {
             let page_top = rows.iter().map(|r| r.seq).max();
-            let cursor = stored.as_ref().map(|c| c.seq).unwrap_or(0);
             present(
                 StatusCode::OK,
                 json,
                 &report(
-                    (stored, cursor, head, rows, page_top, since, reader),
-                    |(stored, cursor, head, rows, page_top, since, reader)| {
+                    (reader, head, unread, rows, page_top, since),
+                    |(reader, head, unread, rows, page_top, since)| {
                         serde_json::json!({
-                            "reader": stored
-                                .as_ref()
-                                .map(|c| c.reader.clone())
-                                .unwrap_or_else(|| reader.clone()),
-                            "cursor": cursor,
+                            "reader": reader,
                             "head": head,
-                            "unread": (head - cursor).max(0),
+                            "unread": unread,
                             "letters": rows,
                             "page_top": page_top,
-                            "max_seq": page_top.unwrap_or(*since),
+                            "max_seq": page_top.unwrap_or(since.unwrap_or(0)),
                             "newest_available": head,
                         })
                         .to_string()
                     },
-                    |(_, _, _, rows, _, since, _)| {
+                    |(_, _, _, rows, _, since)| {
                         if rows.is_empty() {
-                            format!("no mail after {since}")
+                            format!("no mail after {}", since.unwrap_or(0))
                         } else {
                             rows.iter()
                                 .map(|r| {
@@ -174,56 +150,6 @@ pub async fn mail_inbox(
             )
         }
         Err(e) => Err(ApiError::bad(json, e)),
-    }
-}
-
-pub async fn mail_ack(
-    State(state): State<HttpState>,
-    server: Server,
-    caller: crate::identity::Caller,
-    RawQuery(raw): RawQuery,
-    headers: HeaderMap,
-) -> ApiResult<Response> {
-    let params = Params::parse(raw.as_deref());
-    let json = params.json();
-    authorize(&state, &headers, json)?;
-    let (Some(recipient), Some(seq)) = (
-        params.maybe("recipient").map(ToString::to_string),
-        params.maybe("seq").and_then(|v| v.parse::<i64>().ok()),
-    ) else {
-        return Err(ApiError::bad(json, "`recipient` and `seq` are required"));
-    };
-    let reader = match caller
-        .pen_or("refused: a cursor belongs to a proven pen — send `X-Stet-From` and `X-Stet-Auth`")
-    {
-        Ok(name) => name.to_string(),
-        Err(r) => return Err(refusal_response(json, r, StatusCode::FORBIDDEN)),
-    };
-    mail_guard(
-        &state,
-        &reader,
-        &recipient,
-        json,
-        crate::store::mail::BoxScope::Ack,
-    )
-    .await?;
-    match server
-        .with_store("mail_ack", move |s| {
-            s.mail_advance(&reader, &recipient, seq)
-        })
-        .await
-    {
-        Ok(cursor) => present(
-            StatusCode::OK,
-            json,
-            &viewed(&cursor, |cursor| {
-                format!(
-                    "cursor moved to {} (+{}), {} unread",
-                    cursor.seq, cursor.moved, cursor.unread
-                )
-            }),
-        ),
-        Err(e) => Err(ApiError::store(json, e)),
     }
 }
 
@@ -245,15 +171,14 @@ pub async fn mail_read(
         )
         .await
     {
-        Ok(Some(letter)) => {
-            mail_guard(
-                &state,
-                &reader,
-                &letter.recipient,
-                json,
-                crate::store::mail::BoxScope::Read,
-            )
-            .await?;
+        Ok(Some(mut letter)) => {
+            mail_guard(&state, &reader, &letter.recipient, json).await?;
+            let seq = letter.envelope.seq;
+            server
+                .with_store("mail_read", move |s| s.mail_mark_read(seq))
+                .await
+                .map_err(|e| ApiError::store(json, e))?;
+            letter.envelope.read = true;
             present(
                 StatusCode::OK,
                 json,

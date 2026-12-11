@@ -842,21 +842,8 @@ impl Session {
         mail::revoke(&self.conn, grantor, surrogate)
     }
 
-    pub fn mail_may_open_box(
-        &self,
-        reader: &str,
-        requested: &str,
-        scope: mail::BoxScope,
-    ) -> Result<()> {
-        mail::may_open_box(&self.conn, reader, requested, scope)
-    }
-
-    pub fn mail_may_read(&self, reader: &str, requested: &str) -> Result<bool> {
-        mail::may_read_box(&self.conn, reader, requested)
-    }
-
-    pub fn mail_may_ack(&self, reader: &str, requested: &str) -> Result<bool> {
-        mail::may_ack_box(&self.conn, reader, requested)
+    pub fn mail_may_open_box(&self, reader: &str, requested: &str) -> Result<()> {
+        mail::may_open_box(reader, requested)
     }
 
     pub fn mail_surrogates_of(&self, surrogate: &str) -> Result<Vec<mail::Surrogate>> {
@@ -866,10 +853,14 @@ impl Session {
     pub fn mail_inbox(
         &self,
         recipient: &str,
-        since: i64,
+        since: Option<i64>,
         limit: usize,
     ) -> Result<Vec<mail::Envelope>> {
         mail::inbox(&self.conn, recipient, since, limit)
+    }
+
+    pub fn mail_unread(&self, recipient: &str) -> Result<i64> {
+        mail::unread(&self.conn, recipient)
     }
 
     pub fn mail_head(&self, recipient: &str) -> Result<i64> {
@@ -880,16 +871,12 @@ impl Session {
         mail::read(&self.conn, seq)
     }
 
+    pub fn mail_mark_read(&self, seq: i64) -> Result<usize> {
+        mail::mark_read(&self.conn, seq)
+    }
+
     pub fn mail_prune(&self, keep_days: i64) -> Result<usize> {
         mail::prune(&self.conn, keep_days)
-    }
-
-    pub fn mail_cursor(&self, reader: &str, recipient: &str) -> Result<Option<mail::Cursor>> {
-        mail::cursor(&self.conn, reader, recipient)
-    }
-
-    pub fn mail_advance(&self, reader: &str, recipient: &str, seq: i64) -> Result<mail::Cursor> {
-        mail::advance(&self.conn, reader, recipient, seq)
     }
 }
 

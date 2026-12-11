@@ -182,7 +182,6 @@ becomes a compatibility shim for clients that speak it rather than a dependency 
 | `mail_send` | `POST /mail` | **implemented** |
 | `mail_inbox` | `GET /mail` | **implemented** |
 | `mail_read` | `GET /mail/{seq}` | **implemented** |
-| `mail_ack` | `POST /mail/ack` | **implemented** |
 | `mail_prune` | `POST /mail/prune` | **implemented** |
 | — | `GET /health` | **implemented** |
 | — | `GET /bootstrap` | **implemented** |

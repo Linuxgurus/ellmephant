@@ -166,7 +166,7 @@ impl MemoryServer {
 
     #[tool(
         name = "mail_inbox",
-        description = "What is in `recipient`'s box AFTER your cursor — envelopes only (seq, at, sender, subject, encoding, bytes), oldest first, bodies omitted so you can decide whether a body is worth fetching (`mail_read`). ★ THE CURSOR IS STORED, ONE ROW PER PROVEN PEN AND BOX (migration 0017): omit `since` and the store uses yours, so there is nothing to remember and no memory to keep in sync. The reply carries `cursor` (where you are), `head` (the top of the box) and `unread` — one call answers \"how much mail have I not read\". ★ THE ADVANCE IS THE COMMIT and it is a separate call (`mail_ack`), so a reader that dies before advancing sees the letters again; advance only AFTER dealing with them. `wait_seconds` LONG-POLLS: the call blocks up to 25s and returns the moment a letter lands, which is how a hand waits for mail without polling. No receipt is ever sent to the sender.",
+        description = "A page of `recipient`'s box — envelopes only (seq, at, sender, subject, encoding, bytes, read), oldest first, bodies omitted. ★ READ IS A FLAG ON THE LETTER (migration 0045): `mail_read` sets it and the envelope carries it, but the flag filters nothing — the page is by `seq`. `unread` on the reply is a COUNT of letters with `read = 0`. Only the box's owner may read it. `wait_seconds` LONG-POLLS: the call blocks up to 25s and returns the moment a letter lands, which is how a hand waits for mail without polling. No receipt is ever sent to the sender.",
         annotations(
             title = "Read inbox",
             read_only_hint = true,
@@ -186,7 +186,7 @@ impl MemoryServer {
             wait_seconds,
             limit,
         } = p;
-        let reader = self.mail_box_for(&ctx, &recipient, "read").await?;
+        let reader = self.mail_box_for(&ctx, &recipient).await?;
         let limit = limit.unwrap_or(50).clamp(1, 500);
         let wait = wait_seconds
             .unwrap_or(0)
@@ -195,26 +195,25 @@ impl MemoryServer {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait);
         loop {
             let who = recipient.clone();
-            let me = reader.clone();
-            let (rows, head, cursor) = self
+            let (rows, head, unread) = self
                 .with_read(
                     "mail_inbox",
                     crate::store::audience::Reader::everything(),
                     move |s| {
-                        let stored = s.mail_cursor(&me, &who)?;
-                        let seq =
-                            since.unwrap_or_else(|| stored.as_ref().map(|c| c.seq).unwrap_or(0));
-                        Ok((s.mail_inbox(&who, seq, limit)?, s.mail_head(&who)?, stored))
+                        Ok((
+                            s.mail_inbox(&who, since, limit)?,
+                            s.mail_head(&who)?,
+                            s.mail_unread(&who)?,
+                        ))
                     },
                 )
                 .await?;
             if !rows.is_empty() || std::time::Instant::now() >= deadline {
                 let page_top = rows.iter().map(|r| r.seq).max();
                 return serde_json::to_string(&serde_json::json!({
-                    "reader": cursor.as_ref().map(|c| c.reader.clone()).unwrap_or(reader),
-                    "cursor": cursor.as_ref().map(|c| c.seq).unwrap_or(0),
+                    "reader": reader,
                     "head": head,
-                    "unread": (head - cursor.as_ref().map(|c| c.seq).unwrap_or(0)).max(0),
+                    "unread": unread,
                     "letters": rows,
                     "page_top": page_top,
                     "max_seq": page_top.unwrap_or_else(|| since.unwrap_or(0)),
@@ -225,42 +224,6 @@ impl MemoryServer {
             }
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         }
-    }
-
-    #[tool(
-        name = "mail_ack",
-        description = "Move YOUR mail cursor in `recipient`'s box to `seq` — the commit of `mail_inbox`. ★ The cursor belongs to the PROVEN pen, so this call can only ever move your own row: another pen's cursor is not addressable from here, and moving yours backwards is refused rather than silently accepted (the error names where you actually are). Idempotent at the current value (`moved: 0`). The reply carries `seq`, `moved` (how many letters this skipped), `head` and `unread`, so \"how much is left\" needs no second call.",
-        annotations(
-            title = "Acknowledge mail",
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        )
-    )]
-    async fn mail_ack(
-        &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
-        Parameters(p): Parameters<MailAckParams>,
-    ) -> std::result::Result<String, String> {
-        let MailAckParams { recipient, seq } = p;
-        let reader = self.mail_box_for(&ctx, &recipient, "ack").await?;
-        let (log_reader, log_recipient) = (reader.clone(), recipient.clone());
-        let out = self
-            .with_store("mail_ack", move |s| {
-                s.mail_advance(&reader, &recipient, seq)
-            })
-            .await?;
-        tracing::info!(
-            tool = "mail_ack",
-            reader = %log_reader,
-            recipient = %log_recipient,
-            seq = out.seq,
-            moved = out.moved,
-            unread = out.unread,
-            "cursor advanced"
-        );
-        serde_json::to_string(&out).map_err(|e| e.to_string())
     }
 
     pub(crate) async fn explain_miss(
@@ -379,7 +342,7 @@ impl MemoryServer {
 
     #[tool(
         name = "mail_read",
-        description = "Fetch ONE letter whole, body included, by `seq`. Read the envelope in `mail_inbox` first: `bytes` and `encoding` are there so you can decide whether the body is worth the context, and how to interpret it (`text`, `json`, `gzip+base64`). `none` means that seq is gone — pruned, or never written; letters expire, memories do not.",
+        description = "Fetch ONE letter whole, body included, by `seq`, and MARK IT READ (the `read` flag on the letter, migration 0045). Read the envelope in `mail_inbox` first: `bytes` and `encoding` are there so you can decide whether the body is worth the context, and how to interpret it (`text`, `json`, `gzip+base64`). `none` means that seq is gone — pruned, or never written; letters expire, memories do not.",
         annotations(
             title = "Read letter",
             read_only_hint = true,
@@ -401,11 +364,14 @@ impl MemoryServer {
                 move |s| s.mail_read(seq),
             )
             .await?;
-        if let Some(letter) = &found {
-            self.mail_box_for(&ctx, &letter.recipient, "read").await?;
-        }
         match found {
-            Some(letter) => serde_json::to_string(&letter).map_err(|e| e.to_string()),
+            Some(mut letter) => {
+                self.mail_box_for(&ctx, &letter.recipient).await?;
+                self.with_store("mail_read", move |s| s.mail_mark_read(seq))
+                    .await?;
+                letter.envelope.read = true;
+                serde_json::to_string(&letter).map_err(|e| e.to_string())
+            }
             None => Ok(serde_json::json!({ "letter": null, "seq": seq }).to_string()),
         }
     }

@@ -1885,23 +1885,6 @@ async fn an_anonymous_caller_cannot_read_a_mailbox() {
         StatusCode::FORBIDDEN,
         "an anonymous letter read must be refused too"
     );
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/mail/ack?recipient=stet&seq=1")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .expect("http request");
-    assert_eq!(
-        response.status(),
-        StatusCode::FORBIDDEN,
-        "an anonymous cursor advance must be refused"
-    );
 }
 
 #[tokio::test]

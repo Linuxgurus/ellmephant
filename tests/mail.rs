@@ -18,7 +18,7 @@ fn a_letter_is_stored_addressed_and_stamped() -> Result<()> {
         "I think the retry is wrong. Object?",
         "",
     )?;
-    assert!(sent.seq > 0, "a letter gets a cursor");
+    assert!(sent.seq > 0, "a letter gets a seq");
     assert!(!sent.at.is_empty(), "and a stamp");
     assert_eq!(sent.sender, "stet");
     assert_eq!(sent.subject, "the claim race");
@@ -28,14 +28,14 @@ fn a_letter_is_stored_addressed_and_stamped() -> Result<()> {
         "I think the retry is wrong. Object?".len() as i64
     );
 
-    let inbox = mail::inbox(&conn, "twine", 0, 50)?;
+    let inbox = mail::inbox(&conn, "twine", None, 50)?;
     assert_eq!(inbox.len(), 1);
     assert_eq!(inbox[0].seq, sent.seq);
     Ok(())
 }
 
 #[test]
-fn the_cursor_shows_only_what_is_after_it() -> Result<()> {
+fn since_pages_the_box_after_a_seq() -> Result<()> {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths)?;
 
@@ -51,13 +51,13 @@ fn the_cursor_shows_only_what_is_after_it() -> Result<()> {
         "text",
     )?;
 
-    let all = mail::inbox(&conn, "twine", 0, 50)?;
+    let all = mail::inbox(&conn, "twine", Some(0), 50)?;
     assert_eq!(all.len(), 2, "only twine's box");
     assert_eq!(all[0].seq, first.seq, "oldest first");
     assert_eq!(all[1].seq, second.seq);
 
-    let unread = mail::inbox(&conn, "twine", first.seq, 50)?;
-    assert_eq!(unread.len(), 1, "everything after the cursor");
+    let unread = mail::inbox(&conn, "twine", Some(first.seq), 50)?;
+    assert_eq!(unread.len(), 1, "everything after the seq");
     assert_eq!(unread[0].seq, second.seq);
 
     assert_eq!(
@@ -198,7 +198,7 @@ fn a_short_page_reports_its_own_top_not_the_boxs() -> Result<()> {
         )?;
     }
 
-    let page = mail::inbox(&conn, "stet", 0, 10)?;
+    let page = mail::inbox(&conn, "stet", Some(0), 10)?;
     let page_top = page.iter().map(|e| e.seq).max().expect("a full page");
     let box_top = mail::head(&conn, "stet")?;
 
@@ -213,43 +213,6 @@ fn a_short_page_reports_its_own_top_not_the_boxs() -> Result<()> {
         box_top, 40,
         "the box top is every letter ever addressed to it"
     );
-    Ok(())
-}
-
-#[test]
-fn a_cursor_belongs_to_one_reader_and_only_moves_forward() -> Result<()> {
-    let (_dir, paths) = temp_store();
-    let conn = db::open(&paths)?;
-
-    let one = mail::send(&conn, "james", "james", "stet", "one", "first", "text")?;
-    let two = mail::send(&conn, "james", "james", "stet", "two", "second", "text")?;
-
-    assert_eq!(mail::cursor(&conn, "stet", "stet")?, None);
-    assert_eq!(mail::cursor_or_zero(&conn, "stet", "stet")?, 0);
-
-    let hand = mail::advance(&conn, "hands", "stet", one.seq)?;
-    assert_eq!(hand.moved, one.seq, "it skipped the first letter");
-    assert_eq!(hand.head, two.seq);
-    assert_eq!(hand.unread, 1, "one letter left in the box");
-
-    let me = mail::advance(&conn, "Stet", "stet", 0)?;
-    assert_eq!(me.reader, "stet", "names are one box however typed");
-    assert_eq!(me.unread, 2, "the self has read nothing");
-    assert_eq!(
-        mail::cursor_or_zero(&conn, "hands", "stet")?,
-        one.seq,
-        "the hand's place did not move when the self advanced"
-    );
-
-    let err = mail::advance(&conn, "hands", "stet", 0).unwrap_err();
-    let msg = err.to_string();
-    assert!(msg.contains("already at"), "{msg}");
-    assert!(msg.contains("only moves forward"), "{msg}");
-
-    let again = mail::advance(&conn, "hands", "stet", one.seq)?;
-    assert_eq!(again.moved, 0);
-    assert_eq!(again.seq, one.seq);
-    assert_eq!(mail::cursor(&conn, "hands", "stet")?.unwrap().seq, one.seq);
     Ok(())
 }
 
@@ -326,16 +289,88 @@ fn an_expired_grant_is_refused() -> Result<()> {
 }
 
 #[test]
-fn a_grant_is_scoped() -> Result<()> {
+fn the_owner_is_the_only_reader() -> Result<()> {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths)?;
-    mail::grant(&conn, "james", "cline", "read", None, None)?;
 
-    assert!(mail::may_read_box(&conn, "cline", "james")?, "read scope");
+    // There is no grant that opens someone else's letters.
+    for scope in ["read", "ack"] {
+        let err = mail::grant(&conn, "james", "cline", scope, None, None).unwrap_err();
+        assert!(err.to_string().contains("send"), "{scope}: {err}");
+    }
     assert!(
-        !mail::may_send_as(&conn, "cline", "james").is_ok(),
-        "not a send grant"
+        !mail::may_read_box(&conn, "cline", "james")?,
+        "a stranger may not read the box"
     );
+    assert!(
+        mail::may_read_box(&conn, "JAMES", "james")?,
+        "the owner may, however the name is typed"
+    );
+
+    // The one scope left is speaking as a pen, not touching its box.
+    mail::grant(&conn, "james", "cline", "send", None, None)?;
+    assert!(mail::may_send_as(&conn, "cline", "james").is_ok(), "send");
+    assert!(!mail::may_read_box(&conn, "cline", "james")?, "not read");
+    Ok(())
+}
+
+#[test]
+fn reading_marks_the_letter_read() -> Result<()> {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths)?;
+
+    let one = mail::send(&conn, "james", "james", "stet", "one", "first", "text")?;
+    let two = mail::send(&conn, "james", "james", "stet", "two", "second", "text")?;
+
+    assert_eq!(mail::unread(&conn, "stet")?, 2, "nothing read yet");
+    assert_eq!(mail::mark_read(&conn, one.seq)?, 1);
+    assert_eq!(
+        mail::mark_read(&conn, one.seq)?,
+        0,
+        "marking read twice is idempotent"
+    );
+
+    assert_eq!(mail::unread(&conn, "stet")?, 1, "one left unread");
+
+    let fresh = mail::inbox(&conn, "stet", None, 50)?;
+    assert_eq!(fresh.len(), 2, "the page is the box, read or not");
+    assert_eq!(fresh[0].seq, one.seq);
+    assert!(fresh[0].read, "the read letter says so");
+    assert_eq!(fresh[1].seq, two.seq);
+    assert!(!fresh[1].read, "the unread one still says so");
+
+    let after_one = mail::inbox(&conn, "stet", Some(one.seq), 50)?;
+    assert_eq!(after_one.len(), 1, "`since` pages by seq");
+    assert_eq!(after_one[0].seq, two.seq);
+    Ok(())
+}
+
+#[test]
+fn unread_is_a_count_of_the_boxs_letters_not_a_seq_delta() -> Result<()> {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths)?;
+
+    let mine = mail::send(&conn, "james", "james", "stet", "one", "first", "text")?;
+    for n in 0..5 {
+        mail::send(
+            &conn,
+            "james",
+            "james",
+            "someone-else",
+            &format!("elsewhere {n}"),
+            "body",
+            "text",
+        )?;
+    }
+    mail::send(&conn, "james", "james", "stet", "two", "second", "text")?;
+
+    assert_eq!(
+        mail::unread(&conn, "stet")?,
+        2,
+        "two letters of mine, not seven seqs"
+    );
+    mail::mark_read(&conn, mine.seq)?;
+    assert_eq!(mail::unread(&conn, "stet")?, 1);
     Ok(())
 }
 
@@ -358,40 +393,5 @@ fn ordinary_letters_carry_no_sent_by() -> Result<()> {
         env.sent_under.is_none(),
         "nothing authorised, nothing to cite"
     );
-    Ok(())
-}
-
-#[test]
-fn an_ack_grant_does_not_confer_reading() -> Result<()> {
-    let (_dir, paths) = temp_store();
-    let conn = db::open(&paths)?;
-    mail::grant(&conn, "james", "cline", "ack", None, None)?;
-
-    assert!(mail::may_ack_box(&conn, "cline", "james")?, "ack scope");
-    assert!(
-        !mail::may_read_box(&conn, "cline", "james")?,
-        "but not read"
-    );
-    Ok(())
-}
-
-#[test]
-fn env_pairs_import_once_and_a_revocation_survives_a_reimport() -> Result<()> {
-    let (_dir, paths) = temp_store();
-    let conn = db::open(&paths)?;
-
-    unsafe { std::env::set_var("ELLMEPHANT_MAIL_SURROGATES", "hands=stet") };
-    assert!(mail::import_env_surrogates(&conn)? >= 1);
-    assert!(mail::may_read_box(&conn, "hands", "stet")?);
-
-    assert_eq!(mail::import_env_surrogates(&conn)?, 0);
-    mail::revoke(&conn, "stet", "hands")?;
-    let _ = mail::import_env_surrogates(&conn);
-    assert!(
-        !mail::may_read_box(&conn, "hands", "stet")?,
-        "revoked stays revoked"
-    );
-
-    unsafe { std::env::remove_var("ELLMEPHANT_MAIL_SURROGATES") };
     Ok(())
 }

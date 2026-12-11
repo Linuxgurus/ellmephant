@@ -227,11 +227,6 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "POST",
-        path: "/mail/ack",
-        tool: "mail_ack",
-    },
-    Route {
-        method: "POST",
         path: "/mail/prune",
         tool: "mail_prune",
     },

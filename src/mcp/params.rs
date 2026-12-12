@@ -436,7 +436,7 @@ pub enum MatchModeParam {
 }
 
 impl MatchModeParam {
-    pub(super) fn to_mode(self) -> MatchMode {
+    pub(crate) fn to_mode(self) -> MatchMode {
         match self {
             MatchModeParam::Literal => MatchMode::Literal,
             MatchModeParam::Regex => MatchMode::Regex,

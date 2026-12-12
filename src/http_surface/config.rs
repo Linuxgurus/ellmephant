@@ -8,8 +8,8 @@ pub async fn projects(
     let reader = reader_from(&caller);
     let params = Params::parse(raw.as_deref());
     let json = params.json();
-    let mode = match mode_param(params.maybe("mode")) {
-        Ok(m) => m,
+    let mode = match match_mode_param(params.maybe("mode")) {
+        Ok(m) => m.to_mode(),
         Err(e) => return Err(ApiError::bad(json, e)),
     };
     let filter = project::Filter {

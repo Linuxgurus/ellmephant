@@ -217,7 +217,7 @@ pub async fn search(
     };
     match server.run_search(search, reader).await {
         Ok(wire) => present(StatusCode::OK, json, &Table::new("hits", wire)),
-        Err(e) => Err(ApiError::new(json, status_of_message(&e), e)),
+        Err(e) => Err(ApiError::store(json, e)),
     }
 }
 
@@ -261,7 +261,7 @@ pub async fn semantic_search(
     };
     match server.run_semantic(p, reader).await {
         Ok(wire) => present(StatusCode::OK, json, &Table::new("hits", wire)),
-        Err(e) => Err(ApiError::new(json, status_of_message(&e), e)),
+        Err(e) => Err(ApiError::store(json, e)),
     }
 }
 

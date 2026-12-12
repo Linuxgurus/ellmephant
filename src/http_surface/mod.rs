@@ -10,7 +10,6 @@ use crate::mcp::{
     DUPES_LIMIT, FieldParam, GET_NUDGE, HISTORY_LIMIT, MatchModeParam, MemoryServer, SERVER_NAME,
     SearchParams, SemanticSearchParams, instructions, json_ok, tool_catalog,
 };
-use crate::search::MatchMode;
 use crate::store::{self, encode, project, tags};
 use crate::wire::links::{backlinks_to_wire_json, dangling_to_wire_json};
 use rusqlite::OptionalExtension;
@@ -98,12 +97,8 @@ impl Params {
             return Self(Vec::new());
         };
         Self(
-            raw.split('&')
-                .filter(|pair| !pair.is_empty())
-                .map(|pair| match pair.split_once('=') {
-                    Some((k, v)) => (decode(k), decode(v)),
-                    None => (decode(pair), String::new()),
-                })
+            form_urlencoded::parse(raw.as_bytes())
+                .into_owned()
                 .collect(),
         )
     }
@@ -144,39 +139,6 @@ impl Params {
     fn flag(&self, name: &str) -> bool {
         matches!(self.maybe(name), Some("true") | Some("1"))
     }
-}
-
-fn decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'%' if i + 2 < bytes.len() => match (hex(bytes[i + 1]), hex(bytes[i + 2])) {
-                (Some(h), Some(l)) => {
-                    out.push(h * 16 + l);
-                    i += 3;
-                }
-                _ => {
-                    out.push(b'%');
-                    i += 1;
-                }
-            },
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            b => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex(b: u8) -> Option<u8> {
-    (b as char).to_digit(16).map(|d| d as u8)
 }
 
 #[derive(Debug, Default)]
@@ -503,14 +465,6 @@ fn match_mode_param(raw: Option<&str>) -> Result<MatchModeParam, String> {
     match raw.map(str::trim).unwrap_or("") {
         "" | "literal" => Ok(MatchModeParam::Literal),
         "regex" => Ok(MatchModeParam::Regex),
-        other => Err(format!("bad `mode`: {other}")),
-    }
-}
-
-fn mode_param(raw: Option<&str>) -> Result<MatchMode, String> {
-    match raw.map(str::trim).unwrap_or("") {
-        "" | "literal" => Ok(MatchMode::Literal),
-        "regex" => Ok(MatchMode::Regex),
         other => Err(format!("bad `mode`: {other}")),
     }
 }

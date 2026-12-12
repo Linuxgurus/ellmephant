@@ -337,10 +337,7 @@ pub async fn upvote(
                 ),
             )
         }
-        Err(message) => {
-            let status = status_of_message(&message);
-            Err(ApiError::new(json, status, message))
-        }
+        Err(e) => Err(ApiError::store(json, e)),
     }
 }
 

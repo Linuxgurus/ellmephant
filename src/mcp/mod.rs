@@ -499,9 +499,11 @@ pub(crate) async fn upvote_sweep(
     server: &MemoryServer,
     reader: crate::store::audience::Reader,
     keys: Vec<String>,
-) -> std::result::Result<String, String> {
+) -> crate::error::Result<String> {
     if keys.is_empty() {
-        return Err("memory_upvote needs at least one key".to_string());
+        return Err(Error::Invalid(
+            "memory_upvote needs at least one key".into(),
+        ));
     }
     let probe = keys.clone();
     let visible: Vec<String> = server
@@ -521,15 +523,14 @@ pub(crate) async fn upvote_sweep(
     let sweep = keys.clone();
     let (upvoted, mut missing) = server
         .with_store("memory_upvote", move |s| s.record_useful_many(&sweep))
-        .await
-        .map_err(|e| e.to_string())?;
+        .await?;
     for key in hidden {
         if !missing.contains(&key) {
             missing.push(key);
         }
     }
     if upvoted.is_empty() {
-        return Err(Error::NotFound(keys.join(", ")).to_string());
+        return Err(Error::NotFound(keys.join(", ")));
     }
     tracing::info!(
         tool = "memory_upvote",

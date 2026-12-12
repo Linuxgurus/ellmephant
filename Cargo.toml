@@ -36,6 +36,8 @@ serde_json = "1"
 toml = "0.9"
 thiserror = "2"
 regex = "1"
+# URL query decoding: already in the tree through axum's `query` feature.
+form_urlencoded = "1"
 sha2 = "0.10"
 # Credential secrets: 32 random bytes per pen, generated at mint/rotate (2026-10-30).
 getrandom = "0.3"

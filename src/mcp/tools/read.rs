@@ -50,17 +50,21 @@ impl MemoryServer {
         Parameters(p): Parameters<SemanticSearchParams>,
     ) -> std::result::Result<String, String> {
         let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
-        self.run_semantic(p, reader).await
+        self.run_semantic(p, reader)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     pub(crate) async fn run_semantic(
         &self,
         p: SemanticSearchParams,
         reader: crate::store::audience::Reader,
-    ) -> std::result::Result<String, String> {
+    ) -> crate::error::Result<String> {
         let query = p.query.unwrap_or_default();
         if query.trim().is_empty() {
-            return Err("semantic_search needs a `query`".to_string());
+            return Err(crate::error::Error::Invalid(
+                "semantic_search needs a `query`".into(),
+            ));
         }
         let k = p.k.unwrap_or(5).max(1);
         let log_query = query.clone();
@@ -88,8 +92,9 @@ impl MemoryServer {
                 hits = hits.len(),
                 "graveyard searched"
             );
-            return serde_json::to_string(&serde_json::json!({ "deleted": true, "hits": hits }))
-                .map_err(|e| e.to_string());
+            return Ok(serde_json::to_string(
+                &serde_json::json!({ "deleted": true, "hits": hits }),
+            )?);
         }
         if let Some(kind) = p.doc_type.as_deref() {
             let kind = kind.trim().to_string();
@@ -101,10 +106,10 @@ impl MemoryServer {
                     })
                     .await?;
                 if n == 0 {
-                    return Err(format!(
+                    return Err(crate::error::Error::Invalid(format!(
                         "no `{kind}` documents are indexed yet — this store can only search by \
 meaning over the kinds that have vectors (memory does). Ask for one, or omit `type`."
-                    ));
+                    )));
                 }
             }
         }
@@ -152,14 +157,14 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
         Parameters(p): Parameters<SearchParams>,
     ) -> std::result::Result<String, String> {
         let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
-        self.run_search(p, reader).await
+        self.run_search(p, reader).await.map_err(|e| e.to_string())
     }
 
     pub(crate) async fn run_search(
         &self,
         p: SearchParams,
         reader: crate::store::audience::Reader,
-    ) -> std::result::Result<String, String> {
+    ) -> crate::error::Result<String> {
         let query = p.query;
         let pattern = p.pattern;
         let mode = p.mode.map(MatchModeParam::to_mode).unwrap_or_default();
@@ -210,8 +215,7 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
                 s.search(&q)
             })
             .await?;
-        let json =
-            crate::wire::search::to_wire_json(&bundle, &fields).map_err(|e| e.to_string())?;
+        let json = crate::wire::search::to_wire_json(&bundle, &fields)?;
         log_search(
             log_query.as_deref(),
             expand,
@@ -349,7 +353,9 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
     ) -> std::result::Result<String, String> {
         pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
         let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
-        upvote_sweep(self, reader, p.keys.into_vec()).await
+        upvote_sweep(self, reader, p.keys.into_vec())
+            .await
+            .map_err(|e| e.to_string())
     }
 
     #[tool(

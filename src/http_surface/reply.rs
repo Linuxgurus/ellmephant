@@ -65,20 +65,6 @@ fn status_of(error: &crate::error::Error) -> StatusCode {
     }
 }
 
-pub fn status_of_message(message: &str) -> StatusCode {
-    if message.starts_with("forbidden:") {
-        StatusCode::FORBIDDEN
-    } else if message.starts_with("no such memory:") || message.starts_with("no such project:") {
-        StatusCode::NOT_FOUND
-    } else if message.starts_with("body too long:") {
-        StatusCode::PAYLOAD_TOO_LARGE
-    } else if message.starts_with("index unavailable:") {
-        StatusCode::SERVICE_UNAVAILABLE
-    } else {
-        StatusCode::BAD_REQUEST
-    }
-}
-
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let Self {

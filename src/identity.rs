@@ -67,6 +67,12 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
+/// One connection's authority, resolved once at the door.
+///
+/// `declared` belongs to the TRANSPORT, never to a request: a stdio process is started as a pen, so
+/// that name is the connection's identity. An HTTP request carries its identity in headers, and a
+/// headerless request is `anonymous` even when the server was built with `with_identity` — the
+/// authorization gate and `whoami` must agree with each other and with REST.
 #[derive(Debug, Clone, Default)]
 pub struct Caller {
     proven: Option<crate::names::Pen>,
@@ -91,16 +97,14 @@ impl Caller {
         }
     }
 
+    /// A transport that IS a pen, with no request-level credentials of its own: stdio. There is no
+    /// `declare` on top of `from_headers`, because that would let a headerless HTTP request inherit
+    /// the server's declared name and write as it — the defect in soma/ellmephant#248.
     pub fn transport(declared: Option<&str>) -> Self {
         Caller {
             declared: declared.and_then(|p| crate::names::Pen::new(p).ok()),
             ..Caller::default()
         }
-    }
-
-    pub fn declare(mut self, declared: Option<&str>) -> Self {
-        self.declared = declared.and_then(|p| crate::names::Pen::new(p).ok());
-        self
     }
 
     pub fn proven(&self) -> Option<&crate::names::Pen> {
@@ -281,10 +285,14 @@ mod tests {
 
         let proved = Caller::from_headers(&paths, &headers(Some("James"), Some(&secret)));
         assert_eq!(proved.pen().unwrap().as_str(), "James");
-        assert!(forged.declare(Some("James")).pen().is_err());
-        assert_eq!(
-            absent.declare(Some("James")).pen().unwrap().as_str(),
-            "James"
-        );
+    }
+
+    #[test]
+    fn a_declared_transport_still_names_itself() {
+        // stdio is the one door where the process was started as a pen: there are no headers, so the
+        // declaration is the identity. The HTTP branch must never construct a caller this way.
+        let declared = Caller::transport(Some("James"));
+        assert_eq!(declared.proven().unwrap().as_str(), "James");
+        assert_eq!(declared.pen().unwrap().as_str(), "James");
     }
 }

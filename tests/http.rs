@@ -1754,7 +1754,34 @@ async fn claims_round_trip_over_http() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("proven pen"), "{body}");
 
-    // ...and the lease is still `tester`'s, untouched by the refused attempt.
+    // ...and the lease is still `tester`'s, untouched by the refused attempt. One read answers
+    // both questions: that it is still there, and that it is still mine.
+    let (status, body, _) = get(&app, "/claim?format=json").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["claims"][0]["name"], serde_json::json!("bank"));
+    assert_eq!(
+        v["claims"][0]["owner"],
+        serde_json::json!("tester"),
+        "{body}"
+    );
+
+    // ★ THE ACTOR IS THE PROVEN PEN ON RELEASE TOO (soma/ellmephant#197). The store treats the
+    // actor as the authority, so a name read from the body let anyone end anyone's lease: before
+    // this was closed, a body naming another pen with tester's headers returned `released: true`.
+    let (status, body, _) = request(
+        &app,
+        Method::POST,
+        "/claim/bank/release?format=json",
+        None,
+        json_body,
+        r#"{"owner":"hand-b"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("proven pen"), "{body}");
+
+    // The refused attempt changed nothing.
     let (_, body, _) = get(&app, "/claim?format=json").await;
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
@@ -1762,11 +1789,6 @@ async fn claims_round_trip_over_http() {
         serde_json::json!("tester"),
         "{body}"
     );
-
-    let (status, body, _) = get(&app, "/claim?format=json").await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(v["claims"][0]["name"], serde_json::json!("bank"));
 
     let (status, body, _) = request(
         &app,

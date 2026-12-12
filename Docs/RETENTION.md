@@ -5,7 +5,7 @@
 
 **Decision in one line:** two new fields on `memory`, in one migration — `keep_until` (a hard
 deadline: purge with no version and no tombstone, a read-time filter, an honest backup window of
-**7 days**) and `stale_after` (a soft doubt: the row still reads, but it says so). No `review_after`.
+**7 days**) and `recheck_by` (a soft doubt: the row still reads, but it says so). No `review_after`.
 
 ## 1. The line this reverses
 
@@ -34,7 +34,7 @@ deadline → purge*.
 
 ## 2. Three clocks: retention, doubt, and a chore
 
-| | `keep_until` | `stale_after` | `review_after` (rejected) |
+| | `keep_until` | `recheck_by` | `review_after` (rejected) |
 |---|---|---|---|
 | what it is | a promise about **retention** | a claim about the **truth's horizon** | a chore for a person |
 | after the date | the row is gone | the row still reads, and says it may be out of date | the row is unchanged |
@@ -47,18 +47,25 @@ correctness claim, and maintenance attention. The failure the issue warned about
 means "remind me" triggering a purge by picking the wrong name — is prevented by the names, not by
 documentation.
 
-**`keep_until`: yes. `stale_after`: yes, in the same migration. `review_after`: no.**
+**`keep_until`: yes. `recheck_by`: yes, in the same migration. `review_after`: no.**
 
 `review_after` is rejected because it has **no consumer**: it says "someone should look", and the
 only party who could act on that is a person with a calendar, which is not a surface this store has.
 A deadline already generates the reminder it wanted (§6 lists rows expiring within seven days), so
 the column would be a hand-set copy of a fact the sweep can compute.
 
-`stale_after` passes the test `review_after` fails — something reads it, and three things want it:
+`recheck_by` passes the test `review_after` fails — something reads it, and three things want it:
 
+0. **It already exists as a decision.** #116 names the column, the due predicate and the act
+   (`recheck_by`, a recheck that ends in a version with a note). This record does **not** introduce a
+   second date under a new name; it adopts #116's field and adds the one surface #116 left out — the
+   row says it is doubtful *when it is read*, not only when a maintenance query asks. A separate
+   `stale_after` column would have been the same instant with a second name, which is exactly the
+   kind of duplicate this store keeps having to merge away.
 1. **The reader.** A stale fact read as current is a *correctness* bug, and the garbage ranking
    (#253) can never fix it because #253 only nominates rows to delete. `memory_get` reports
-   `stale_since`; a doubtful row that still reads is exactly the state the store is missing.
+   `recheck_by` and whether it is due; a doubtful row that still reads is exactly the state the store
+   is missing.
 2. **The ranking.** Today the only staleness signal anywhere is `age`, and age is a bad proxy in both
    directions: a three-day-old note about a layout that changed yesterday scores *fresh*, a two-year-old
    doctrine line scores *rotten*. The writer knew the horizon at the one moment it was knowable.
@@ -67,28 +74,28 @@ the column would be a hand-set copy of a fact the sweep can compute.
 3. **The maintenance report.** "Stale and heavily read" is a better work queue than "old and
    unread": it names the rows whose being wrong is costing someone.
 
-**`stale_after`, not `fresh_until`, and the direction is the reason.** `fresh_until` asserts that the
+**The direction matters more than the name — and `fresh_until` is the wrong one.** `fresh_until` asserts that the
 row is valid until *T* — an optimistic claim, and when a writer is optimistically wrong the reader
-trusts a dead fact. `stale_after` asserts only that from *T* the row should be doubted — a
+trusts a dead fact. `recheck_by` asserts only that from *T* the row should be doubted — a
 pessimistic claim, and when it is wrong the cost is a re-verification, not a wrong decision. A store
 whose worst failure is "a true fact was labelled doubtful" is a much better store than one whose
 worst failure is "a dead fact was labelled current".
 
 **It is not a second `keep_until`.** A row may be stale and never expire — that is the common case,
-and it is the whole point: doubt is not deletion. Where both are set, `stale_after <= keep_until` (a
-row cannot be destroyed before it is allowed to be doubted); `stale_after` is advisory, nullable,
+and it is the whole point: doubt is not deletion. Where both are set, `recheck_by <= keep_until` (a
+row cannot be destroyed before it is allowed to be doubted); `recheck_by` is advisory, nullable,
 never excludes a row from search by default, and never deletes anything.
 
 ## 3. The shape: field, not verb
 
-1. **Fields on the document, in one migration.** `keep_until TEXT` and `stale_after TEXT` on
+1. **Fields on the document, in one migration.** `keep_until TEXT` and `recheck_by TEXT` on
    `memory`, both nullable and indexed (the first read by the scope predicate, the second by the
    ranking). A verb would need a column anyway — the read filter and the sweep both have to see the
    deadline without the writer being present — and a one-shot `memory_expire` would make the promise
    depend on the tool call succeeding. One migration because they are two dates on one row with one
-   constraint between them (`stale_after <= keep_until`); splitting them would mean two read-path
+   constraint between them (`recheck_by <= keep_until`); splitting them would mean two read-path
    edits and a window in which the constraint could not be expressed.
-2. **Set by the writer, changed by re-asserting.** `keep_until` and `stale_after` are parameters of
+2. **Set by the writer, changed by re-asserting.** `keep_until` and `recheck_by` are parameters of
    the write that creates the row. There is no separate gate: changing either is a write, so the
    store's existing ownership rules govern it, and the old date survives in the version the rewrite
    snapshots (the version JSON must gain both). *Extending* means upserting
@@ -140,9 +147,9 @@ already passes through, not to each tool:
   every count inherit it in one place. A vector hit is filtered by `visible_ids` even before the
   vector is purged, so a lagging sweep cannot disclose through search.
 
-`stale_after` is deliberately **absent** from that filter. It is not a gate: a stale row is more
+`recheck_by` is deliberately **absent** from that filter. It is not a gate: a stale row is more
 useful than no row, and hiding it would turn a doubt into a second, quieter expiry. What it changes
-is how the row is *presented* — `stale_since` on the read, ordering in search, a line in the report.
+is how the row is *presented* — `recheck_by` and its due state on the read, ordering in search, a line in the report. The act of rechecking (a version with a note naming the date) is #116's, not this record's.
 
 The sweep then reclaims the space on a timer (on start and hourly) and through an operator path
 (`ellmephant expire`); it is not an MCP tool, because a deadline is not a command and no pen needs
@@ -187,15 +194,15 @@ description, as the contrast):
 | 3 | date or timestamp | **timestamp**, UTC, `datetime('now')` format | a date has a midnight and a timezone, and both are wrong somewhere |
 | 4 | does usage save it | **no** | expiry is intent, not popularity; the pre-expiry report shows `visits`/`times_useful` so the owner can still extend it |
 | 5 | projects and mail | **no** to both | a project must not dissolve its members' home; mail already has `keep_days` and a promise to a person |
-| 6 | what `/health` and `memory_stats` report | `memory_stats`: `expiring_7d` (live rows inside the window), `expired_unswept` (past the date, physically present) and `stale` (live rows past `stale_after`); `/health`: `expired_unswept` | a non-zero `expired_unswept` is the sweep being behind — a health fact, and invisible to readers because of §5; `stale` is a work queue, not a fault, so it stays out of `/health`; per-row `keep_until` and `stale_after` ride in `memory_get` |
+| 6 | what `/health` and `memory_stats` report | `memory_stats`: `expiring_7d` (live rows inside the window), `expired_unswept` (past the date, physically present) and `recheck_due` (live rows past `recheck_by`); `/health`: `expired_unswept` | a non-zero `expired_unswept` is the sweep being behind — a health fact, and invisible to readers because of §5; `recheck_due` is a work queue, not a fault, so it stays out of `/health`; per-row `keep_until` and `recheck_by` ride in `memory_get` |
 | 7 | a default for a retiring self | **no default** | retirement already offers `rows: delete` + `history: purge`, which is the deliberate hard path; a timer would destroy the memorial before anyone could read it |
 
 ## 9. What this leaves open
 
 - The migration number and the exact index (`0047`, `idx_memory_keep_until`,
-  `idx_memory_stale_after`) are the implementation's to pick; the read filter lands with the column,
+  `idx_memory_recheck_by`) are the implementation's to pick; the read filter lands with the column,
   in the same change.
-- How hard `stale_after` orders search versus merely labelling a row is a ranking decision (#253),
+- How hard `recheck_by` orders search versus merely labelling a row is a ranking decision (#253),
   not a retention one; this record only decides that the field exists and what it means.
 - Whether the sweep runs in-process or from the bell is an ops choice; the promise does not depend
   on it, because the filter is what hides the row.

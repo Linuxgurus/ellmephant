@@ -119,6 +119,10 @@ pub struct Bundle {
     pub search: Option<SearchMeta>,
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchMeta {
     pub max_distance: Option<f32>,
@@ -126,6 +130,12 @@ pub struct SearchMeta {
     pub lexical_candidates: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub predicates: Vec<String>,
+    /// The listing was cut to `k`; more rows matched than were returned.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+    /// Rows that matched before the cut, known only where the cut is made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -262,6 +272,8 @@ pub fn run(
         semantic_candidates: semantic_ids.len(),
         lexical_candidates: lexical_ids.len(),
         predicates: predicates.clone(),
+        truncated: false,
+        total: None,
     };
     if q.status.is_some() {
         return Err(crate::error::Error::Invalid(
@@ -277,8 +289,12 @@ pub fn run(
 
     if q.semantic_only {
         ordered.retain(|(id, _)| semantic_ids.contains(id));
+        meta.truncated = ordered.len() > q.k.max(1);
+        meta.total = Some(ordered.len());
         ordered.truncate(q.k.max(1));
     } else if ranked || lexical.is_some() || q.orphans || q.untagged {
+        meta.truncated = ordered.len() > q.k.max(1);
+        meta.total = Some(ordered.len());
         ordered.truncate(q.k.max(1));
     }
 

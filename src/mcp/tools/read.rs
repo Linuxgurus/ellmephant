@@ -228,7 +228,7 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
 
     #[tool(
         name = "memory_get",
-        description = "Pull one memory whole by `key` — the only read that returns a body. Set `audit: true` to return the body without counting a `visit` (default false): hygiene must not make a memory look used. If it shaped your task, `memory_upvote` it.",
+        description = "Pull one memory whole by `key` — the only read that returns a body. Set `audit: true` to return the body without counting a `visit` (default false): hygiene must not make a memory look used. If it shaped your task, `memory_upvote` it. ★ A MISS IS A CLAIM ABOUT THIS READER IN THIS STORE, NOT ABOUT THE KEY, and the reply says which: it names the store, how many rows you can see, the schema version, and whether the writer connection agrees you cannot see it — and if versions exist for the key it says so, so `no such memory` never means `it was never written`. Do not re-write a memory a miss says is absent until you have read that sentence and the one in `memory_history`.",
         annotations(
             title = "Get memory",
             read_only_hint = true,

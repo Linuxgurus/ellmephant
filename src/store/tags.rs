@@ -42,20 +42,20 @@ pub fn keys_with_seen(
     let Some(want) = normalize(tag) else {
         return Ok(Vec::new());
     };
-    let (predicate, binds) = reader.sql();
-    let mut stmt = conn.prepare(&format!(
-        "SELECT key, title, tags FROM memory WHERE {predicate} ORDER BY key"
-    ))?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(binds.iter()), |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-        ))
-    })?;
+    let scope = reader.scope();
+    let rows = scope.rows(
+        conn,
+        "SELECT key, title, tags FROM memory WHERE {pred} ORDER BY key",
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        },
+    )?;
     let mut out = Vec::new();
-    for row in rows {
-        let (key, title, tags) = row?;
+    for (key, title, tags) in rows {
         if decode(&tags).iter().any(|t| t == &want) {
             out.push((key, title));
         }
@@ -71,14 +71,13 @@ pub fn list_seen(
     conn: &Connection,
     reader: &crate::store::audience::Reader,
 ) -> Result<Vec<(String, i64)>> {
-    let (predicate, binds) = reader.sql();
-    let mut stmt = conn.prepare(&format!("SELECT tags FROM memory WHERE {predicate}"))?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(binds.iter()), |r| {
+    let scope = reader.scope();
+    let rows = scope.rows(conn, "SELECT tags FROM memory WHERE {pred}", |r| {
         r.get::<_, String>(0)
     })?;
     let mut counts: BTreeMap<String, i64> = BTreeMap::new();
     for row in rows {
-        for tag in decode(&row?) {
+        for tag in decode(&row) {
             *counts.entry(tag).or_default() += 1;
         }
     }

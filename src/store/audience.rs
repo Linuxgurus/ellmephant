@@ -116,14 +116,7 @@ pub fn validated(conn: &rusqlite::Connection, spec: &str) -> crate::error::Resul
         return Ok(normal);
     }
     for target in parse(spec).unwrap_or_default() {
-        let exists: Option<i64> = conn
-            .query_row(
-                "SELECT id FROM pen WHERE lower(name) = lower(?1)",
-                rusqlite::params![&target.name],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if exists.is_none() {
+        if crate::store::pen::id(conn, &target.name)?.is_none() {
             return Err(crate::error::Error::Invalid(format!(
                 "`{}` names no pen: an audience must name a pen that exists, or it is a row nobody \
                  can ever read",

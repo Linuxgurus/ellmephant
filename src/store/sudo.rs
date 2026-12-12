@@ -2,6 +2,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{Error, Result};
 
+use super::pen;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Session {
     pub id: i64,
@@ -13,16 +15,6 @@ pub struct Session {
 }
 
 pub const MAX_DURATION_SECS: i64 = 86_400;
-
-fn id_of(conn: &Connection, name: &str) -> Result<i64> {
-    conn.query_row(
-        "SELECT id FROM pen WHERE lower(name) = lower(?1)",
-        params![name],
-        |r| r.get(0),
-    )
-    .optional()?
-    .ok_or_else(|| Error::Invalid(format!("no pen named {name}")))
-}
 
 pub fn grant(
     conn: &Connection,
@@ -41,7 +33,7 @@ pub fn grant(
             "a sudo policy must last between 1 and {MAX_DURATION_SECS} seconds (asked for {max_duration_secs})"
         )));
     }
-    let (p, w) = (id_of(conn, powerful)?, id_of(conn, weak)?);
+    let (p, w) = (pen::require(conn, powerful)?, pen::require(conn, weak)?);
     conn.execute(
         "INSERT INTO sudoers (powerful, weak, max_duration_secs, source) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT (powerful, weak) DO UPDATE SET max_duration_secs = ?3, source = ?4",
@@ -51,7 +43,7 @@ pub fn grant(
 }
 
 pub fn revoke(conn: &Connection, powerful: &str, weak: &str) -> Result<usize> {
-    let (p, w) = (id_of(conn, powerful)?, id_of(conn, weak)?);
+    let (p, w) = (pen::require(conn, powerful)?, pen::require(conn, weak)?);
     let tx = conn.unchecked_transaction()?;
     let killed = tx.execute(
         "DELETE FROM active_sudo WHERE powerful = ?1 AND weak = ?2",
@@ -71,20 +63,20 @@ pub fn lend(conn: &Connection, powerful: &str, weak: &str, secs: i64) -> Result<
             "{powerful} cannot lend to itself: its own authority is not borrowed, it is had"
         )));
     }
-    let (p, _, ceased) = pen_identity(conn, powerful)?;
+    let pen::Row { id: p, ceased, .. } = pen::row(conn, powerful)?;
     if ceased.is_some() {
         return Err(Error::Invalid(format!(
             "{powerful} has been retired: a pen that has ceased lends nothing"
         )));
     }
-    let (w, _, ceased) = pen_identity(conn, weak)?;
+    let pen::Row { id: w, ceased, .. } = pen::row(conn, weak)?;
     if ceased.is_some() {
         return Err(Error::Invalid(format!(
             "{weak} has been retired: authority lent to a pen that has ceased is authority lent to \
              nobody"
         )));
     }
-    if !is_below(conn, p, w)? {
+    if !pen::is_below(conn, p, w)? {
         return Err(Error::Invalid(format!(
             "{weak} is not a descendant of {powerful}: authority is lent DOWN, never sideways or up"
         )));
@@ -126,27 +118,25 @@ pub fn lend(conn: &Connection, powerful: &str, weak: &str, secs: i64) -> Result<
     })
 }
 
-fn pen_identity(conn: &Connection, name: &str) -> Result<(i64, Option<i64>, Option<String>)> {
-    conn.query_row(
-        "SELECT id, parent_id, ceased_at FROM pen WHERE lower(name) = lower(?1)",
-        params![name],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )
-    .optional()?
-    .ok_or_else(|| Error::Invalid(format!("no pen named {name}")))
-}
-
 pub fn sudo(conn: &Connection, weak: &str, powerful: &str, secs: i64) -> Result<Session> {
     if weak == powerful {
         return Err(Error::Invalid(format!("{weak} cannot sudo to itself")));
     }
-    let (p, _, powerful_ceased) = pen_identity(conn, powerful)?;
+    let pen::Row {
+        id: p,
+        ceased: powerful_ceased,
+        ..
+    } = pen::row(conn, powerful)?;
     if powerful_ceased.is_some() {
         return Err(Error::Invalid(format!(
             "{powerful} has been retired: a pen that has ceased lends no authority"
         )));
     }
-    let (w, _, weak_ceased) = pen_identity(conn, weak)?;
+    let pen::Row {
+        id: w,
+        ceased: weak_ceased,
+        ..
+    } = pen::row(conn, weak)?;
     if weak_ceased.is_some() {
         return Err(Error::Invalid(format!(
             "{weak} has been retired: a pen that has ceased borrows nothing"
@@ -207,14 +197,14 @@ pub fn pass(conn: &Connection, weak: &str, powerful: &str, to: &str, secs: i64) 
             "{weak} holds no live {powerful} session to pass: a borrow cannot be lent by one who is not holding it"
         ))
     })?;
-    let to_id = id_of(conn, to)?;
-    let weak_id = id_of(conn, weak)?;
+    let to_id = pen::require(conn, to)?;
+    let weak_id = pen::require(conn, weak)?;
     if to_id == weak_id {
         return Err(Error::Invalid(
             "a session cannot be passed to the pen that already holds it".into(),
         ));
     }
-    if !is_below(conn, weak_id, to_id)? {
+    if !pen::is_below(conn, weak_id, to_id)? {
         return Err(Error::Invalid(format!(
             "{to} is not a descendant of {weak}: a session may be passed DOWN, never sideways or up"
         )));
@@ -256,31 +246,11 @@ pub fn pass(conn: &Connection, weak: &str, powerful: &str, to: &str, secs: i64) 
     })
 }
 
-pub(crate) fn is_below(conn: &Connection, ancestor: i64, descendant: i64) -> Result<bool> {
-    let mut cur = descendant;
-    for _ in 0..64 {
-        let parent: Option<i64> = conn
-            .query_row(
-                "SELECT parent_id FROM pen WHERE id = ?1",
-                params![cur],
-                |r| r.get(0),
-            )
-            .optional()?
-            .flatten();
-        match parent {
-            Some(p) if p == ancestor => return Ok(true),
-            Some(p) => cur = p,
-            None => return Ok(false),
-        }
-    }
-    Ok(false)
-}
-
 pub fn live(conn: &Connection, weak: &str, powerful: &str) -> Result<Option<Session>> {
-    let Ok(w) = id_of(conn, weak) else {
+    let Ok(w) = pen::require(conn, weak) else {
         return Ok(None);
     };
-    let Ok(p) = id_of(conn, powerful) else {
+    let Ok(p) = pen::require(conn, powerful) else {
         return Ok(None);
     };
     Ok(conn
@@ -304,9 +274,9 @@ pub fn live(conn: &Connection, weak: &str, powerful: &str) -> Result<Option<Sess
 }
 
 pub fn release_by(conn: &Connection, caller: &str, weak: &str, powerful: &str) -> Result<usize> {
-    let caller_id = id_of(conn, caller)?;
-    let weak_id = id_of(conn, weak)?;
-    if caller_id != weak_id && !is_below(conn, caller_id, weak_id)? {
+    let caller_id = pen::require(conn, caller)?;
+    let weak_id = pen::require(conn, weak)?;
+    if caller_id != weak_id && !pen::is_below(conn, caller_id, weak_id)? {
         return Err(Error::Invalid(format!(
             "{caller} may not end {weak}'s session: only that pen or one of its ancestors may"
         )));
@@ -315,8 +285,8 @@ pub fn release_by(conn: &Connection, caller: &str, weak: &str, powerful: &str) -
 }
 
 pub fn release(conn: &Connection, weak: &str, powerful: &str) -> Result<usize> {
-    let w = id_of(conn, weak)?;
-    let p = id_of(conn, powerful)?;
+    let w = pen::require(conn, weak)?;
+    let p = pen::require(conn, powerful)?;
     let tx = conn.unchecked_transaction()?;
     let killed = tx.execute(
         "WITH RECURSIVE chain(id) AS (
@@ -332,7 +302,7 @@ pub fn release(conn: &Connection, weak: &str, powerful: &str) -> Result<usize> {
 }
 
 pub fn release_all(conn: &Connection, weak: &str) -> Result<usize> {
-    let w = id_of(conn, weak)?;
+    let w = pen::require(conn, weak)?;
     let tx = conn.unchecked_transaction()?;
     let killed = tx.execute(
         "WITH RECURSIVE chain(id) AS (
@@ -348,7 +318,7 @@ pub fn release_all(conn: &Connection, weak: &str) -> Result<usize> {
 }
 
 pub fn held(conn: &Connection, weak: &str) -> Result<Vec<Session>> {
-    let Ok(w) = id_of(conn, weak) else {
+    let Ok(w) = pen::require(conn, weak) else {
         return Ok(Vec::new());
     };
     let mut stmt = conn.prepare(
@@ -374,15 +344,15 @@ pub fn held(conn: &Connection, weak: &str) -> Result<Vec<Session>> {
 pub fn reachable(conn: &Connection, weak: &str) -> Result<Vec<(i64, String, String)>> {
     let mut out = Vec::new();
     for s in held(conn, weak)? {
-        let (pid, _, _) = match pen_identity(conn, &s.powerful) {
-            Ok(v) => v,
+        let pid = match pen::row(conn, &s.powerful) {
+            Ok(v) => v.id,
             Err(_) => continue,
         };
-        let wid = match pen_identity(conn, weak) {
-            Ok((id, _, _)) => id,
+        let wid = match pen::row(conn, weak) {
+            Ok(v) => v.id,
             Err(_) => return Ok(out),
         };
-        if s.source == "lend" && !is_below(conn, pid, wid)? {
+        if s.source == "lend" && !pen::is_below(conn, pid, wid)? {
             tracing::warn!(
                 weak = %weak,
                 powerful = %s.powerful,

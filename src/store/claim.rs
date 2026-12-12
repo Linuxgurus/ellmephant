@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
+use super::pen;
+
 pub const DEFAULT_TTL_SECONDS: i64 = 900;
 
 pub const MAX_TTL_SECONDS: i64 = 86_400;
@@ -156,8 +158,8 @@ pub fn release_by(
     let ancestor = if mine {
         false
     } else {
-        match (pen_id(conn, &actor)?, pen_id(conn, &claim.owner)?) {
-            (Some(a), Some(o)) => crate::store::is_ancestor(conn, a, o)?,
+        match (pen::id(conn, &actor)?, pen::id(conn, &claim.owner)?) {
+            (Some(a), Some(o)) => pen::is_below(conn, a, o)?,
             _ => false,
         }
     };
@@ -202,16 +204,6 @@ pub fn release_by(
             None
         },
     })
-}
-
-fn pen_id(conn: &Connection, name: &str) -> Result<Option<i64>> {
-    Ok(conn
-        .query_row(
-            "SELECT id FROM pen WHERE lower(name) = lower(?1)",
-            params![name],
-            |r| r.get(0),
-        )
-        .optional()?)
 }
 
 pub fn get(conn: &Connection, name: &str) -> Result<Option<Claim>> {

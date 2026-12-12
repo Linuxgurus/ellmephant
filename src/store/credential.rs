@@ -3,6 +3,8 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
 
+use super::pen;
+
 pub const BOOT_ENV: &str = "ELLMEPHANT_IDENTITIES";
 
 const IMPORTED: &str = "identities_imported";
@@ -30,26 +32,6 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-fn pen_id(conn: &Connection, name: &str) -> Result<i64> {
-    conn.query_row(
-        "SELECT id FROM pen WHERE lower(name) = lower(?1)",
-        params![name],
-        |r| r.get(0),
-    )
-    .optional()?
-    .ok_or_else(|| Error::Invalid(format!("no pen named {name}")))
-}
-
-fn pen_named(conn: &Connection, name: &str) -> Result<(i64, String, Option<String>, Option<i64>)> {
-    conn.query_row(
-        "SELECT id, name, ceased_at, parent_id FROM pen WHERE lower(name) = lower(?1)",
-        params![name],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-    )
-    .optional()?
-    .ok_or_else(|| Error::Invalid(format!("no pen named {name}")))
-}
-
 fn refuse_root(stored: &str, parent: Option<i64>) -> Result<()> {
     if parent.is_none() {
         return Err(Error::Invalid(format!(
@@ -61,7 +43,13 @@ fn refuse_root(stored: &str, parent: Option<i64>) -> Result<()> {
 }
 
 pub fn issue(conn: &Connection, pen: &str, issued_by: Option<&str>) -> Result<String> {
-    let (id, stored, ceased, parent) = pen_named(conn, pen)?;
+    let pen::Row {
+        id,
+        name: stored,
+        ceased,
+        parent,
+        ..
+    } = pen::row(conn, pen)?;
     if ceased.is_some() {
         return Err(Error::Invalid(format!(
             "{stored} has been retired: a pen that has ceased cannot hold a credential"
@@ -81,7 +69,7 @@ pub fn issue(conn: &Connection, pen: &str, issued_by: Option<&str>) -> Result<St
         )));
     }
     let by = match issued_by {
-        Some(name) => Some(pen_id(conn, name)?),
+        Some(name) => Some(pen::require(conn, name)?),
         None => None,
     };
     let secret = fresh_secret()?;
@@ -93,7 +81,13 @@ pub fn issue(conn: &Connection, pen: &str, issued_by: Option<&str>) -> Result<St
 }
 
 pub fn rotate(conn: &Connection, caller: Option<&str>, target: &str) -> Result<String> {
-    let (id, stored, ceased, parent) = pen_named(conn, target)?;
+    let pen::Row {
+        id,
+        name: stored,
+        ceased,
+        parent,
+        ..
+    } = pen::row(conn, target)?;
     if ceased.is_some() {
         return Err(Error::Invalid(format!(
             "{stored} has been retired: a pen that has ceased cannot hold a credential"
@@ -102,8 +96,8 @@ pub fn rotate(conn: &Connection, caller: Option<&str>, target: &str) -> Result<S
     refuse_root(&stored, parent)?;
     let by = match caller {
         Some(name) => {
-            let caller_id = pen_id(conn, name)?;
-            if caller_id != id && !crate::store::is_ancestor(conn, caller_id, id)? {
+            let caller_id = pen::require(conn, name)?;
+            if caller_id != id && !pen::is_below(conn, caller_id, id)? {
                 return Err(Error::Invalid(format!(
                     "{name} may not rotate {stored}: a pen rotates itself or a descendant, never a peer and never an ancestor"
                 )));
@@ -171,30 +165,21 @@ pub fn import_env(conn: &Connection) -> Result<usize> {
             continue;
         }
         parsed += 1;
-        let row: Option<(Option<i64>, Option<String>)> = tx
-            .query_row(
-                "SELECT parent_id, ceased_at FROM pen WHERE lower(name) = lower(?1)",
-                params![name],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let id: i64 = match row {
-            Some((_, Some(_))) => {
+        let id: i64 = match pen::find(&tx, name)? {
+            Some(pen::Row {
+                ceased: Some(_), ..
+            }) => {
                 tracing::warn!(name = %name, "identities: pen is retired; credential skipped");
                 continue;
             }
-            Some((None, _)) => {
+            Some(pen::Row { parent: None, .. }) => {
                 tracing::warn!(
                     name = %name,
                     "identities: root pen cannot hold a credential; skipped"
                 );
                 continue;
             }
-            Some((Some(_), None)) => tx.query_row(
-                "SELECT id FROM pen WHERE lower(name) = lower(?1)",
-                params![name],
-                |r| r.get(0),
-            )?,
+            Some(row) => row.id,
             None => {
                 let root: Option<i64> = tx
                     .query_row(

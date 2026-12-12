@@ -13,6 +13,7 @@ pub mod health;
 pub mod links;
 pub mod mail;
 pub mod maintain;
+pub mod pen;
 pub mod project;
 pub mod relation;
 mod rules;
@@ -160,10 +161,10 @@ fn answers_for(conn: &Connection, key: &str, caller: Option<&str>) -> Result<boo
     let Some(Some(owner_id)) = owner else {
         return Ok(false);
     };
-    let Some(caller_exact) = exact_pen_id(conn, caller)? else {
+    let Some(caller_exact) = pen::id(conn, caller)? else {
         return Ok(false);
     };
-    Ok(caller_exact == owner_id || owner_pen_id(conn, Some(caller))? == Some(owner_id))
+    Ok(caller_exact == owner_id || pen::owner(conn, Some(caller))? == Some(owner_id))
 }
 
 pub(crate) fn may_write(conn: &Connection, key: &str, caller: Option<&str>) -> Result<()> {
@@ -195,10 +196,10 @@ pub(crate) fn may_write(conn: &Connection, key: &str, caller: Option<&str>) -> R
             )))
         };
     };
-    let caller_exact = exact_pen_id(conn, caller)?
-        .ok_or_else(|| Error::Invalid(format!("no pen named {caller}")))?;
+    let caller_exact =
+        pen::id(conn, caller)?.ok_or_else(|| Error::Invalid(format!("no pen named {caller}")))?;
 
-    if caller_exact == owner_id || owner_pen_id(conn, Some(caller))? == Some(owner_id) {
+    if caller_exact == owner_id || pen::owner(conn, Some(caller))? == Some(owner_id) {
         return Ok(());
     }
     let visible = may_read_audience(conn, caller, &audience)?;
@@ -207,11 +208,11 @@ pub(crate) fn may_write(conn: &Connection, key: &str, caller: Option<&str>) -> R
             "{caller} may not write {key}: it exists, its audience does not include you, and you do not own it"
         )));
     }
-    if is_ancestor(conn, caller_exact, owner_id)? {
+    if pen::is_below(conn, caller_exact, owner_id)? {
         return Ok(());
     }
     for held in held_authority(conn, caller)? {
-        if held == owner_id || is_ancestor(conn, held, owner_id)? {
+        if held == owner_id || pen::is_below(conn, held, owner_id)? {
             return Ok(());
         }
     }
@@ -688,59 +689,16 @@ pub(crate) fn apply(tx: &Connection, mem: &Memory, prepared: &Prepared) -> Resul
     Ok(id)
 }
 
-fn exact_pen_id(conn: &Connection, name: &str) -> Result<Option<i64>> {
-    Ok(conn
-        .query_row(
-            "SELECT id FROM pen WHERE lower(name) = lower(?1)",
-            params![name],
-            |r| r.get(0),
-        )
-        .optional()?)
-}
-
-pub(crate) fn is_ancestor(conn: &Connection, ancestor: i64, of: i64) -> Result<bool> {
-    let mut cur = of;
-    for _ in 0..64 {
-        let parent: Option<i64> = conn
-            .query_row(
-                "SELECT parent_id FROM pen WHERE id = ?1",
-                params![cur],
-                |r| r.get(0),
-            )
-            .optional()?
-            .flatten();
-        match parent {
-            Some(p) if p == ancestor => return Ok(true),
-            Some(p) => cur = p,
-            None => return Ok(false),
-        }
-    }
-    Ok(false)
-}
-
 fn ensure_pen(conn: &Connection, name: &str) -> Result<i64> {
-    if let Some(id) = owner_pen_id(conn, Some(name))? {
+    if let Some(id) = pen::owner(conn, Some(name))? {
         return Ok(id);
     }
     conn.execute(
         "INSERT OR IGNORE INTO pen (name, kind) VALUES (?1, 'self')",
         params![name],
     )?;
-    owner_pen_id(conn, Some(name))?
+    pen::owner(conn, Some(name))?
         .ok_or_else(|| Error::Invalid(format!("could not register pen {name}")))
-}
-
-fn owner_pen_id(tx: &Connection, name: Option<&str>) -> Result<Option<i64>> {
-    let Some(name) = name else { return Ok(None) };
-    Ok(tx
-        .query_row(
-            "SELECT CASE WHEN author.kind = 'finger' THEN COALESCE(author.parent_id, author.id)
-                         ELSE author.id END
-               FROM pen author WHERE lower(author.name) = lower(?1)",
-            params![name],
-            |r| r.get(0),
-        )
-        .optional()?)
 }
 
 fn log_pen_event(
@@ -834,17 +792,17 @@ pub fn assign(conn: &Connection, key: &str, actor: &str, to: &str, force: bool) 
             "{key} is private to {audience}; a pen cannot assign a row it cannot read"
         )));
     }
-    let to_id = owner_pen_id(conn, Some(to))?.ok_or_else(|| {
+    let to_id = pen::owner(conn, Some(to))?.ok_or_else(|| {
         Error::Invalid(format!(
             "no pen named {to}; the pen registry has no such row"
         ))
     })?;
-    let actor_id = exact_pen_id(conn, actor)?
-        .ok_or_else(|| Error::Invalid(format!("no pen named {actor}")))?;
-    let actor_owns = owner_pen_id(conn, Some(actor))?
+    let actor_id =
+        pen::id(conn, actor)?.ok_or_else(|| Error::Invalid(format!("no pen named {actor}")))?;
+    let actor_owns = pen::owner(conn, Some(actor))?
         .ok_or_else(|| Error::Invalid(format!("no pen named {actor}")))?;
     let root = crate::store::sudo::live(conn, actor, "estate")?.is_some();
-    if actor_owns != to_id && !root && !is_ancestor(conn, actor_id, to_id)? {
+    if actor_owns != to_id && !root && !pen::is_below(conn, actor_id, to_id)? {
         return Err(Error::Invalid(format!(
             "{actor} may assign only to itself or its own subtree; assigning to {to} needs a live \
              borrow of estate"
@@ -862,7 +820,7 @@ pub fn assign(conn: &Connection, key: &str, actor: &str, to: &str, force: bool) 
         if owner_id == to_id {
             return Ok(());
         }
-        if !root && !is_ancestor(conn, actor_id, owner_id)? {
+        if !root && !pen::is_below(conn, actor_id, owner_id)? {
             return Err(Error::Invalid(format!(
                 "{actor} may not reassign {key}: only an ancestor of its owner may take an owned row"
             )));
@@ -889,8 +847,7 @@ pub fn assign(conn: &Connection, key: &str, actor: &str, to: &str, force: bool) 
 }
 
 pub fn disclaim(conn: &Connection, key: &str, pen: &str, publish: bool) -> Result<()> {
-    let who =
-        exact_pen_id(conn, pen)?.ok_or_else(|| Error::Invalid(format!("no pen named {pen}")))?;
+    let who = pen::id(conn, pen)?.ok_or_else(|| Error::Invalid(format!("no pen named {pen}")))?;
     let owner_id: Option<i64> = conn
         .query_row(
             "SELECT owner FROM memory WHERE key = ?1",
@@ -900,7 +857,7 @@ pub fn disclaim(conn: &Connection, key: &str, pen: &str, publish: bool) -> Resul
         .optional()?
         .flatten();
     let allowed = match owner_id {
-        Some(id) => who == id || is_ancestor(conn, who, id)?,
+        Some(id) => who == id || pen::is_below(conn, who, id)?,
         None => true,
     };
     if !allowed {
@@ -959,10 +916,10 @@ pub fn disclaim(conn: &Connection, key: &str, pen: &str, publish: bool) -> Resul
 }
 
 pub fn transfer(conn: &Connection, key: &str, from: &str, to: &str) -> Result<()> {
-    let from_id = owner_pen_id(conn, Some(from))?
+    let from_id = pen::owner(conn, Some(from))?
         .ok_or_else(|| Error::Invalid(format!("no pen named {from}")))?;
-    let to_id = owner_pen_id(conn, Some(to))?
-        .ok_or_else(|| Error::Invalid(format!("no pen named {to}")))?;
+    let to_id =
+        pen::owner(conn, Some(to))?.ok_or_else(|| Error::Invalid(format!("no pen named {to}")))?;
     let n = conn.execute(
         "UPDATE memory SET owner = ?2 WHERE key = ?1",
         params![key, to_id],
@@ -1080,31 +1037,7 @@ pub fn whois(conn: &Connection, viewer: &str, name: &str) -> Result<Whois> {
     })
 }
 
-fn pen_row_by_id(conn: &Connection, id: i64) -> Result<(i64, Option<i64>, Option<String>)> {
-    conn.query_row(
-        "SELECT id, parent_id, ceased_at FROM pen WHERE id = ?1",
-        params![id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )
-    .optional()?
-    .ok_or_else(|| Error::Invalid(format!("no pen with id {id}")))
-}
-
-fn pen_row(conn: &Connection, name: &str) -> Result<(i64, Option<i64>, Option<String>)> {
-    conn.query_row(
-        "SELECT id, parent_id, ceased_at FROM pen WHERE lower(name) = lower(?1)",
-        params![name],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )
-    .optional()?
-    .ok_or_else(|| Error::Invalid(format!("no pen named {name}")))
-}
-
 pub const TREE_ENV: &str = "ELLMEPHANT_PEN_TREE";
-
-fn pen_id_named(conn: &Connection, name: &str) -> Result<i64> {
-    Ok(pen_row(conn, name)?.0)
-}
 
 pub fn ensure_name_uniqueness(conn: &Connection) -> Result<()> {
     let collisions: Vec<String> = {
@@ -1129,15 +1062,22 @@ pub fn ensure_name_uniqueness(conn: &Connection) -> Result<()> {
 }
 
 pub fn set_parent(conn: &Connection, child: &str, parent: &str) -> Result<()> {
-    let child_id = pen_id_named(conn, child)?;
-    let (_, child_parent, child_ceased) = pen_row_by_id(conn, child_id)?;
+    let child_id = pen::require(conn, child)?;
+    let pen::Row {
+        parent: child_parent,
+        ceased: child_ceased,
+        ..
+    } = pen::by_id(conn, child_id)?;
     if child_ceased.is_some() {
         return Err(Error::Invalid(format!(
             "{child} has been retired: a tombstone is not re-parented"
         )));
     }
-    let parent_id = pen_id_named(conn, parent)?;
-    let (_, _, parent_ceased) = pen_row_by_id(conn, parent_id)?;
+    let parent_id = pen::require(conn, parent)?;
+    let pen::Row {
+        ceased: parent_ceased,
+        ..
+    } = pen::by_id(conn, parent_id)?;
     if parent_ceased.is_some() {
         return Err(Error::Invalid(format!(
             "{parent} has been retired: a ceased pen cannot be a parent"
@@ -1146,7 +1086,7 @@ pub fn set_parent(conn: &Connection, child: &str, parent: &str) -> Result<()> {
     if child_id == parent_id {
         return Err(Error::Invalid(format!("{child} cannot be its own parent")));
     }
-    if is_ancestor(conn, child_id, parent_id)? {
+    if pen::is_below(conn, child_id, parent_id)? {
         return Err(Error::Invalid(format!(
             "{parent} is below {child}: that edge would make the tree a loop"
         )));
@@ -1169,15 +1109,19 @@ pub enum Seeded {
 }
 
 pub fn seed_parent(conn: &Connection, child: &str, parent: &str) -> Result<Seeded> {
-    let child_id = pen_id_named(conn, child)?;
-    let (_, current, ceased) = pen_row_by_id(conn, child_id)?;
+    let child_id = pen::require(conn, child)?;
+    let pen::Row {
+        parent: current,
+        ceased,
+        ..
+    } = pen::by_id(conn, child_id)?;
     if current.is_some() {
         let current_name: String = conn.query_row(
             "SELECT name FROM pen WHERE id = ?1",
             params![current],
             |r| r.get(0),
         )?;
-        let agrees = pen_id_named(conn, parent)
+        let agrees = pen::require(conn, parent)
             .map(|id| Some(id) == current)
             .unwrap_or(false);
         return Ok(if agrees {
@@ -1248,7 +1192,11 @@ pub fn mint(conn: &Connection, caller: &str, name: &str, kind: &str) -> Result<M
             "kind must be `self` or `finger`, not `{kind}`"
         )));
     }
-    let (caller_id, _, ceased) = pen_row(conn, caller)?;
+    let pen::Row {
+        id: caller_id,
+        ceased,
+        ..
+    } = pen::row(conn, caller)?;
     if ceased.is_some() {
         return Err(Error::Invalid(format!(
             "{caller} has been retired: a pen that has ceased cannot create pens"
@@ -1263,23 +1211,18 @@ pub fn mint(conn: &Connection, caller: &str, name: &str, kind: &str) -> Result<M
             "`{name}` is reserved: it means NO currently existing pen, so it can never be one"
         )));
     }
-    if let Some((existing, ceased)) = conn
-        .query_row(
-            "SELECT name, ceased_at FROM pen WHERE lower(name) = lower(?1)",
-            params![name],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
-        )
-        .optional()?
-    {
-        if ceased.is_some() {
+    if let Some(existing) = pen::find(conn, name)? {
+        if let Some(at) = existing.ceased {
             return Err(Error::Invalid(format!(
-                "`{name}` is already a pen, spelled `{existing}`, and it has been retired: a name is \
-                 spent — two lives under one name make every ledger row ambiguous"
+                "`{name}` was a pen retired at {at}, spelled `{}`: a name is spent — reusing it would \
+                 make every ledger row mean two things",
+                existing.name
             )));
         }
         return Err(Error::Invalid(format!(
-            "`{name}` is already a pen, spelled `{existing}`: names are unique regardless of case, and the \
-             spelling is preserved rather than folded"
+            "`{name}` is already a pen, spelled `{}`: names are unique regardless of case, and the \
+             spelling is preserved rather than folded",
+            existing.name
         )));
     }
     if name.contains(',') || name.chars().any(char::is_whitespace) {
@@ -1287,28 +1230,6 @@ pub fn mint(conn: &Connection, caller: &str, name: &str, kind: &str) -> Result<M
             "{name} cannot be a pen name: audiences are `pen:<name>`, and a comma or a space cannot be \
              addressed"
         )));
-    }
-    if let Some((_, _, ceased_at)) = conn
-        .query_row(
-            "SELECT id, parent_id, ceased_at FROM pen WHERE lower(name) = lower(?1)",
-            params![name],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, Option<i64>>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                ))
-            },
-        )
-        .optional()?
-    {
-        return Err(Error::Invalid(match ceased_at {
-            Some(at) => format!(
-                "{name} was a pen retired at {at}: a name is spent, and reusing it would make every \
-                 ledger row mean two things"
-            ),
-            None => format!("{name} is already a pen"),
-        }));
     }
     let tx = conn.unchecked_transaction()?;
     tx.execute(
@@ -1329,22 +1250,29 @@ pub fn may_act_as(conn: &Connection, proven: &str, claimed: &str) -> Result<()> 
     if proven.eq_ignore_ascii_case(claimed) {
         return Ok(());
     }
-    let (proven_id, _, ceased) = pen_row(conn, proven)?;
+    let pen::Row {
+        id: proven_id,
+        ceased,
+        ..
+    } = pen::row(conn, proven)?;
     if ceased.is_some() {
         return Err(Error::Invalid(format!("{proven} has been retired")));
     }
-    let claimed_id = exact_pen_id(conn, claimed)?.ok_or_else(|| {
+    let claimed_id = pen::id(conn, claimed)?.ok_or_else(|| {
         Error::Invalid(format!(
             "{claimed} is not a pen: a write may name itself or a pen it minted"
         ))
     })?;
-    let (_, _, claimed_ceased) = pen_row(conn, claimed)?;
+    let pen::Row {
+        ceased: claimed_ceased,
+        ..
+    } = pen::row(conn, claimed)?;
     if claimed_ceased.is_some() {
         return Err(Error::Invalid(format!(
             "{claimed} has been retired: a ceased pen cannot be credited for new work"
         )));
     }
-    if !is_ancestor(conn, proven_id, claimed_id)? {
+    if !pen::is_below(conn, proven_id, claimed_id)? {
         return Err(Error::Invalid(format!(
             "{proven} may not write as {claimed}: a pen credits itself or its own subtree, never a \
              peer and never an ancestor"
@@ -1360,7 +1288,11 @@ pub fn may_act_as(conn: &Connection, proven: &str, claimed: &str) -> Result<()> 
 }
 
 pub fn retire_preview(conn: &Connection, pen: &str) -> Result<RetirePreview> {
-    let (id, parent_id, _) = pen_row(conn, pen)?;
+    let pen::Row {
+        id,
+        parent: parent_id,
+        ..
+    } = pen::row(conn, pen)?;
     let stored: String =
         conn.query_row("SELECT name FROM pen WHERE id = ?1", params![id], |r| {
             r.get(0)
@@ -1399,9 +1331,14 @@ pub fn retire(
     history: History,
 ) -> Result<RetirePreview> {
     let preview = retire_preview(conn, pen)?;
-    let caller_id = exact_pen_id(conn, caller)?
-        .ok_or_else(|| Error::Invalid(format!("no pen named {caller}")))?;
-    let (id, parent_id, ceased_at) = pen_row(conn, pen)?;
+    let caller_id =
+        pen::id(conn, caller)?.ok_or_else(|| Error::Invalid(format!("no pen named {caller}")))?;
+    let pen::Row {
+        id,
+        parent: parent_id,
+        ceased: ceased_at,
+        ..
+    } = pen::row(conn, pen)?;
     if ceased_at.is_some() {
         return Err(Error::Invalid(format!("{pen} is already retired")));
     }
@@ -1410,7 +1347,7 @@ pub fn retire(
             "{pen} is a root pen and is not retirable: the estate's own standing changes by configuration, not by an API call"
         )));
     };
-    if !(caller_id == parent_id || is_ancestor(conn, caller_id, parent_id)?) {
+    if !(caller_id == parent_id || pen::is_below(conn, caller_id, parent_id)?) {
         return Err(Error::Invalid(format!(
             "{caller} may not retire {pen}: only an ancestor may"
         )));
@@ -1607,7 +1544,7 @@ fn delete_impl(conn: &Connection, key: &str, acted_by: Option<&str>, log: bool) 
         tx.execute("DELETE FROM memory WHERE id = ?1", params![id])?;
         if log {
             let actor = match acted_by {
-                Some(name) => exact_pen_id(&tx, name)?,
+                Some(name) => pen::id(&tx, name)?,
                 None => None,
             };
             log_pen_event(&tx, key, "delete", actor, owner, None, None)?;

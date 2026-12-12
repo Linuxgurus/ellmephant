@@ -3,6 +3,8 @@ use serde::Serialize;
 
 use crate::error::{Error, Result};
 
+use super::pen;
+
 pub const GATE_NONE: &str = "none";
 pub const GATE_WRITES: &str = "writes";
 pub const GATE_ALL: &str = "all";
@@ -61,16 +63,6 @@ pub struct Breach {
     pub age_secs: i64,
     pub lock_age_secs: i64,
     pub lock_max_secs: i64,
-}
-
-fn pen_id(conn: &Connection, name: &str) -> Result<i64> {
-    conn.query_row(
-        "SELECT id FROM pen WHERE lower(name) = lower(?1)",
-        params![name],
-        |r| r.get(0),
-    )
-    .optional()?
-    .ok_or_else(|| Error::Invalid(format!("no pen named {name}")))
 }
 
 fn channel_row(conn: &Connection, key: &str) -> Result<Channel> {
@@ -137,7 +129,7 @@ fn members_of(conn: &Connection, channel: &str) -> Result<Vec<i64>> {
 }
 
 pub fn join(conn: &Connection, pen: &str, channel: &str) -> Result<()> {
-    let id = pen_id(conn, pen)?;
+    let id = pen::require(conn, pen)?;
     let ch = channel_row(conn, channel)?;
     if ch.members == "list" && !keeper(pen) {
         return Err(Error::Invalid(format!(
@@ -173,7 +165,7 @@ pub fn invite(conn: &Connection, actor: &str, pen: &str, channel: &str) -> Resul
             "refused: inviting needs `estate` or `james`; the proven caller is `{actor}`"
         )));
     }
-    let id = pen_id(conn, pen)?;
+    let id = pen::require(conn, pen)?;
     let (kind, name): (String, String) = conn.query_row(
         "SELECT kind, name FROM pen WHERE id = ?1",
         params![id],
@@ -191,7 +183,7 @@ pub fn invite(conn: &Connection, actor: &str, pen: &str, channel: &str) -> Resul
         targets.push(EMERGENCY.to_string());
     }
     let tx = conn.unchecked_transaction()?;
-    let actor_id = pen_id(conn, actor)?;
+    let actor_id = pen::require(conn, actor)?;
     for target in targets {
         tx.execute(
             "INSERT INTO channel_member (channel, pen_id, state) VALUES (?1, ?2, 'in')
@@ -209,7 +201,7 @@ pub fn invite(conn: &Connection, actor: &str, pen: &str, channel: &str) -> Resul
 }
 
 pub fn leave(conn: &Connection, pen: &str, channel: &str) -> Result<()> {
-    let id = pen_id(conn, pen)?;
+    let id = pen::require(conn, pen)?;
     let ch = channel_row(conn, channel)?;
     if ch.key.eq_ignore_ascii_case(EMERGENCY) {
         let on_team: bool = conn
@@ -258,7 +250,7 @@ pub fn send(
     }
     let channel_row = channel_row(conn, channel)?;
     let channel_name = channel_row.key.clone();
-    let pen_id = pen_id(conn, pen)?;
+    let pen_id = pen::require(conn, pen)?;
 
     if !members_of(conn, &channel_name)?.contains(&pen_id) {
         return Err(Error::Invalid(format!(
@@ -341,7 +333,7 @@ fn message_by_seq(conn: &Connection, seq: i64) -> Result<Message> {
 }
 
 pub fn present(conn: &Connection, pen: &str, boundary: Option<&str>) -> Result<usize> {
-    let id = pen_id(conn, pen)?;
+    let id = pen::require(conn, pen)?;
     if let Some(name) = boundary.map(str::trim).filter(|b| !b.is_empty()) {
         let seen: Option<(String, i64)> = conn
             .query_row(
@@ -379,7 +371,7 @@ pub fn fetch(
     channel: Option<&str>,
     limit: i64,
 ) -> Result<Vec<Message>> {
-    let id = pen_id(conn, pen)?;
+    let id = pen::require(conn, pen)?;
     let limit = limit.clamp(1, 500);
     let mut stmt = conn.prepare(
         "SELECT m.seq, m.channel, p.name, m.body, m.reply_to, m.pruned_at, m.created
@@ -433,7 +425,7 @@ pub struct Unread {
 }
 
 pub fn unread(conn: &Connection, pen: &str) -> Result<Vec<Unread>> {
-    let id = pen_id(conn, pen)?;
+    let id = pen::require(conn, pen)?;
     let mut stmt = conn.prepare(
         "SELECT m.channel, COUNT(*), MIN(m.seq), MAX(m.seq)
            FROM channel_delivery d
@@ -528,7 +520,7 @@ pub fn set_retention(
     if row.keep_secs == keep_secs {
         return Ok(row);
     }
-    let pen_id = pen_id(conn, pen)?;
+    let pen_id = pen::require(conn, pen)?;
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "UPDATE channel SET keep_secs = ?2 WHERE key = ?1",
@@ -625,7 +617,7 @@ pub fn create(
             "#{key} already exists; a channel is created once"
         )));
     }
-    let pen_id = pen_id(conn, pen)?;
+    let pen_id = pen::require(conn, pen)?;
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "INSERT INTO channel (key, title, members, gate) VALUES (?1, ?2, ?3, ?4)",
@@ -661,7 +653,7 @@ pub fn set_gate(conn: &Connection, pen: &str, channel: &str, gate: &str) -> Resu
     if row.gate == gate {
         return Ok(row);
     }
-    let pen_id = pen_id(conn, pen)?;
+    let pen_id = pen::require(conn, pen)?;
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "UPDATE channel SET gate = ?2 WHERE key = ?1",
@@ -759,7 +751,7 @@ pub fn members(conn: &Connection, channel: &str) -> Result<Vec<Member>> {
 }
 
 pub fn head(conn: &Connection, pen: &str) -> Result<i64> {
-    let id = pen_id(conn, pen)?;
+    let id = pen::require(conn, pen)?;
     let head: Option<i64> = conn.query_row(
         "SELECT MAX(seq) FROM channel_delivery WHERE pen_id = ?1",
         params![id],
@@ -769,7 +761,7 @@ pub fn head(conn: &Connection, pen: &str) -> Result<i64> {
 }
 
 pub fn since(conn: &Connection, pen: &str, after_seq: i64, limit: i64) -> Result<Vec<Message>> {
-    let id = pen_id(conn, pen)?;
+    let id = pen::require(conn, pen)?;
     let limit = limit.clamp(1, 500);
     let mut stmt = conn.prepare(
         "SELECT m.seq, m.channel, p.name, m.body, m.reply_to, m.pruned_at, m.created
@@ -823,7 +815,7 @@ pub fn history(conn: &Connection, channel: &str, since: i64, limit: i64) -> Resu
 }
 
 pub fn breach(conn: &Connection, pen: &str) -> Result<Option<Breach>> {
-    let id = pen_id(conn, pen)?;
+    let id = pen::require(conn, pen)?;
     let found = conn
         .query_row(
             "SELECT c.key, m.seq, c.gate,
@@ -881,7 +873,7 @@ pub fn gate(conn: &Connection, pen: &str, class: Class) -> Result<()> {
     match breach(conn, pen) {
         Ok(Some(b)) if class.gated_by(&b.gate) => {
             if b.lock_max_secs > 0 && b.lock_age_secs >= b.lock_max_secs {
-                if let Ok(id) = pen_id(conn, pen) {
+                if let Ok(id) = pen::require(conn, pen) {
                     let tx = conn.unchecked_transaction();
                     if let Ok(tx) = tx {
                         let _ = tx.execute(

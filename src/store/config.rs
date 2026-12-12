@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
 use crate::store::audience::{self, Reader};
+use crate::store::pen;
 
 pub const MAX_KEY_LEN: usize = 128;
 
@@ -111,16 +112,6 @@ pub fn list(conn: &Connection, reader: &Reader, prefix: Option<&str>) -> Result<
     Ok(out)
 }
 
-fn pen_id(conn: &Connection, name: &str) -> Result<Option<i64>> {
-    conn.query_row(
-        "SELECT id FROM pen WHERE lower(name) = lower(?1)",
-        params![name],
-        |r| r.get(0),
-    )
-    .optional()
-    .map_err(Error::from)
-}
-
 pub fn set(
     conn: &Connection,
     reader: &Reader,
@@ -143,7 +134,7 @@ pub fn set(
             old.set_audience
         )));
     }
-    let owner = pen_id(conn, who)?;
+    let owner = pen::id(conn, who)?;
     conn.execute(
         "UPDATE config
             SET value = ?2,
@@ -198,11 +189,11 @@ pub fn unset(conn: &Connection, reader: &Reader, who: &str, key: &str) -> Result
     let mut hasher = Sha256::new();
     hasher.update(old.value.as_bytes());
     let value_sha256 = format!("{:x}", hasher.finalize());
-    let actor = pen_id(&tx, who)?;
+    let actor = pen::id(&tx, who)?;
     // `Item.owner` is the owner NAME; the audit row keeps the referential id so the
     // record joins back to `pen` instead of holding a name a rename would outlive.
     let old_owner_id = match &old.owner {
-        Some(name) => pen_id(&tx, name)?,
+        Some(name) => pen::id(&tx, name)?,
         None => None,
     };
     tx.execute(
@@ -278,7 +269,7 @@ pub fn define(
         )));
     }
 
-    let owner = who.and_then(|w| pen_id(conn, w).ok().flatten());
+    let owner = who.and_then(|w| pen::id(conn, w).ok().flatten());
     conn.execute(
         "INSERT INTO config (key, value, set_audience, read_audience, owner, updated_at, source)
          VALUES (?1, ?2, ?3, ?4, ?5, datetime('now'), ?6)

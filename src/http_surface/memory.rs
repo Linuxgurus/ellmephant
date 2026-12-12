@@ -265,6 +265,64 @@ pub async fn semantic_search(
     }
 }
 
+pub async fn garbage(
+    server: Server,
+    caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+) -> ApiResult<Response> {
+    let reader = reader_from(&caller);
+    let params = Params::parse(raw.as_deref());
+    let json = params.json();
+    let args = match garbage_args(&params) {
+        Ok(a) => a,
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    match server
+        .with_read("memory_garbage", reader, move |s| s.garbage(&args))
+        .await
+    {
+        Ok(report) => {
+            let wire = crate::wire::garbage::to_wire_json(&report).unwrap_or_default();
+            present(StatusCode::OK, json, &Table::new("likely garbage", wire))
+        }
+        Err(e) => Err(ApiError::store(json, e)),
+    }
+}
+
+fn garbage_args(p: &Params) -> Result<crate::store::garbage::Args, String> {
+    use crate::store::garbage::{
+        Args, DEFAULT_AGE_MIN_DAYS, DEFAULT_AGE_POINTS_PER_DAY, DEFAULT_LIMIT, DEFAULT_MIN_SCORE,
+    };
+    Ok(Args {
+        min_score: p.parse_as::<f64>("min_score")?.unwrap_or(DEFAULT_MIN_SCORE),
+        age_min_days: p
+            .parse_as::<i64>("age_min_days")?
+            .unwrap_or(DEFAULT_AGE_MIN_DAYS),
+        age_points_per_day: p
+            .parse_as::<f64>("age_points_per_day")?
+            .unwrap_or(DEFAULT_AGE_POINTS_PER_DAY),
+        max_votes: p.parse_as::<i64>("max_votes")?.unwrap_or(0),
+        max_in_links: p.parse_as::<i64>("max_in_links")?.unwrap_or(0),
+        max_out_links: p.parse_as::<i64>("max_out_links")?,
+        include_text_classes: p
+            .maybe("include_text_classes")
+            .map(|v| bool_param(v, "include_text_classes"))
+            .transpose()?
+            .unwrap_or(false),
+        include_protected: p
+            .maybe("include_protected")
+            .map(|v| bool_param(v, "include_protected"))
+            .transpose()?
+            .unwrap_or(false),
+        include_evidence: p
+            .maybe("include_evidence")
+            .map(|v| bool_param(v, "include_evidence"))
+            .transpose()?
+            .unwrap_or(true),
+        limit: p.parse_as::<usize>("limit")?.unwrap_or(DEFAULT_LIMIT),
+    })
+}
+
 pub async fn dupes(
     server: Server,
     caller: crate::identity::Caller,

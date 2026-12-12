@@ -534,6 +534,10 @@ impl Session {
         store::health::compute_seen(&self.conn, &self.reader)
     }
 
+    pub fn garbage(&self, args: &store::garbage::Args) -> Result<store::garbage::Report> {
+        store::garbage::find_seen(&self.conn, &self.reader, args)
+    }
+
     pub fn reembed(&self) -> Result<maintain::Report> {
         maintain::reembed(&self.conn, &self.vec_spec(), &self.cfg.instruction)
     }

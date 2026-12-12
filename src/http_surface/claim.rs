@@ -23,16 +23,16 @@ pub async fn claim_acquire(
     // the caller cannot prove is a lease neither party can release — the row's owner is somebody
     // else, so `claim_release` refuses the one pen that actually holds it.
     let owner = proven_pen(&caller, json)?;
-    if let Some(asserted) = doc.get("owner").and_then(|v| v.as_str()) {
-        if !asserted.eq_ignore_ascii_case(&owner) {
-            return Err(ApiError::bad(
-                json,
-                format!(
-                    "`owner` is the proven pen: the body names `{asserted}` but this connection \
-                     proves `{owner}` — a lease cannot be taken in another pen's name"
-                ),
-            ));
-        }
+    if let Some(asserted) = doc.get("owner").and_then(|v| v.as_str())
+        && !asserted.eq_ignore_ascii_case(&owner)
+    {
+        return Err(ApiError::bad(
+            json,
+            format!(
+                "`owner` is the proven pen: the body names `{asserted}` but this connection \
+                 proves `{owner}` — a lease cannot be taken in another pen's name"
+            ),
+        ));
     }
     let ttl = doc.get("ttl_seconds").and_then(|v| v.as_i64());
     match server

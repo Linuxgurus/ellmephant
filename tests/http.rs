@@ -1757,7 +1757,11 @@ async fn claims_round_trip_over_http() {
     // ...and the lease is still `tester`'s, untouched by the refused attempt.
     let (_, body, _) = get(&app, "/claim?format=json").await;
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(v["claims"][0]["owner"], serde_json::json!("tester"), "{body}");
+    assert_eq!(
+        v["claims"][0]["owner"],
+        serde_json::json!("tester"),
+        "{body}"
+    );
 
     let (status, body, _) = get(&app, "/claim?format=json").await;
     assert_eq!(status, StatusCode::OK, "{body}");

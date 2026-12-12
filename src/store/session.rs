@@ -416,12 +416,7 @@ impl Session {
     }
 
     pub fn miss_facts(&self, key: &str) -> Result<MissFacts> {
-        let (predicate, binds) = self.reader.sql();
-        let memories: i64 = self.conn.query_row(
-            &format!("SELECT count(*) FROM memory WHERE {predicate}"),
-            rusqlite::params_from_iter(binds.iter()),
-            |r| r.get(0),
-        )?;
+        let memories = self.reader.scope().count(&self.conn, "memory", "")?;
         let may_see_history = self.version_guard(key).is_ok();
         let versions = if may_see_history {
             store::version::count_for(&self.conn, key)?

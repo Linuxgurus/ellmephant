@@ -26,7 +26,7 @@ use crate::store::{self, Memory};
 
 type Candidate = (i64, Option<f32>);
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Query {
     pub text: Option<String>,
     pub pattern: Option<String>,
@@ -46,8 +46,20 @@ pub struct Query {
     pub key_prefix: bool,
     pub orphans: bool,
     pub untagged: bool,
+    pub never_voted: bool,
+    pub never_edited: bool,
+    pub min_votes: Option<i64>,
+    pub max_votes: Option<i64>,
+    pub min_in_links: Option<i64>,
+    pub max_in_links: Option<i64>,
+    pub min_out_links: Option<i64>,
+    pub max_out_links: Option<i64>,
+    pub in_preload: bool,
+    pub min_age_days: Option<u32>,
     pub title: Option<String>,
     pub status: Option<String>,
+    /// Return the usage/degree counters beside each hit (a caller asked for one of them).
+    pub usage: bool,
 }
 
 impl Query {
@@ -82,6 +94,18 @@ impl Via {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Usage {
+    pub visits: i64,
+    pub times_useful: i64,
+    pub created: String,
+    pub updated: String,
+    pub versions: i64,
+    pub in_links: i64,
+    pub out_links: i64,
+    pub in_preload: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Hit {
     #[serde(skip)]
@@ -97,6 +121,8 @@ pub struct Hit {
     pub distance: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -147,10 +173,18 @@ pub enum Field {
     Chars,
     Distance,
     Score,
+    Visits,
+    TimesUseful,
+    Created,
+    Updated,
+    Versions,
+    InLinks,
+    OutLinks,
+    InPreload,
 }
 
 impl Field {
-    pub const ALL: [Field; 7] = [
+    pub const ALL: [Field; 15] = [
         Field::Key,
         Field::Via,
         Field::Title,
@@ -158,6 +192,14 @@ impl Field {
         Field::Chars,
         Field::Distance,
         Field::Score,
+        Field::Visits,
+        Field::TimesUseful,
+        Field::Created,
+        Field::Updated,
+        Field::Versions,
+        Field::InLinks,
+        Field::OutLinks,
+        Field::InPreload,
     ];
 
     pub fn name(self) -> &'static str {
@@ -169,7 +211,29 @@ impl Field {
             Field::Chars => "chars",
             Field::Distance => "distance",
             Field::Score => "score",
+            Field::Visits => "visits",
+            Field::TimesUseful => "times_useful",
+            Field::Created => "created",
+            Field::Updated => "updated",
+            Field::Versions => "versions",
+            Field::InLinks => "in_links",
+            Field::OutLinks => "out_links",
+            Field::InPreload => "in_preload",
         }
+    }
+
+    pub fn is_usage(self) -> bool {
+        matches!(
+            self,
+            Field::Visits
+                | Field::TimesUseful
+                | Field::Created
+                | Field::Updated
+                | Field::Versions
+                | Field::InLinks
+                | Field::OutLinks
+                | Field::InPreload
+        )
     }
 
     pub fn parse(s: &str) -> Option<Field> {
@@ -199,6 +263,10 @@ impl Fields {
         self.0.iter().map(|f| f.name())
     }
 
+    pub fn wants_usage(&self) -> bool {
+        self.0.iter().any(|f| f.is_usage())
+    }
+
     pub fn row(&self, h: &Hit) -> serde_json::Value {
         serde_json::Value::Array(self.0.iter().map(|f| self.value(h, *f)).collect())
     }
@@ -212,6 +280,14 @@ impl Fields {
             Field::Chars => serde_json::json!(h.chars),
             Field::Distance => serde_json::json!(h.distance.map(crate::wire::wire_distance)),
             Field::Score => serde_json::json!(h.score),
+            Field::Visits => serde_json::json!(h.usage.as_ref().map(|u| u.visits)),
+            Field::TimesUseful => serde_json::json!(h.usage.as_ref().map(|u| u.times_useful)),
+            Field::Created => serde_json::json!(h.usage.as_ref().map(|u| &u.created)),
+            Field::Updated => serde_json::json!(h.usage.as_ref().map(|u| &u.updated)),
+            Field::Versions => serde_json::json!(h.usage.as_ref().map(|u| u.versions)),
+            Field::InLinks => serde_json::json!(h.usage.as_ref().map(|u| u.in_links)),
+            Field::OutLinks => serde_json::json!(h.usage.as_ref().map(|u| u.out_links)),
+            Field::InPreload => serde_json::json!(h.usage.as_ref().map(|u| u.in_preload)),
         }
     }
 }
@@ -282,9 +358,12 @@ pub fn run(
                 .into(),
         ));
     }
-    if let Some(set) = predicate_set(conn, q, &mut predicates)? {
+    let predicate_fired = if let Some(set) = predicate_set(conn, q, &mut predicates)? {
         ordered.retain(|(id, _)| set.contains(id));
-    }
+        true
+    } else {
+        false
+    };
     meta.predicates = predicates.clone();
 
     if q.semantic_only {
@@ -294,7 +373,9 @@ pub fn run(
     // The single cut: after the hidden, keep and predicate filters. `total` is
     // the count the reader can see; `truncated` is that count against `k`.
     // Enumerating listings (tags-only, pattern-only) are never cut and stay false.
-    let listable = q.semantic_only || ranked || lexical.is_some() || q.orphans || q.untagged;
+    // ★ `predicate_fired`, not a hand-maintained list of predicate names: a new predicate that
+    // forgets to be added here would return an uncapped listing and call it complete.
+    let listable = q.semantic_only || ranked || lexical.is_some() || predicate_fired;
     if listable {
         meta.truncated = ordered.len() > q.k.max(1);
         if meta.truncated {
@@ -327,6 +408,7 @@ pub fn run(
             chars,
             distance,
             score: lex_scores.get(&id).copied(),
+            usage: None,
         });
     }
 
@@ -355,19 +437,30 @@ pub fn run(
                 chars,
                 distance: *distance,
                 score: lex_scores.get(id).copied(),
+                usage: None,
             });
         }
         Ok(out)
     };
     let cap = q.k.max(1);
-    let semantic_rows = match &phrase {
+    let mut semantic_rows = match &phrase {
         Some(p) => Some(leg(p, cap)?),
         None => None,
     };
-    let lexical_rows = match &lexical {
+    let mut lexical_rows = match &lexical {
         Some(l) => Some(leg(l, cap)?),
         None => None,
     };
+
+    if q.usage {
+        hydrate_usage(conn, &mut hits)?;
+        if let Some(rows) = semantic_rows.as_mut() {
+            hydrate_usage(conn, rows)?;
+        }
+        if let Some(rows) = lexical_rows.as_mut() {
+            hydrate_usage(conn, rows)?;
+        }
+    }
 
     let neighbors = if q.expand > 0 {
         expand(conn, &hits, q.expand, &visible)?
@@ -381,6 +474,57 @@ pub fn run(
         neighbors,
         search: Some(meta),
     })
+}
+
+/// One pass over the hit set: usage, degree and version counters, read from the tables.
+/// Reading never writes — unlike `memory_get`, which increments `visits`.
+fn hydrate_usage(conn: &Connection, hits: &mut [Hit]) -> Result<()> {
+    if hits.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<i64> = hits.iter().map(|h| h.id).collect();
+    let marks = vec!["?"; ids.len()].join(",");
+    // #273's `out_links` counts MEMORY targets, symmetric with `in_links` (which is memory-only).
+    // A `[[prj:…]]` link is a project edge, not a memory degree.
+    let mut stmt = conn.prepare(&format!(
+        "SELECT m.id, m.visits, m.times_useful, m.created, m.updated,
+                (SELECT count(*) FROM memory_version v
+                  WHERE v.type = 'memory' AND v.key = m.key) AS versions,
+                (SELECT count(DISTINCT l.from_id) FROM memory_link l
+                  WHERE l.to_key = m.key AND l.to_type = 'memory') AS in_links,
+                (SELECT count(DISTINCT l.to_key) FROM memory_link l
+                  WHERE l.from_id = m.id AND l.to_type = 'memory') AS out_links,
+                EXISTS(SELECT 1 FROM project p
+                        WHERE (',' || p.mem_preload || ',') LIKE '%,' || m.key || ',%') AS in_preload
+           FROM memory m WHERE m.id IN ({marks})"
+    ))?;
+    let mut usage = std::collections::HashMap::with_capacity(ids.len());
+    let rows = stmt.query_map(rusqlite::params_from_iter(ids.iter()), |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            Usage {
+                visits: r.get(1)?,
+                times_useful: r.get(2)?,
+                created: r.get(3)?,
+                updated: r.get(4)?,
+                versions: r.get(5)?,
+                in_links: r.get(6)?,
+                out_links: r.get(7)?,
+                // ★ The LIKE interpolates `m.key`, which looks like the classic wildcard bug and
+                // is not: keys are slugified to `[a-z0-9-]` at write time, so `%` and `_` cannot
+                // appear. The stored preload list is comma-separated with no spaces.
+                in_preload: r.get::<_, i64>(8)? != 0,
+            },
+        ))
+    })?;
+    for row in rows {
+        let (id, u) = row?;
+        usage.insert(id, u);
+    }
+    for hit in hits.iter_mut() {
+        hit.usage = usage.remove(&hit.id);
+    }
+    Ok(())
 }
 
 fn predicate_set(
@@ -436,6 +580,80 @@ fn predicate_set(
         applied.push("untagged".into());
         sets.push(ids);
     }
+    if q.never_voted {
+        let ids = sql_ids(conn, "SELECT id FROM memory WHERE times_useful = 0", &[])?;
+        applied.push("never_voted".into());
+        sets.push(ids);
+    }
+    if q.never_edited {
+        let ids = sql_ids(
+            conn,
+            "SELECT m.id FROM memory m
+              WHERE NOT EXISTS (SELECT 1 FROM memory_version v
+                                 WHERE v.type = 'memory' AND v.key = m.key)",
+            &[],
+        )?;
+        applied.push("never_edited".into());
+        sets.push(ids);
+    }
+    if let Some(min) = q.min_votes {
+        let ids = sql_ids(
+            conn,
+            "SELECT id FROM memory WHERE times_useful >= ?1",
+            &[min.into()],
+        )?;
+        applied.push("min_votes".into());
+        sets.push(ids);
+    }
+    if let Some(max) = q.max_votes {
+        let ids = sql_ids(
+            conn,
+            "SELECT id FROM memory WHERE times_useful <= ?1",
+            &[max.into()],
+        )?;
+        applied.push("max_votes".into());
+        sets.push(ids);
+    }
+    if let Some(min) = q.min_in_links {
+        let ids = in_link_ids(conn, ">=", min)?;
+        applied.push("min_in_links".into());
+        sets.push(ids);
+    }
+    if let Some(max) = q.max_in_links {
+        let ids = in_link_ids(conn, "<=", max)?;
+        applied.push("max_in_links".into());
+        sets.push(ids);
+    }
+    if let Some(min) = q.min_out_links {
+        let ids = out_link_ids(conn, ">=", min)?;
+        applied.push("min_out_links".into());
+        sets.push(ids);
+    }
+    if let Some(max) = q.max_out_links {
+        let ids = out_link_ids(conn, "<=", max)?;
+        applied.push("max_out_links".into());
+        sets.push(ids);
+    }
+    if q.in_preload {
+        let ids = sql_ids(
+            conn,
+            "SELECT m.id FROM memory m WHERE EXISTS(
+                 SELECT 1 FROM project p
+                  WHERE (',' || p.mem_preload || ',') LIKE '%,' || m.key || ',%')",
+            &[],
+        )?;
+        applied.push("in_preload".into());
+        sets.push(ids);
+    }
+    if let Some(days) = q.min_age_days {
+        let ids = sql_ids(
+            conn,
+            "SELECT id FROM memory WHERE julianday('now') - julianday(created) >= ?1",
+            &[i64::from(days).into()],
+        )?;
+        applied.push("min_age_days".into());
+        sets.push(ids);
+    }
     if sets.is_empty() {
         return Ok(None);
     }
@@ -444,6 +662,36 @@ fn predicate_set(
         out.retain(|id| s.contains(id));
     }
     Ok(Some(out))
+}
+
+fn sql_ids(conn: &Connection, sql: &str, binds: &[rusqlite::types::Value]) -> Result<HashSet<i64>> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(binds.iter()), |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<HashSet<i64>>>()?)
+}
+
+fn in_link_ids(conn: &Connection, cmp: &str, n: i64) -> Result<HashSet<i64>> {
+    sql_ids(
+        conn,
+        &format!(
+            "SELECT m.id FROM memory m
+              WHERE (SELECT count(DISTINCT l.from_id) FROM memory_link l
+                      WHERE l.to_key = m.key AND l.to_type = 'memory') {cmp} ?1"
+        ),
+        &[n.into()],
+    )
+}
+
+fn out_link_ids(conn: &Connection, cmp: &str, n: i64) -> Result<HashSet<i64>> {
+    sql_ids(
+        conn,
+        &format!(
+            "SELECT m.id FROM memory m
+              WHERE (SELECT count(DISTINCT l.to_key) FROM memory_link l
+                      WHERE l.from_id = m.id) {cmp} ?1"
+        ),
+        &[n.into()],
+    )
 }
 
 #[allow(clippy::type_complexity)]
@@ -712,6 +960,7 @@ mod tests {
             untagged: false,
             title: None,
             status: None,
+            ..Query::default()
         };
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         assert!(phrase_ids(&conn, None, &q).unwrap().is_none());

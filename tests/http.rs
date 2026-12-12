@@ -1050,7 +1050,7 @@ async fn boot_text_renders_arguments_from_the_schema() {
         "{doc}"
     );
     assert!(
-        doc.contains("(\"key\"|\"via\"|\"title\"|\"tags\"|\"chars\"|\"distance\"|\"score\")[]"),
+        doc.contains("(\"key\"|\"via\"|\"title\"|\"tags\"|\"chars\"|\"distance\"|\"score\"|\"visits\"|\"times_useful\"|\"created\"|\"updated\"|\"versions\"|\"in_links\"|\"out_links\"|\"in_preload\")[]"),
         "{doc}"
     );
     assert!(doc.contains("key: string (required)"), "{doc}");

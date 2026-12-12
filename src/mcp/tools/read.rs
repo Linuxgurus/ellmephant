@@ -133,6 +133,16 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
             key_prefix: None,
             orphans: None,
             untagged: None,
+            never_voted: None,
+            never_edited: None,
+            min_votes: None,
+            max_votes: None,
+            min_in_links: None,
+            max_in_links: None,
+            min_out_links: None,
+            max_out_links: None,
+            in_preload: None,
+            min_age_days: None,
             title: None,
             status: None,
             fields: p.fields,
@@ -183,9 +193,20 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
         let key_prefix = p.key_prefix.unwrap_or(false);
         let orphans = p.orphans.unwrap_or(false);
         let untagged = p.untagged.unwrap_or(false);
+        let never_voted = p.never_voted.unwrap_or(false);
+        let never_edited = p.never_edited.unwrap_or(false);
+        let min_votes = p.min_votes;
+        let max_votes = p.max_votes;
+        let min_in_links = p.min_in_links;
+        let max_in_links = p.max_in_links;
+        let min_out_links = p.min_out_links;
+        let max_out_links = p.max_out_links;
+        let in_preload = p.in_preload.unwrap_or(false);
+        let min_age_days = p.min_age_days;
         let title = p.title;
         let status = p.status;
         let fields = Fields::selection(p.fields.into_iter().map(FieldParam::to_field));
+        let wants_usage = fields.wants_usage();
         let log_query = query.clone();
         let started = std::time::Instant::now();
         let bundle = self
@@ -209,8 +230,19 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
                     key_prefix,
                     orphans,
                     untagged,
+                    never_voted,
+                    never_edited,
+                    min_votes,
+                    max_votes,
+                    min_in_links,
+                    max_in_links,
+                    min_out_links,
+                    max_out_links,
+                    in_preload,
+                    min_age_days,
                     title,
                     status,
+                    usage: wants_usage,
                 };
                 s.search(&q)
             })

@@ -455,6 +455,25 @@ fn search_params(p: &Params) -> Result<SearchParams, String> {
             .maybe("untagged")
             .map(|v| bool_param(v, "untagged"))
             .transpose()?,
+        never_voted: p
+            .maybe("never_voted")
+            .map(|v| bool_param(v, "never_voted"))
+            .transpose()?,
+        never_edited: p
+            .maybe("never_edited")
+            .map(|v| bool_param(v, "never_edited"))
+            .transpose()?,
+        min_votes: p.parse_as::<i64>("min_votes")?,
+        max_votes: p.parse_as::<i64>("max_votes")?,
+        min_in_links: p.parse_as::<i64>("min_in_links")?,
+        max_in_links: p.parse_as::<i64>("max_in_links")?,
+        min_out_links: p.parse_as::<i64>("min_out_links")?,
+        max_out_links: p.parse_as::<i64>("max_out_links")?,
+        in_preload: p
+            .maybe("in_preload")
+            .map(|v| bool_param(v, "in_preload"))
+            .transpose()?,
+        min_age_days: p.parse_as::<u32>("min_age_days")?,
         title: p.maybe("title").map(ToString::to_string),
         status: p.maybe("status").map(ToString::to_string),
         fields,
@@ -488,6 +507,14 @@ fn field_param(name: &str) -> Option<FieldParam> {
         "chars" => Some(FieldParam::Chars),
         "distance" => Some(FieldParam::Distance),
         "score" => Some(FieldParam::Score),
+        "visits" => Some(FieldParam::Visits),
+        "times_useful" => Some(FieldParam::TimesUseful),
+        "created" => Some(FieldParam::Created),
+        "updated" => Some(FieldParam::Updated),
+        "versions" => Some(FieldParam::Versions),
+        "in_links" => Some(FieldParam::InLinks),
+        "out_links" => Some(FieldParam::OutLinks),
+        "in_preload" => Some(FieldParam::InPreload),
         _ => None,
     }
 }

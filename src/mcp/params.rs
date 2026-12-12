@@ -369,6 +369,46 @@ pub struct SearchParams {
     )]
     pub untagged: Option<bool>,
     #[serde(default)]
+    #[schemars(
+        description = "`true` returns only rows with zero upvotes (`times_useful = 0`). Answered from the row; intersects every other filter."
+    )]
+    pub never_voted: Option<bool>,
+    #[serde(default)]
+    #[schemars(
+        description = "`true` returns only rows with no `memory_version` snapshots — written once and never rewritten. Answered from the version table."
+    )]
+    pub never_edited: Option<bool>,
+    #[serde(default)]
+    #[schemars(description = "Minimum upvotes (`times_useful`).")]
+    pub min_votes: Option<i64>,
+    #[serde(default)]
+    #[schemars(description = "Maximum upvotes (`times_useful`). 0 is the never-voted set.")]
+    pub max_votes: Option<i64>,
+    #[serde(default)]
+    #[schemars(
+        description = "Minimum distinct memories linking TO a row. Answered from `memory_link`, never by parsing bodies."
+    )]
+    pub min_in_links: Option<i64>,
+    #[serde(default)]
+    #[schemars(description = "Maximum distinct inbound linkers. 0 is nothing cites it.")]
+    pub max_in_links: Option<i64>,
+    #[serde(default)]
+    #[schemars(description = "Minimum distinct outbound link targets.")]
+    pub min_out_links: Option<i64>,
+    #[serde(default)]
+    #[schemars(description = "Maximum distinct outbound link targets. 0 is it cites nothing.")]
+    pub max_out_links: Option<i64>,
+    #[serde(default)]
+    #[schemars(
+        description = "`true` returns only rows named in some project's `preload` — the rows a session starts with."
+    )]
+    pub in_preload: Option<bool>,
+    #[serde(default)]
+    #[schemars(
+        description = "Only rows at least this many days old (derived from `created`; ISO windows remain `created_after`/`created_before`)."
+    )]
+    pub min_age_days: Option<u32>,
+    #[serde(default)]
     #[schemars(description = "Case-insensitive substring, scoped to the TITLE field only.")]
     pub title: Option<String>,
     #[serde(default)]
@@ -405,6 +445,24 @@ pub enum FieldParam {
         description = "BM25 for the lexical leg (lower is better, like distance — a different unit)."
     )]
     Score,
+    #[schemars(
+        description = "Lifetime `memory_get` count. A fetch counter, not interest: hygiene sweeps increment it."
+    )]
+    Visits,
+    #[schemars(description = "Deliberate upvotes. The only judgement a pen ever recorded.")]
+    TimesUseful,
+    #[schemars(description = "Row creation timestamp.")]
+    Created,
+    #[schemars(description = "Row last-write timestamp.")]
+    Updated,
+    #[schemars(description = "Version snapshots held for this row.")]
+    Versions,
+    #[schemars(description = "Number of distinct memories that link TO this row.")]
+    InLinks,
+    #[schemars(description = "Number of distinct targets this row links to.")]
+    OutLinks,
+    #[schemars(description = "Whether a project preloads this row.")]
+    InPreload,
 }
 
 impl FieldParam {
@@ -417,6 +475,14 @@ impl FieldParam {
             FieldParam::Chars => Field::Chars,
             FieldParam::Distance => Field::Distance,
             FieldParam::Score => Field::Score,
+            FieldParam::Visits => Field::Visits,
+            FieldParam::TimesUseful => Field::TimesUseful,
+            FieldParam::Created => Field::Created,
+            FieldParam::Updated => Field::Updated,
+            FieldParam::Versions => Field::Versions,
+            FieldParam::InLinks => Field::InLinks,
+            FieldParam::OutLinks => Field::OutLinks,
+            FieldParam::InPreload => Field::InPreload,
         }
     }
 }

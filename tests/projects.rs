@@ -442,6 +442,18 @@ fn a_project_tag_is_how_memories_join() {
             untagged: false,
             title: None,
             status: None,
+
+            never_voted: false,
+            never_edited: false,
+            min_votes: None,
+            max_votes: None,
+            min_in_links: None,
+            max_in_links: None,
+            min_out_links: None,
+            max_out_links: None,
+            in_preload: false,
+            min_age_days: None,
+            usage: false,
         };
         ellmephant::search::run(
             &conn,

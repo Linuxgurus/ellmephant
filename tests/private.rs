@@ -107,6 +107,18 @@ fn search_shows_it_to_the_author_and_nobody_else() -> Result<()> {
         untagged: false,
         title: None,
         status: None,
+
+        never_voted: false,
+        never_edited: false,
+        min_votes: None,
+        max_votes: None,
+        min_in_links: None,
+        max_in_links: None,
+        min_out_links: None,
+        max_out_links: None,
+        in_preload: false,
+        min_age_days: None,
+        usage: false,
     };
 
     let author = keys(&search::run(&conn, None, &Reader::pen("stet"), &q)?);
@@ -154,6 +166,18 @@ fn a_tag_filter_does_not_answer_questions_about_hidden_rows() -> Result<()> {
         untagged: false,
         title: None,
         status: None,
+
+        never_voted: false,
+        never_edited: false,
+        min_votes: None,
+        max_votes: None,
+        min_in_links: None,
+        max_in_links: None,
+        min_out_links: None,
+        max_out_links: None,
+        in_preload: false,
+        min_age_days: None,
+        usage: false,
     };
     let peek = search::run(&conn, None, &Reader::pen("james"), &q)?;
     assert!(
@@ -295,6 +319,18 @@ fn all_q() -> Query {
         untagged: false,
         title: None,
         status: None,
+
+        never_voted: false,
+        never_edited: false,
+        min_votes: None,
+        max_votes: None,
+        min_in_links: None,
+        max_in_links: None,
+        min_out_links: None,
+        max_out_links: None,
+        in_preload: false,
+        min_age_days: None,
+        usage: false,
     }
 }
 

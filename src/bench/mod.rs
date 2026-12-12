@@ -90,6 +90,18 @@ fn case_query(case: &Case, k: usize) -> Query {
         created_before: None,
         updated_after: None,
         updated_before: None,
+
+        never_voted: false,
+        never_edited: false,
+        min_votes: None,
+        max_votes: None,
+        min_in_links: None,
+        max_in_links: None,
+        min_out_links: None,
+        max_out_links: None,
+        in_preload: false,
+        min_age_days: None,
+        usage: false,
     }
 }
 

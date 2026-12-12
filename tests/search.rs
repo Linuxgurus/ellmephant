@@ -46,6 +46,18 @@ fn query(text: Option<&str>) -> Query {
         untagged: false,
         title: None,
         status: None,
+
+        never_voted: false,
+        never_edited: false,
+        min_votes: None,
+        max_votes: None,
+        min_in_links: None,
+        max_in_links: None,
+        min_out_links: None,
+        max_out_links: None,
+        in_preload: false,
+        min_age_days: None,
+        usage: false,
     }
 }
 
@@ -260,6 +272,7 @@ fn wire_json_is_positional_with_a_cols_header() {
             via: search::Via::Semantic,
             distance: Some(0.42),
             score: None,
+            usage: None,
         }],
         neighbors: vec![],
         search: None,
@@ -269,11 +282,43 @@ fn wire_json_is_positional_with_a_cols_header() {
     let v: serde_json::Value = serde_json::from_str(&wire).expect("json");
     assert_eq!(
         v["cols"],
-        serde_json::json!(["key", "via", "title", "tags", "chars", "distance", "score"])
+        serde_json::json!([
+            "key",
+            "via",
+            "title",
+            "tags",
+            "chars",
+            "distance",
+            "score",
+            "visits",
+            "times_useful",
+            "created",
+            "updated",
+            "versions",
+            "in_links",
+            "out_links",
+            "in_preload"
+        ])
     );
     assert_eq!(
         v["hits"][0],
-        serde_json::json!(["k", "semantic", "T", ["a", "b"], 3, 0.42, null])
+        serde_json::json!([
+            "k",
+            "semantic",
+            "T",
+            ["a", "b"],
+            3,
+            0.42,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+        ])
     );
     assert!(
         v.get("neighbors").is_none(),
@@ -298,6 +343,7 @@ fn wire_json_defaults_to_key_only() {
             via: search::Via::Semantic,
             distance: Some(0.42),
             score: None,
+            usage: None,
         }],
         neighbors: vec![],
         search: None,

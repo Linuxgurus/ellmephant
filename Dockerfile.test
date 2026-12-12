@@ -2,9 +2,7 @@
 #
 # The CI gate: format, lints and the test suite, in a throwaway image.
 #
-# Built -- never run -- by the `test` job of `.forgejo/workflows/publish-dev.yml`, and made a
-# `needs` of that file's `publish` job, so a push to `dev` cannot publish `edge` from code that does
-# not pass. The same job runs on a `pull request`, which is the only way a PR gets a status here.
+# Built -- never run -- by the `test` job of `.forgejo/workflows/test.yml`.
 #
 # Deliberately STANDALONE: it needs no secrets and no private registry, so it runs identically on a
 # `dev` push and on a pull request. The only thing it asks of the world is a base image, and the

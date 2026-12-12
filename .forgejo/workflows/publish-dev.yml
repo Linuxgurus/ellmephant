@@ -18,14 +18,10 @@ name: publish-dev
 # one version. If the tag exists pointing at different bytes, the job FAILS rather than re-pointing it:
 # a version-shaped name that moves is the defect this whole change is meant to remove.
 #
-# This file is ALSO the CI gate. Two jobs: `test` (the gate) then `publish`. `publish` needs `test`
-# and is skipped on a pull request, so a PR gets a real status and publishes nothing, and a push to
-# `dev` cannot move `edge` from code that does not pass.
+# test.yml is the gate; publish waits for that status on the same commit (issue #309).
 on:
   push:
     branches: [dev]
-  # A `pull_request` runs `test` only -- the guard is on the `publish` job below.
-  pull_request:
   workflow_dispatch: # manual republish, e.g. after rotating the robot
 
 env:
@@ -43,26 +39,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The gate: format, lints and the suite, one cargo step at a time, in a throwaway image.
-  #
-  # A docker BUILD rather than a run, because the runner image (`catthehacker/ubuntu:act-22.04`) has
-  # the docker CLI and NO cargo -- a container is the only way to get a toolchain, and `docker build`
-  # is the path this repository already depends on below. `Dockerfile.test` is standalone
-  # (`FROM rust:1-bookworm`, no Harbor, no secrets) so it behaves identically on a `dev` push and on
-  # a pull request, and it does not need the registry login the publish job has. Its `cargo fetch`
-  # needs crates.io egress, which was PROBED on this runner before the gate was made load-bearing.
-  test:
+  guard:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Build the test image (fmt, clippy, tests)
-        run: docker build --platform linux/amd64 -f Dockerfile.test -t ellmephant-test .
+      - name: wait for the test gate
+        env:
+          TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          API: ${{ github.server_url }}
+        run: .forgejo/scripts/wait-for-test.sh "$API" "$REPO" "$SHA"
 
   publish:
-    needs: test
-    # The gate runs on PRs; publishing never does.
-    if: github.event_name != 'pull_request'
+    needs: guard
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

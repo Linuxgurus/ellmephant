@@ -368,15 +368,34 @@ async fn request(
     content_type: Option<&str>,
     body: &str,
 ) -> (StatusCode, String, Option<String>) {
+    request_as(
+        app,
+        method,
+        uri,
+        Some((TEST_PEN, TEST_SECRET)),
+        token,
+        content_type,
+        body,
+    )
+    .await
+}
+
+async fn request_as(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    identity: Option<(&str, &str)>,
+    token: Option<&str>,
+    content_type: Option<&str>,
+    body: &str,
+) -> (StatusCode, String, Option<String>) {
     let is_write = matches!(
         method,
         Method::POST | Method::PUT | Method::PATCH | Method::DELETE
     );
     let mut builder = Request::builder().method(method).uri(uri);
-    if is_write {
-        builder = builder
-            .header(TEST_FROM, TEST_PEN)
-            .header(TEST_AUTH, TEST_SECRET);
+    if is_write && let Some((from, auth)) = identity {
+        builder = builder.header(TEST_FROM, from).header(TEST_AUTH, auth);
     }
     if let Some(token) = token {
         builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
@@ -1769,6 +1788,10 @@ async fn claims_round_trip_over_http() {
     // ★ THE ACTOR IS THE PROVEN PEN ON RELEASE TOO (soma/ellmephant#197). The store treats the
     // actor as the authority, so a name read from the body let anyone end anyone's lease: before
     // this was closed, a body naming another pen with tester's headers returned `released: true`.
+    //
+    // The `owner` in the body is ADVISORY and ignored on both doors (#311). A proven holder naming
+    // a stale display owner still releases its own lease; refusing the field here made the natural
+    // ancestor request a 400 that told the ancestor it was not one.
     let (status, body, _) = request(
         &app,
         Method::POST,
@@ -1778,18 +1801,28 @@ async fn claims_round_trip_over_http() {
         r#"{"owner":"hand-b"}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("proven pen"), "{body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["released"], serde_json::json!(true), "{body}");
 
-    // The refused attempt changed nothing.
     let (_, body, _) = get(&app, "/claim?format=json").await;
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(
-        v["claims"][0]["owner"],
-        serde_json::json!("tester"),
-        "{body}"
+    assert!(
+        v["claims"].as_array().map(Vec::is_empty).unwrap_or(false),
+        "the advisory owner must not keep the lease alive: {body}"
     );
 
+    // The holder's own release is unchanged.
+    let (status, body, _) = request(
+        &app,
+        Method::POST,
+        "/claim?format=json",
+        None,
+        json_body,
+        r#"{"name":"bank","owner":"tester","ttl_seconds":300}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     let (status, body, _) = request(
         &app,
         Method::POST,
@@ -1815,6 +1848,77 @@ async fn claims_round_trip_over_http() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["won"], serde_json::json!(true), "{body}");
+}
+
+#[tokio::test]
+async fn an_ancestor_releases_a_childs_claim_over_http() {
+    // Nothing covered the ancestor-with-a-reason path end to end over HTTP, which is why the
+    // advisory `owner` refusal could hide it: a parent cleaning up after a child sent the child's
+    // name and got a 400 saying it was not the child's ancestor (#311).
+    const CHILD: &str = "tester-child";
+    const CHILD_SECRET: &str = "child-secret-proves-nothing";
+    let dir = tempfile::tempdir().unwrap();
+    let watch = Arc::new(LockWatch::new());
+    let state = HttpState::new(
+        Paths::from_root(dir.path()),
+        Config::default(),
+        Arc::clone(&watch),
+        Instant::now(),
+    );
+    let server = MemoryServer::with_watch(Arc::new(Mutex::new(session(dir.path()))), watch);
+    let app = router(server, state);
+
+    {
+        let conn = ellmephant::db::open(&Paths::from_root(dir.path())).expect("open");
+        conn.execute(
+            "INSERT INTO pen (name, kind, parent_id)
+             VALUES (?1, 'self', (SELECT id FROM pen WHERE name = ?2))",
+            rusqlite::params![CHILD, TEST_PEN],
+        )
+        .expect("seed child pen");
+        conn.execute(
+            "INSERT INTO pen_credential (pen_id, hash, issued_by)
+             SELECT id, ?2, NULL FROM pen WHERE name = ?1",
+            rusqlite::params![CHILD, ellmephant::store::credential::digest(CHILD_SECRET)],
+        )
+        .expect("seed child credential");
+    }
+
+    let json_body = Some("application/json");
+    let (status, body, _) = request_as(
+        &app,
+        Method::POST,
+        "/claim?format=json",
+        Some((CHILD, CHILD_SECRET)),
+        None,
+        json_body,
+        r#"{"name":"bank","owner":"tester-child","ttl_seconds":300}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["claim"]["owner"], serde_json::json!(CHILD), "{body}");
+
+    // The parent proves as itself and names the child it is cleaning up after. The name is history;
+    // the actor and the row decide whether this release is allowed.
+    let (status, body, _) = request(
+        &app,
+        Method::POST,
+        "/claim/bank/release?format=json",
+        None,
+        json_body,
+        r#"{"owner":"tester-child","reason":"cleanup after the crashed child"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["released"], serde_json::json!(true), "{body}");
+    assert_eq!(v["released_by"], serde_json::json!(TEST_PEN), "{body}");
+    assert_eq!(
+        v["reason"],
+        serde_json::json!("cleanup after the crashed child"),
+        "{body}"
+    );
 }
 
 #[tokio::test]

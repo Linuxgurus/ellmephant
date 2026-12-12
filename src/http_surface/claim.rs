@@ -101,24 +101,11 @@ pub async fn claim_release(
     // name as the AUTHORITY (`mine` when it equals the row's owner, plus the ancestor branch), so a
     // name read out of a body let anyone end anyone's lease — and naming the descendant as your own
     // `owner` made `mine` true, which bypassed the `reason` the ancestor path exists to record.
+    //
+    // The body's `owner` is ADVISORY and ignored, exactly as MCP has always done (#311): the actor
+    // and the row decide. Refusing it here made the natural ancestor request — a parent naming the
+    // child it is cleaning up after — a 400 that claimed the caller was not the ancestor.
     let actor = proven_pen(&caller, json)?;
-    let asserted = doc
-        .as_ref()
-        .and_then(|v| v.get("owner"))
-        .and_then(|v| v.as_str())
-        .or_else(|| params.maybe("owner"));
-    if let Some(asserted) = asserted
-        && !asserted.eq_ignore_ascii_case(&actor)
-    {
-        return Err(ApiError::bad(
-            json,
-            format!(
-                "`owner` is the proven pen: the request names `{asserted}` but this connection \
-                 proves `{actor}` — a lease is ended by its holder or an ancestor of it, never by a \
-                 name in a body"
-            ),
-        ));
-    }
     // An ancestor's release needs a `reason`; passing it through is what makes that path reachable
     // over this door at all, instead of only the forgery the proving above now closes.
     let reason = doc

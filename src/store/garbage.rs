@@ -21,8 +21,9 @@ use crate::store::health::LOG_CLASS_PREFIXES;
 
 pub const SCOPE: &str = "visible";
 
-pub const SCOPE_NOTE: &str = "Every row and every counter is computed through the caller's own \
-Reader; rows outside the caller's audience are neither returned nor counted.";
+pub const SCOPE_NOTE: &str = "Rows are filtered through the caller's own Reader, and so are the \
+link counters: an edge counts only when the OTHER END is visible too. Versions and preload \
+membership key off the row itself and off `project`, neither of which has an audience.";
 
 pub const DEFAULT_MIN_SCORE: f64 = 60.0;
 pub const DEFAULT_AGE_MIN_DAYS: i64 = 21;
@@ -133,26 +134,32 @@ struct Raw {
 }
 
 pub fn find_seen(conn: &Connection, reader: &Reader, args: &Args) -> Result<Report> {
-    let (predicate, binds) = reader.sql();
-    let mut stmt = conn.prepare(&format!(
-        "SELECT m.key, m.title, m.body, m.tags, m.times_useful, m.visits,
+    let scope = reader.scope();
+    // ★ Three `{pred}` occurrences, expanded in place with their binds: the row, an inbound
+    // citer, and an outbound memory target. Without the citer predicate the store discloses an
+    // edge to a row the caller cannot see, and a hidden citer silently protects a visible row.
+    let template = "SELECT m.key, m.title, m.body, m.tags, m.times_useful, m.visits,
                 CAST(julianday('now') - julianday(m.created) AS INTEGER) AS age_days,
                 (SELECT count(DISTINCT l.from_id) FROM memory_link l
-                  WHERE l.to_key = m.key AND l.to_type = 'memory') AS in_links,
+                  WHERE l.to_key = m.key AND l.to_type = 'memory'
+                    AND l.from_id IN (SELECT c.id FROM memory c WHERE {pred})) AS in_links,
                 (SELECT count(DISTINCT l.to_key) FROM memory_link l
-                  WHERE l.from_id = m.id) AS out_links,
+                  WHERE l.from_id = m.id
+                    AND (l.to_type = 'project'
+                         OR l.to_key IN (SELECT t.key FROM memory t WHERE {pred}))) AS out_links,
                 (SELECT count(*) FROM memory_version v
                   WHERE v.type = 'memory' AND v.key = m.key) AS versions,
                 EXISTS(SELECT 1 FROM memory_version v JOIN pen p ON p.id = v.edited_by
                         WHERE v.type = 'memory' AND v.key = m.key
                           AND lower(p.name) <> lower(coalesce(m.asserted_by, '')))
                     AS foreign_editor,
+                -- The LIKE interpolates `m.key`, which looks like the classic wildcard bug and is
+                -- not: keys are slugified to `[a-z0-9-]` at write time, so `%` and `_` cannot appear.
                 EXISTS(SELECT 1 FROM project pr
                         WHERE (',' || pr.mem_preload || ',') LIKE '%,' || m.key || ',%')
                     AS in_preload
-           FROM memory m WHERE {predicate}"
-    ))?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(binds.iter()), |r| {
+           FROM memory m WHERE {pred}";
+    let rows = scope.rows(conn, template, |r| {
         Ok(Raw {
             key: r.get(0)?,
             title: r.get(1)?,
@@ -172,7 +179,6 @@ pub fn find_seen(conn: &Connection, reader: &Reader, args: &Args) -> Result<Repo
     let limit = args.limit.clamp(1, MAX_LIMIT);
     let mut candidates: Vec<Row> = Vec::new();
     for raw in rows {
-        let raw = raw?;
         if !args.include_protected && (raw.in_preload || raw.votes >= 5 || raw.in_links >= 3) {
             continue;
         }

@@ -285,3 +285,60 @@ fn finding_does_not_write_a_visit_or_a_version() {
         .unwrap();
     assert_eq!(before, after);
 }
+
+#[test]
+fn a_hidden_citer_does_not_count_toward_a_visible_rows_degree() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    for name in ["stet", "james"] {
+        conn.execute(
+            "INSERT OR IGNORE INTO pen (name, kind) VALUES (?1, 'self')",
+            params![name],
+        )
+        .unwrap();
+    }
+    add(
+        &conn,
+        &embedder,
+        &memory("mine", "a public fact", &["t"], ""),
+    );
+    let mut hidden = memory("hidden", "hers alone", &["t"], "pen:stet");
+    hidden.asserted_by = Some("stet".into());
+    add(&conn, &embedder, &hidden);
+    add(
+        &conn,
+        &embedder,
+        &memory("citer", "see [[hidden]]", &["t"], ""),
+    );
+    for key in ["p1", "p2", "p3"] {
+        let mut citer = memory(key, "see [[mine]]", &["t"], "pen:stet");
+        citer.asserted_by = Some("stet".into());
+        add(&conn, &embedder, &citer);
+    }
+
+    let james = garbage::find_seen(&conn, &Reader::pen("james"), &Args::default()).unwrap();
+    let mine = find(&james, "mine");
+    assert_eq!(
+        mine.evidence.as_ref().unwrap().in_links,
+        0,
+        "three citers james cannot see"
+    );
+    assert_eq!(mine.components.unlinked, 15.0, "nothing visible cites it");
+    let citer = find(&james, "citer");
+    assert_eq!(
+        citer.evidence.as_ref().unwrap().out_links,
+        0,
+        "a target james cannot see is not his degree"
+    );
+
+    let args = Args {
+        min_score: 0.0,
+        max_in_links: 3,
+        include_protected: true,
+        ..Args::default()
+    };
+    let stet = garbage::find_seen(&conn, &Reader::pen("stet"), &args).unwrap();
+    assert_eq!(find(&stet, "mine").evidence.as_ref().unwrap().in_links, 3);
+    assert_eq!(find(&stet, "citer").evidence.as_ref().unwrap().out_links, 1);
+}

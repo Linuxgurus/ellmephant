@@ -1209,3 +1209,71 @@ pub struct ChannelPruneParams {
     )]
     pub channel: Option<String>,
 }
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GarbageParams {
+    #[serde(default)]
+    #[schemars(
+        description = "Only rows scoring at least this (0-100). Default 60. The cut is applied after every filter; the reply states the true total."
+    )]
+    pub min_score: Option<f64>,
+    #[serde(default)]
+    #[schemars(
+        description = "Age floor in days: no age points below it. Default 21. Above the floor the penalty is linear."
+    )]
+    pub age_min_days: Option<i64>,
+    #[serde(default)]
+    #[schemars(description = "Age points per day after the floor. Default 0.3.")]
+    pub age_points_per_day: Option<f64>,
+    #[serde(default)]
+    #[schemars(description = "Only rows with at most this many upvotes. Default 0 (never voted).")]
+    pub max_votes: Option<i64>,
+    #[serde(default)]
+    #[schemars(description = "Only rows with at most this many inbound linkers. Default 0.")]
+    pub max_in_links: Option<i64>,
+    #[serde(default)]
+    #[schemars(
+        description = "Only rows with at most this many outbound targets. Absent = no bound."
+    )]
+    pub max_out_links: Option<i64>,
+    #[serde(default)]
+    #[schemars(
+        description = "Also score operational-log / dated-key / test-fixture / short-body shapes (+15; only when votes, inbound links and versions are all zero). Default false."
+    )]
+    pub include_text_classes: Option<bool>,
+    #[serde(default)]
+    #[schemars(
+        description = "Also include rows normally excluded outright: in a project preload, 5+ votes, or 3+ inbound links. Default false."
+    )]
+    pub include_protected: Option<bool>,
+    #[serde(default)]
+    #[schemars(description = "Return the raw counters beside each row. Default true.")]
+    pub include_evidence: Option<bool>,
+    #[serde(default)]
+    #[schemars(description = "Rows to return, after filtering. Default 50, max 200.")]
+    pub limit: Option<usize>,
+}
+
+impl GarbageParams {
+    pub fn args(self) -> crate::store::garbage::Args {
+        use crate::store::garbage::{
+            Args, DEFAULT_AGE_MIN_DAYS, DEFAULT_AGE_POINTS_PER_DAY, DEFAULT_LIMIT,
+            DEFAULT_MIN_SCORE,
+        };
+        Args {
+            min_score: self.min_score.unwrap_or(DEFAULT_MIN_SCORE),
+            age_min_days: self.age_min_days.unwrap_or(DEFAULT_AGE_MIN_DAYS),
+            age_points_per_day: self
+                .age_points_per_day
+                .unwrap_or(DEFAULT_AGE_POINTS_PER_DAY),
+            max_votes: self.max_votes.unwrap_or(0),
+            max_in_links: self.max_in_links.unwrap_or(0),
+            max_out_links: self.max_out_links,
+            include_text_classes: self.include_text_classes.unwrap_or(false),
+            include_protected: self.include_protected.unwrap_or(false),
+            include_evidence: self.include_evidence.unwrap_or(true),
+            limit: self.limit.unwrap_or(DEFAULT_LIMIT),
+        }
+    }
+}

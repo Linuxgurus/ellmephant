@@ -472,6 +472,36 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
     }
 
     #[tool(
+        name = "memory_garbage",
+        description = "Rank the rows most likely to be garbage — a REVIEW QUEUE, never a delete list. Read-only, no encoder, one SQL pass. ★ The score (0-100) is additive and fully decomposed beside every row (`components`: age, silence, unlinked, isolated, unmaintained, untagged, optional text), so the ranking can be argued with rather than trusted. Signals come from the tables only: upvotes, distinct inbound/outbound links, version snapshots, tags, project preload. Hard exclusions (never returned unless `include_protected`): in a project preload, 5+ votes, 3+ inbound links. Defaults: `min_score` 60, `age_min_days` 21, 0.3 points/day after the floor, `max_votes` 0, `max_in_links` 0. `visits` is returned as evidence and NEVER scored — it counts automation, not interest. `likely_verb` is a proposal (`read` is a complete answer); this call changes nothing. VISIBLE-scoped: `scope: \"visible\"`, and the reply states the true `total` before `limit`.",
+        annotations(
+            title = "Likely garbage (ranked)",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn memory_garbage(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<GarbageParams>,
+    ) -> std::result::Result<String, String> {
+        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
+        let args = p.args();
+        let report = self
+            .with_read("memory_garbage", reader, move |s| s.garbage(&args))
+            .await?;
+        tracing::debug!(
+            tool = "memory_garbage",
+            total = report.total,
+            returned = report.returned,
+            "garbage ranked"
+        );
+        crate::wire::garbage::to_wire_json(&report).map_err(|e| e.to_string())
+    }
+
+    #[tool(
         name = "memory_dupes",
         description = DUPES_DESCRIPTION,
         annotations(

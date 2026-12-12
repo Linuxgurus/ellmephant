@@ -48,6 +48,7 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("memory_upvote", "core", true),
     ToolSpec::new("memory_stats", "core", true),
     ToolSpec::new("memory_health", "hygiene", false),
+    ToolSpec::new("memory_garbage", "hygiene", false),
     ToolSpec::new("memory_dupes", "hygiene", false),
     ToolSpec::new("memory_reembed", "hygiene", false),
     ToolSpec::new("memory_reparse", "hygiene", false),

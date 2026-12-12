@@ -1,4 +1,5 @@
 pub mod dupes;
+pub mod garbage;
 pub mod links;
 pub mod project;
 pub mod search;

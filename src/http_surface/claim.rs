@@ -3,6 +3,7 @@ use super::*;
 pub async fn claim_acquire(
     State(state): State<HttpState>,
     server: Server,
+    caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
     headers: HeaderMap,
     body: Body,
@@ -18,10 +19,21 @@ pub async fn claim_acquire(
         Some(n) => n.to_string(),
         None => return Err(ApiError::bad(json, "missing `name`")),
     };
-    let owner = match doc.get("owner").and_then(|v| v.as_str()) {
-        Some(o) => o.to_string(),
-        None => return Err(ApiError::bad(json, "missing `owner`")),
-    };
+    // ★ THE OWNER IS THE PROVEN PEN, NEVER THE BODY (soma/ellmephant#197): a lease taken in a name
+    // the caller cannot prove is a lease neither party can release — the row's owner is somebody
+    // else, so `claim_release` refuses the one pen that actually holds it.
+    let owner = proven_pen(&caller, json)?;
+    if let Some(asserted) = doc.get("owner").and_then(|v| v.as_str()) {
+        if !asserted.eq_ignore_ascii_case(&owner) {
+            return Err(ApiError::bad(
+                json,
+                format!(
+                    "`owner` is the proven pen: the body names `{asserted}` but this connection \
+                     proves `{owner}` — a lease cannot be taken in another pen's name"
+                ),
+            ));
+        }
+    }
     let ttl = doc.get("ttl_seconds").and_then(|v| v.as_i64());
     match server
         .with_store("claim_acquire", move |s| {

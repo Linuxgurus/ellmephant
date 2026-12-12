@@ -1724,20 +1724,24 @@ async fn claims_round_trip_over_http() {
     let app = router(server, state);
     let json_body = Some("application/json");
 
+    // ★ THE OWNER IS THE PROVEN PEN (soma/ellmephant#197): `tester` proves, so `tester` holds.
     let (status, body, _) = request(
         &app,
         Method::POST,
         "/claim?format=json",
         None,
         json_body,
-        r#"{"name":"bank","owner":"hand-a","ttl_seconds":300}"#,
+        r#"{"name":"bank","owner":"tester","ttl_seconds":300}"#,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["won"], serde_json::json!(true), "{body}");
-    assert_eq!(v["claim"]["owner"], serde_json::json!("hand-a"));
+    assert_eq!(v["claim"]["owner"], serde_json::json!("tester"));
 
+    // A body that names a DIFFERENT pen is refused, not quietly reattributed: silence here would
+    // hand back a lease in a name the caller never asked for, and they would learn only when the
+    // release failed.
     let (status, body, _) = request(
         &app,
         Method::POST,
@@ -1747,10 +1751,13 @@ async fn claims_round_trip_over_http() {
         r#"{"name":"bank","owner":"hand-b","ttl_seconds":300}"#,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("proven pen"), "{body}");
+
+    // ...and the lease is still `tester`'s, untouched by the refused attempt.
+    let (_, body, _) = get(&app, "/claim?format=json").await;
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(v["won"], serde_json::json!(false), "{body}");
-    assert_eq!(v["claim"]["owner"], serde_json::json!("hand-a"));
+    assert_eq!(v["claims"][0]["owner"], serde_json::json!("tester"), "{body}");
 
     let (status, body, _) = get(&app, "/claim?format=json").await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -1763,7 +1770,7 @@ async fn claims_round_trip_over_http() {
         "/claim/bank/release?format=json",
         None,
         json_body,
-        r#"{"owner":"hand-a"}"#,
+        r#"{"owner":"tester"}"#,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -1776,7 +1783,7 @@ async fn claims_round_trip_over_http() {
         "/claim?format=json",
         None,
         json_body,
-        r#"{"name":"bank","owner":"hand-b","ttl_seconds":300}"#,
+        r#"{"name":"bank","owner":"tester","ttl_seconds":300}"#,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");

@@ -155,6 +155,26 @@ fn handlers_present_rather_than_render() {
     );
 }
 
+/// A cap on every file under `src/store/`. `channel.rs` and `session.rs` were already over it
+/// when #297 landed; shrinking them is its own change, so they are named here rather than
+/// silently exempted elsewhere. Every other file — including the five #297 produced — is capped.
+#[test]
+fn the_store_stays_split() {
+    const PREDATE_THE_CAP: &[&str] = &["channel.rs", "session.rs"];
+    for (path, text) in sources(&root().join("src/store")) {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if PREDATE_THE_CAP.contains(&name) {
+            continue;
+        }
+        let lines = text.lines().count();
+        assert!(
+            lines <= 800,
+            "{} is {lines} lines (cap 800) — the split is not a licence to regrow one file",
+            path.display()
+        );
+    }
+}
+
 #[test]
 fn the_doors_stay_small() {
     for (name, cap) in [("src/mcp/mod.rs", 1000), ("src/http_surface/mod.rs", 1000)] {

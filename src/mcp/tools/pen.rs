@@ -19,7 +19,9 @@ impl MemoryServer {
         &self,
         ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> std::result::Result<String, String> {
-        let caller = caller_of(&ctx, None, &self.paths);
+        // Ask exactly what every write asks, or `whoami` answers about a different caller than the
+        // one that writes. Over HTTP `declared` is ignored, so this stays anonymous without a proof.
+        let caller = caller_of(&ctx, self.declared.as_deref(), &self.paths);
         let body = match caller.denied() {
             None => match caller.proven() {
                 Some(name) => serde_json::json!({ "asserted_by": name.as_str(), "proven": true }),

@@ -27,6 +27,17 @@ fn session(dir: &std::path::Path) -> Session {
 const DIM: usize = 64;
 const HASH_MODEL: &str = "fake-hash-v1";
 
+fn credential_for(dir: &std::path::Path, pen: &str) -> String {
+    let conn = ellmephant::db::open(&Paths::from_root(dir)).expect("open");
+    conn.execute(
+        "INSERT INTO pen (name, kind, parent_id)
+         VALUES (?1, 'self', (SELECT id FROM pen WHERE name = 'estate'))",
+        [pen],
+    )
+    .expect("seed pen");
+    ellmephant::store::credential::issue(&conn, pen, None).expect("issue credential")
+}
+
 fn settle(dir: &std::path::Path) {
     ellmephant::index::vec::register_extension();
     let conn = ellmephant::db::open(&Paths::from_root(dir)).expect("open");
@@ -438,13 +449,23 @@ async fn post(
     session_id: Option<&str>,
     body: serde_json::Value,
 ) -> (StatusCode, Option<String>, String) {
-    post_to(app, "/mcp", session_id, body).await
+    post_to(app, "/mcp", session_id, None, body).await
+}
+
+async fn post_as(
+    app: &axum::Router,
+    session_id: Option<&str>,
+    identity: (&str, &str),
+    body: serde_json::Value,
+) -> (StatusCode, Option<String>, String) {
+    post_to(app, "/mcp", session_id, Some(identity), body).await
 }
 
 async fn post_to(
     app: &axum::Router,
     uri: &str,
     session_id: Option<&str>,
+    identity: Option<(&str, &str)>,
     body: serde_json::Value,
 ) -> (StatusCode, Option<String>, String) {
     let mut builder = Request::builder()
@@ -455,6 +476,11 @@ async fn post_to(
         .header("accept", "application/json, text/event-stream");
     if let Some(id) = session_id {
         builder = builder.header("mcp-session-id", id);
+    }
+    if let Some((from, auth)) = identity {
+        builder = builder
+            .header("x-stet-from", from)
+            .header("x-stet-auth", auth);
     }
     let response = app
         .clone()
@@ -490,17 +516,17 @@ fn payload(body: &str) -> serde_json::Value {
 #[tokio::test]
 async fn tools_round_trip_over_http() {
     let dir = tempfile::tempdir().unwrap();
+    let server = MemoryServer::new(session(dir.path()));
+    // ★ Over HTTP the headers decide, not the server's declared transport identity (#248), so this
+    // test proves a write as a PROVEN pen rather than as the name the process was started with.
+    let secret = credential_for(dir.path(), "tester");
     let state = ellmephant::http::HttpState::new(
         Paths::from_root(dir.path()),
         Config::default(),
         std::sync::Arc::new(ellmephant::http::LockWatch::new()),
         std::time::Instant::now(),
     );
-    let app = http_router(
-        MemoryServer::new(session(dir.path())).with_identity("tester"),
-        "127.0.0.1",
-        state,
-    );
+    let app = http_router(server, "127.0.0.1", state);
 
     let (status, session, body) = post(
         &app,
@@ -541,9 +567,10 @@ async fn tools_round_trip_over_http() {
         ellmephant::mcp::TOOLS.len()
     );
 
-    let (status, _, body) = post(
+    let (status, _, body) = post_as(
         &app,
         Some(&session),
+        ("tester", &secret),
         serde_json::json!({
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
             "params": { "name": "memory_upsert", "arguments": {
@@ -1399,6 +1426,7 @@ async fn the_core_door_advertises_only_the_hot_path() {
         &app,
         "/mcp/core",
         None,
+        None,
         serde_json::json!({
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {
@@ -1422,6 +1450,7 @@ async fn the_core_door_advertises_only_the_hot_path() {
         &app,
         "/mcp/core",
         Some(&session),
+        None,
         serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
     )
     .await;
@@ -1430,6 +1459,7 @@ async fn the_core_door_advertises_only_the_hot_path() {
         &app,
         "/mcp/core",
         Some(&session),
+        None,
         serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
     )
     .await;
@@ -1452,6 +1482,7 @@ async fn the_core_door_advertises_only_the_hot_path() {
         &app,
         "/mcp/core",
         Some(&session),
+        None,
         serde_json::json!({
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
             "params": { "name": "memory_dupes", "arguments": {} }

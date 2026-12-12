@@ -64,6 +64,27 @@ fn doors(dir: &std::path::Path) -> (axum::Router, MemoryServer) {
     (app, mcp)
 }
 
+/// The same router, but its MCP server was BUILT with a declared identity. That declaration is the
+/// stdio transport's identity; it must not leak into a headerless HTTP request (#248).
+fn doors_declared(dir: &std::path::Path, pen: &str) -> (axum::Router, MemoryServer) {
+    let watch = Arc::new(LockWatch::new());
+    let shared = Arc::new(Mutex::new(session(dir)));
+    let mcp = MemoryServer::with_watch(Arc::clone(&shared), Arc::clone(&watch)).with_identity(pen);
+    let state = HttpState::new(
+        Paths::from_root(dir),
+        Config::default(),
+        Arc::clone(&watch),
+        Instant::now(),
+    )
+    .with_write_token(Some(TOKEN.to_string()));
+    let app = http_router(
+        MemoryServer::with_watch(Arc::clone(&shared), Arc::clone(&watch)).with_identity(pen),
+        "127.0.0.1",
+        state,
+    );
+    (app, mcp)
+}
+
 async fn request(
     app: &axum::Router,
     method: Method,
@@ -428,6 +449,73 @@ async fn mcp_refuses_an_unproven_writer_by_name() {
             case.tool
         );
     }
+}
+
+#[tokio::test]
+async fn a_declared_server_grants_nothing_to_a_headerless_http_writer() {
+    // One caller, no headers, on a server built with `with_identity("tester")`. Before #248 the MCP
+    // door wrote as `tester` while REST returned 401 and `whoami` said `anonymous` — three answers.
+    let dir = tempfile::tempdir().unwrap();
+    let secret = provision(dir.path());
+    let (app, _mcp) = doors_declared(dir.path(), PEN);
+    seed(&app, &secret).await;
+
+    let status = request(
+        &app,
+        Method::POST,
+        "/memory",
+        None,
+        Some("text/plain"),
+        "Key: probe\nTitle: Probe\n---\nthe probe body\n",
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "REST must refuse a headerless caller even when the server declares a name"
+    );
+
+    let session = mcp_session(&app).await;
+    let (refused, text) = mcp_over_http(
+        &app,
+        &session,
+        None,
+        "memory_upsert",
+        &serde_json::json!({ "key": "probe", "title": "Probe", "body": "the probe body" }),
+    )
+    .await;
+    assert!(
+        refused,
+        "MCP-over-HTTP inherited the server's declared name and wrote: {text}"
+    );
+    assert!(
+        text.contains(MISSING),
+        "MCP-over-HTTP refused, but not at the authority gate: {text}"
+    );
+
+    let (refused, who) =
+        mcp_over_http(&app, &session, None, "whoami", &serde_json::json!({})).await;
+    assert!(!refused, "{who}");
+    assert!(
+        who.contains("\"asserted_by\":\"anonymous\"") && who.contains("\"proven\":false"),
+        "whoami must agree with the refusal: {who}"
+    );
+}
+
+#[tokio::test]
+async fn a_declared_stdio_transport_reports_the_name_it_writes_as() {
+    // The other half of #248: `whoami` asked with no declaration while every write used `declared`,
+    // so a stdio pen wrote as one name and described itself as another.
+    let dir = tempfile::tempdir().unwrap();
+    let secret = provision(dir.path());
+    let (_app, mcp) = doors(dir.path());
+    let _ = secret;
+    let (refused, who) = mcp_answer(mcp, Some(PEN), "whoami", serde_json::json!({})).await;
+    assert!(!refused, "{who}");
+    assert!(
+        who.contains(&format!("\"asserted_by\":\"{PEN}\"")) && who.contains("\"proven\":true"),
+        "stdio whoami must name the declared transport pen: {who}"
+    );
 }
 
 #[tokio::test]

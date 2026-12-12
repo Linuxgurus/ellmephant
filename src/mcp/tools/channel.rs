@@ -20,7 +20,7 @@ impl MemoryServer {
         &self,
         ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> std::result::Result<String, String> {
-        let pen = caller_of(&ctx, None, &self.paths)
+        let pen = caller_of(&ctx, self.declared.as_deref(), &self.paths)
             .proven()
             .map(ToString::to_string);
         let caller = pen.clone();
@@ -193,7 +193,7 @@ impl MemoryServer {
         &self,
         ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> std::result::Result<String, String> {
-        let pen = caller_of(&ctx, None, &self.paths)
+        let pen = caller_of(&ctx, self.declared.as_deref(), &self.paths)
             .proven()
             .map(ToString::to_string);
         if pen.is_none() {

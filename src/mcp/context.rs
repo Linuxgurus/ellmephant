@@ -6,9 +6,10 @@ pub(super) fn caller_of(
     paths: &Paths,
 ) -> crate::identity::Caller {
     match ctx.extensions.get::<axum::http::request::Parts>() {
-        Some(parts) => {
-            crate::identity::Caller::from_headers(paths, &parts.headers).declare(declared)
-        }
+        // ★ HTTP: the headers decide, alone. `declared` is the server's transport identity and must
+        // not be layered over a request that sent none — doing so made a headerless MCP-over-HTTP
+        // write succeed where the REST door returned 401 (soma/ellmephant#248).
+        Some(parts) => crate::identity::Caller::from_headers(paths, &parts.headers),
         None => crate::identity::Caller::transport(declared),
     }
 }

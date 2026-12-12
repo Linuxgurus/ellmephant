@@ -13,7 +13,7 @@ test_state() {
   curl -fsS -H "Authorization: token $TOKEN" \
     "$api/api/v1/repos/$repo/commits/$sha/status" |
     tr '}' '\n' |
-    grep '"context":"test / test' |
+    grep -E '"context":"test / test( \(|")' |
     sed -n 's/.*"status":"\([a-z]*\)".*/\1/p' |
     head -1
 }

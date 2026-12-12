@@ -19,6 +19,7 @@ name: publish-dev
 # a version-shaped name that moves is the defect this whole change is meant to remove.
 #
 # test.yml is the gate; publish waits for that status on the same commit (issue #309).
+# workflow_dispatch is gated too: republish the current dev head, not an old commit.
 on:
   push:
     branches: [dev]
@@ -39,10 +40,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  guard:
+  publish:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The dev tag counts commits since the last release tag, so a shallow clone would lie.
+          fetch-depth: 0
+
       - name: wait for the test gate
         env:
           TOKEN: ${{ github.token }}
@@ -50,15 +55,6 @@ jobs:
           REPO: ${{ github.repository }}
           API: ${{ github.server_url }}
         run: .forgejo/scripts/wait-for-test.sh "$API" "$REPO" "$SHA"
-
-  publish:
-    needs: guard
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          # The dev tag counts commits since the last release tag, so a shallow clone would lie.
-          fetch-depth: 0
 
       - name: Log in to Harbor
         env:

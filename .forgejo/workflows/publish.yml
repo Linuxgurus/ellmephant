@@ -7,7 +7,7 @@ name: publish
 #
 # and push the chart with the same version. HARBOR ONLY, for now:
 #
-#   Harbor  harbor.vn.linuxguru.net/library/...   PRIVATE -- LAN-only, what the cluster pulls
+#   Harbor  harbor.vn.linuxguru.net/library/...   public project, what the cluster pulls
 #
 # ★ THE PUBLIC MIRROR IS PARKED, NOT BROKEN (James, 2026-10-25). Releases used to go to GHCR as well
 # (ghcr.io/jdblack/ellmephant + the chart), which made every release public. The GHCR credential died

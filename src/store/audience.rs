@@ -1,4 +1,7 @@
-use rusqlite::OptionalExtension as _;
+use std::collections::HashSet;
+
+use rusqlite::types::Value;
+use rusqlite::{Connection, OptionalExtension as _};
 
 pub const PUBLIC: &str = "public";
 
@@ -338,6 +341,11 @@ impl Reader {
         })
     }
 
+    pub fn scope(&self) -> Scope {
+        let (sql, binds) = self.sql();
+        Scope { sql, binds }
+    }
+
     pub fn sql(&self) -> (String, Vec<String>) {
         if self.all || self.root {
             return ("1 = 1".to_string(), Vec::new());
@@ -361,6 +369,125 @@ impl Reader {
 }
 
 #[derive(Debug, Clone)]
+pub struct Scope {
+    sql: String,
+    binds: Vec<String>,
+}
+
+impl Scope {
+    fn where_clause(clause: &str) -> String {
+        if clause.trim().is_empty() {
+            " WHERE {pred}".to_string()
+        } else {
+            format!(" WHERE ({{pred}}) AND ({clause})")
+        }
+    }
+
+    /// Replace every `{pred}` with this scope's predicate, expanding its binds in place, and
+    /// interleave `extra` bindings with the `?` each part of the template already holds. The
+    /// predicate and its bind vector never travel apart, so an occurrence cannot lose its binds.
+    fn merged(&self, template: &str, extra: &[Value]) -> (String, Vec<Value>) {
+        let mut sql = String::with_capacity(template.len() + self.sql.len());
+        let mut binds: Vec<Value> = Vec::new();
+        let mut extra = extra.iter();
+        for (i, part) in template.split("{pred}").enumerate() {
+            if i > 0 {
+                sql.push_str(&self.sql);
+                binds.extend(self.binds.iter().cloned().map(Value::from));
+            }
+            sql.push_str(part);
+            for _ in 0..part.matches('?').count() {
+                binds.push(extra.next().cloned().expect("a bind for every `?`"));
+            }
+        }
+        debug_assert!(extra.next().is_none(), "a `?` for every bind");
+        debug_assert_eq!(binds.len(), sql.matches('?').count());
+        (sql, binds)
+    }
+
+    pub fn query_row<T>(
+        &self,
+        conn: &Connection,
+        template: &str,
+        extra: &[Value],
+        map: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> crate::error::Result<T> {
+        let (sql, binds) = self.merged(template, extra);
+        Ok(conn.query_row(&sql, rusqlite::params_from_iter(binds), map)?)
+    }
+
+    pub fn query<T>(
+        &self,
+        conn: &Connection,
+        template: &str,
+        extra: &[Value],
+        map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> crate::error::Result<Vec<T>> {
+        let (sql, binds) = self.merged(template, extra);
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(binds), map)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn row<T>(
+        &self,
+        conn: &Connection,
+        template: &str,
+        map: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> crate::error::Result<T> {
+        self.query_row(conn, template, &[], map)
+    }
+
+    pub fn rows<T>(
+        &self,
+        conn: &Connection,
+        template: &str,
+        map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> crate::error::Result<Vec<T>> {
+        self.query(conn, template, &[], map)
+    }
+
+    pub fn count(&self, conn: &Connection, table: &str, clause: &str) -> crate::error::Result<i64> {
+        self.row(
+            conn,
+            &format!("SELECT count(*) FROM {table}{}", Self::where_clause(clause)),
+            |r| r.get(0),
+        )
+    }
+
+    pub fn sum(
+        &self,
+        conn: &Connection,
+        table: &str,
+        expr: &str,
+        clause: &str,
+    ) -> crate::error::Result<i64> {
+        self.row(
+            conn,
+            &format!(
+                "SELECT coalesce(sum({expr}), 0) FROM {table}{}",
+                Self::where_clause(clause)
+            ),
+            |r| r.get(0),
+        )
+    }
+
+    pub fn ids(
+        &self,
+        conn: &Connection,
+        table: &str,
+        clause: &str,
+    ) -> crate::error::Result<HashSet<i64>> {
+        let ids = self.rows(
+            conn,
+            &format!("SELECT id FROM {table}{}", Self::where_clause(clause)),
+            |r| r.get(0),
+        )?;
+        Ok(ids.into_iter().collect())
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct Forensic<'a> {
     pub pen: &'a str,
     pub reason: &'a str,
@@ -370,29 +497,34 @@ impl Reader {
     pub fn visible_ids(
         &self,
         conn: &rusqlite::Connection,
-    ) -> crate::error::Result<Option<std::collections::HashSet<i64>>> {
+    ) -> crate::error::Result<Option<HashSet<i64>>> {
         let total: i64 = conn.query_row("SELECT count(*) FROM memory", [], |r| r.get(0))?;
         if self.all {
             return Ok(None);
         }
-        let (predicate, binds) = self.sql();
-        let visible: i64 = conn.query_row(
-            &format!("SELECT count(*) FROM memory WHERE {predicate}"),
-            rusqlite::params_from_iter(binds.iter()),
-            |r| r.get(0),
-        )?;
-        if visible == total {
+        let scope = self.scope();
+        if scope.count(conn, "memory", "")? == total {
             return Ok(None);
         }
-        let mut stmt = conn.prepare(&format!("SELECT id FROM memory WHERE {predicate}"))?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(binds.iter()), |r| {
-            r.get::<_, i64>(0)
-        })?;
-        let mut set = std::collections::HashSet::new();
-        for row in rows {
-            set.insert(row?);
+        Ok(Some(scope.ids(conn, "memory", "")?))
+    }
+
+    /// The keys of the rows this reader may see, or `None` when it may see every row.
+    pub fn visible_keys(
+        &self,
+        conn: &rusqlite::Connection,
+    ) -> crate::error::Result<Option<HashSet<String>>> {
+        let Some(ids) = self.visible_ids(conn)? else {
+            return Ok(None);
+        };
+        let mut stmt = conn.prepare("SELECT key FROM memory WHERE id = ?1")?;
+        let mut keys = HashSet::new();
+        for id in ids {
+            if let Ok(key) = stmt.query_row([id], |r| r.get::<_, String>(0)) {
+                keys.insert(key);
+            }
         }
-        Ok(Some(set))
+        Ok(Some(keys))
     }
 }
 
@@ -448,6 +580,59 @@ mod tests {
         assert_eq!(Reader::pen("stet").down(), 0);
 
         assert_eq!(sql.matches('?').count(), binds.len());
+    }
+
+    #[test]
+    fn a_predicate_above_and_below_a_third_clause_keeps_its_binds() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = crate::config::Paths::from_root(dir.path());
+        let conn = crate::db::open(&paths).expect("store");
+        for name in ["stet", "james"] {
+            conn.execute(
+                "INSERT INTO pen (name, kind, parent_id) \
+                 VALUES (?1, 'self', (SELECT id FROM pen WHERE name = 'estate'))",
+                [name],
+            )
+            .expect("pen");
+        }
+        for (key, audience) in [
+            ("mine", "pen:stet"),
+            ("pub", "public"),
+            ("theirs", "pen:james,pen:stet"),
+        ] {
+            crate::store::add(
+                &conn,
+                &crate::store::Memory {
+                    key: key.into(),
+                    title: key.into(),
+                    body: format!("body of {key}"),
+                    audience: audience.into(),
+                    asserted_by: Some("stet".into()),
+                    ..Default::default()
+                },
+            )
+            .expect("add");
+        }
+
+        let mut reader = Reader::pen("stet");
+        reader.extra.push("pen:james".into());
+        let scope = reader.scope();
+        let rows = scope
+            .query(
+                &conn,
+                "SELECT key FROM memory WHERE ({pred}) AND key <> ? AND ({pred}) ORDER BY key",
+                &[Value::Text("theirs".into())],
+                |r| r.get::<_, String>(0),
+            )
+            .expect("the predicate above and below the third clause binds in order");
+        assert_eq!(rows, vec!["mine".to_string(), "pub".to_string()]);
+        assert_eq!(
+            scope
+                .ids(&conn, "memory", "key <> 'pub'")
+                .expect("ids")
+                .len(),
+            2
+        );
     }
 
     #[test]

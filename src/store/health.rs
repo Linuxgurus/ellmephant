@@ -30,6 +30,22 @@ pub const WOVEN_DEFINITION: &str = "woven is the percentage of VISIBLE rows with
 
 pub const COLD30_DEFINITION: &str = "cold30 is the percentage of VISIBLE rows older than 30 days with `visits = 0` (never read); cold30_population is the number of visible rows older than 30 days. `visits` is the store's only read signal, so cold means never read, not 'not read in the last 30 days'.";
 
+const LOG_SHARE_SUPPRESSED: &str =
+    "log_share: no visible body characters — the share has no denominator";
+const WOVEN_SUPPRESSED: &str = "woven: no visible rows — the share has no denominator";
+const DUP_PAIRS_SUPPRESSED: &str = "dup_pairs: not computed in this call — the pair count is the `memory_dupes` finder (class `duplicate` only, NEIGHBOURS = 3 cap), which returns the pairs and their distances; `dup_pairs_min_distance` is not computed here either. Call `memory_dupes` for that number, and do not read this null as 0.";
+const EDGES_PER_ROW_SUPPRESSED: &str =
+    "edges_per_row: no visible rows — the ratio has no denominator";
+
+fn cold30_reason(oldest_age_days: Option<f64>) -> String {
+    match oldest_age_days {
+        Some(age) => format!(
+            "cold30: no visible rows older than 30 days — the 30d+ population is empty; the oldest visible row is {age:.1}d old"
+        ),
+        None => "cold30: no visible rows — the 30d+ population is empty".to_string(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Health {
     pub scope: &'static str,
@@ -73,89 +89,52 @@ fn percent(part: i64, whole: i64) -> Option<f64> {
     }
 }
 
-fn count(conn: &Connection, sql: &str, binds: &[String]) -> Result<i64> {
-    Ok(conn.query_row(sql, rusqlite::params_from_iter(binds.iter()), |r| r.get(0))?)
-}
-
 pub fn compute_seen(conn: &Connection, reader: &Reader) -> Result<Health> {
     let s = stats::compute_seen(conn, reader)?;
-    let (pred, pred_binds) = reader.sql();
+    let scope = reader.scope();
 
     let log_clause = LOG_CLASS_PREFIXES
         .iter()
-        .map(|_| "key GLOB ?")
+        .map(|p| format!("key GLOB '{p}*'"))
         .collect::<Vec<_>>()
         .join(" OR ");
-    let mut log_binds = pred_binds.clone();
-    for prefix in LOG_CLASS_PREFIXES {
-        log_binds.push(format!("{prefix}*"));
-    }
-    let log_chars = count(
+    let log_chars = scope.sum(conn, "memory", "length(body)", &log_clause)?;
+
+    let woven_inbound = scope.count(
         conn,
-        &format!(
-            "SELECT coalesce(sum(length(body)), 0) FROM memory \
-              WHERE ({pred}) AND ({log_clause})"
-        ),
-        &log_binds,
+        "memory m",
+        "m.key IN (SELECT l.to_key FROM memory_link l WHERE l.to_type = 'memory' \
+                    AND l.from_id IN (SELECT id FROM memory WHERE {pred}))",
+    )?;
+    let woven_outbound = scope.count(
+        conn,
+        "memory m",
+        "m.id IN (SELECT l.from_id FROM memory_link l WHERE l.to_type = 'memory' \
+                    AND l.to_key IN (SELECT t.key FROM memory t WHERE {pred}))",
+    )?;
+    let woven = scope.count(
+        conn,
+        "memory m",
+        "m.id IN (SELECT l.from_id FROM memory_link l WHERE l.to_type = 'memory' \
+                    AND l.to_key IN (SELECT t.key FROM memory t WHERE {pred})) \
+         OR m.key IN (SELECT l.to_key FROM memory_link l WHERE l.to_type = 'memory' \
+                    AND l.from_id IN (SELECT id FROM memory WHERE {pred}))",
     )?;
 
-    let mut inbound_binds = pred_binds.clone();
-    inbound_binds.extend(pred_binds.iter().cloned());
-    let woven_inbound = count(
-        conn,
-        &format!(
-            "SELECT count(*) FROM memory m WHERE ({pred}) \
-                AND m.key IN (SELECT l.to_key FROM memory_link l \
-                                WHERE l.to_type = 'memory' \
-                                  AND l.from_id IN (SELECT id FROM memory WHERE {pred}))"
-        ),
-        &inbound_binds,
-    )?;
-    let mut outbound_binds = pred_binds.clone();
-    outbound_binds.extend(pred_binds.iter().cloned());
-    let woven_outbound = count(
-        conn,
-        &format!(
-            "SELECT count(*) FROM memory m WHERE ({pred}) \
-                AND m.id IN (SELECT l.from_id FROM memory_link l \
-                              WHERE l.to_type = 'memory' \
-                                AND l.to_key IN (SELECT t.key FROM memory t WHERE {pred}))"
-        ),
-        &outbound_binds,
-    )?;
-    let mut woven_binds = pred_binds.clone();
-    woven_binds.extend(pred_binds.iter().cloned());
-    woven_binds.extend(pred_binds.iter().cloned());
-    let woven = count(
-        conn,
-        &format!(
-            "SELECT count(*) FROM memory m WHERE ({pred}) AND (\
-                m.id IN (SELECT l.from_id FROM memory_link l \
-                          WHERE l.to_type = 'memory' \
-                            AND l.to_key IN (SELECT t.key FROM memory t WHERE {pred})) \
-                OR m.key IN (SELECT l.to_key FROM memory_link l \
-                              WHERE l.to_type = 'memory' \
-                                AND l.from_id IN (SELECT id FROM memory WHERE {pred})))"
-        ),
-        &woven_binds,
-    )?;
-
-    let (cold30_population, cold30_count): (i64, i64) = conn.query_row(
-        &format!(
-            "SELECT count(*), coalesce(sum(CASE WHEN visits = 0 THEN 1 ELSE 0 END), 0) \
-               FROM memory WHERE ({pred}) AND created < datetime('now', '-30 days')"
-        ),
-        rusqlite::params_from_iter(pred_binds.iter()),
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    let oldest_age_days: Option<f64> = match &s.oldest {
-        Some(created) => Some(conn.query_row(
-            "SELECT julianday('now') - julianday(?1)",
-            rusqlite::params![created],
-            |r| r.get(0),
-        )?),
-        None => None,
-    };
+    let older_than_30d = "created < datetime('now', '-30 days')";
+    let cold30_population = scope.count(conn, "memory", older_than_30d)?;
+    let cold30_count = scope.count(conn, "memory", &format!("{older_than_30d} AND visits = 0"))?;
+    let oldest_age_days: Option<f64> = s
+        .oldest
+        .as_deref()
+        .map(|created| {
+            conn.query_row(
+                "SELECT julianday('now') - julianday(?1)",
+                rusqlite::params![created],
+                |r| r.get(0),
+            )
+        })
+        .transpose()?;
 
     let dup_pairs: Option<i64> = None;
     let dup_pairs_min_distance: Option<f64> = None;
@@ -173,30 +152,19 @@ pub fn compute_seen(conn: &Connection, reader: &Reader) -> Result<Health> {
 
     let mut suppressed = Vec::new();
     if cold30.is_none() {
-        suppressed.push(match oldest_age_days {
-            Some(age) => format!(
-                "cold30: no visible rows older than 30 days — the 30d+ population is empty; the oldest visible row is {age:.1}d old"
-            ),
-            None => "cold30: no visible rows — the 30d+ population is empty".to_string(),
-        });
+        suppressed.push(cold30_reason(oldest_age_days));
     }
     if log_share.is_none() {
-        suppressed.push(
-            "log_share: no visible body characters — the share has no denominator".to_string(),
-        );
+        suppressed.push(LOG_SHARE_SUPPRESSED.to_string());
     }
     if woven.is_none() {
-        suppressed.push("woven: no visible rows — the share has no denominator".to_string());
+        suppressed.push(WOVEN_SUPPRESSED.to_string());
     }
     if dup_pairs.is_none() {
-        suppressed.push(
-            "dup_pairs: not computed in this call — the pair count is the `memory_dupes` finder (class `duplicate` only, NEIGHBOURS = 3 cap), which returns the pairs and their distances; `dup_pairs_min_distance` is not computed here either. Call `memory_dupes` for that number, and do not read this null as 0."
-                .to_string(),
-        );
+        suppressed.push(DUP_PAIRS_SUPPRESSED.to_string());
     }
     if edges_per_row.is_none() {
-        suppressed
-            .push("edges_per_row: no visible rows — the ratio has no denominator".to_string());
+        suppressed.push(EDGES_PER_ROW_SUPPRESSED.to_string());
     }
 
     Ok(Health {

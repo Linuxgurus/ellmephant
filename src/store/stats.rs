@@ -99,146 +99,107 @@ pub fn compute(conn: &Connection) -> Result<Stats> {
     compute_seen(conn, &crate::store::audience::Reader::everything())
 }
 
-pub fn compute_seen(conn: &Connection, reader: &crate::store::audience::Reader) -> Result<Stats> {
-    let (pred, pred_binds) = reader.sql();
-    let one = |sql: &str| -> Result<i64> {
-        Ok(
-            conn.query_row(sql, rusqlite::params_from_iter(pred_binds.iter()), |r| {
-                r.get(0)
-            })?,
+/// One aggregate scan of the rows the reader may see: every per-row total the digest reports.
+struct Totals {
+    memories: i64,
+    body_chars: i64,
+    body_min: i64,
+    body_max: i64,
+    title_chars: i64,
+    with_source: i64,
+    tagged: i64,
+    added_7d: i64,
+    added_30d: i64,
+    visits_total: i64,
+    useful_total: i64,
+    oldest: Option<String>,
+    newest: Option<String>,
+}
+
+impl Totals {
+    fn read(conn: &Connection, scope: &crate::store::audience::Scope) -> Result<Self> {
+        scope.row(
+            conn,
+            "SELECT count(*), coalesce(sum(length(body)), 0), coalesce(min(length(body)), 0), \
+                    coalesce(max(length(body)), 0), coalesce(sum(length(title)), 0), \
+                    coalesce(sum(CASE WHEN source IS NOT NULL AND trim(source) <> '' THEN 1 ELSE 0 END), 0), \
+                    coalesce(sum(CASE WHEN tags <> '' THEN 1 ELSE 0 END), 0), \
+                    coalesce(sum(CASE WHEN created >= datetime('now', '-7 days') THEN 1 ELSE 0 END), 0), \
+                    coalesce(sum(CASE WHEN created >= datetime('now', '-30 days') THEN 1 ELSE 0 END), 0), \
+                    coalesce(sum(visits), 0), coalesce(sum(times_useful), 0), min(created), max(created) \
+               FROM memory WHERE {pred}",
+            |r| {
+                Ok(Self {
+                    memories: r.get(0)?,
+                    body_chars: r.get(1)?,
+                    body_min: r.get(2)?,
+                    body_max: r.get(3)?,
+                    title_chars: r.get(4)?,
+                    with_source: r.get(5)?,
+                    tagged: r.get(6)?,
+                    added_7d: r.get(7)?,
+                    added_30d: r.get(8)?,
+                    visits_total: r.get(9)?,
+                    useful_total: r.get(10)?,
+                    oldest: r.get(11)?,
+                    newest: r.get(12)?,
+                })
+            },
         )
-    };
-    let (commons, unattributed): (i64, i64) = conn.query_row(
-        "SELECT sum(CASE WHEN lower(trim(asserted_by)) NOT IN ('', 'anonymous') THEN 1 ELSE 0 END),
-                sum(CASE WHEN lower(trim(asserted_by)) IN ('', 'anonymous') THEN 1 ELSE 0 END)
+    }
+}
+
+/// The store-wide split of unattributed rows; independent of any reader's audience.
+fn attribution(conn: &Connection) -> Result<(i64, i64)> {
+    Ok(conn.query_row(
+        "SELECT sum(CASE WHEN lower(trim(asserted_by)) NOT IN ('', 'anonymous') THEN 1 ELSE 0 END), \
+                sum(CASE WHEN lower(trim(asserted_by)) IN ('', 'anonymous') THEN 1 ELSE 0 END) \
            FROM memory WHERE owner IS NULL",
         [],
-        |r| {
-            Ok((
-                r.get::<_, Option<i64>>(0)?.unwrap_or(0),
-                r.get::<_, Option<i64>>(1)?.unwrap_or(0),
-            ))
-        },
-    )?;
-    let db_bytes = conn.path().map(|p| disk_bytes(Path::new(p))).unwrap_or(0);
-    let memories: i64 = conn.query_row(
-        &format!("SELECT count(*) FROM memory WHERE {pred}"),
-        rusqlite::params_from_iter(pred_binds.iter()),
-        |r| r.get(0),
-    )?;
+        |r| Ok((r.get::<_, Option<i64>>(0)?.unwrap_or(0), r.get::<_, Option<i64>>(1)?.unwrap_or(0))),
+    )?)
+}
 
-    let (body_chars, body_min, body_max, title_chars): (i64, i64, i64, i64) = conn.query_row(
-        &format!(
-            "SELECT coalesce(sum(length(body)), 0), coalesce(min(length(body)), 0), \
-                    coalesce(max(length(body)), 0), coalesce(sum(length(title)), 0) \
-               FROM memory WHERE {pred}"
-        ),
-        rusqlite::params_from_iter(pred_binds.iter()),
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-    )?;
-    let with_source = one(&format!(
-        "SELECT count(*) FROM memory WHERE source IS NOT NULL AND trim(source) <> '' AND ({pred})"
-    ))?;
-    let tagged = one(&format!(
-        "SELECT count(*) FROM memory WHERE tags <> '' AND ({pred})"
-    ))?;
-
+pub fn compute_seen(conn: &Connection, reader: &crate::store::audience::Reader) -> Result<Stats> {
+    let scope = reader.scope();
+    let t = Totals::read(conn, &scope)?;
+    let (commons, unattributed) = attribution(conn)?;
     let mut counts = tags::list_seen(conn, reader)?;
     let distinct_tags = counts.len() as i64;
-    let tag_assignments: i64 = counts.iter().map(|(_, c)| c).sum();
+    let tag_assignments = counts.iter().map(|(_, c)| c).sum();
     let singleton_tags = counts.iter().filter(|(_, c)| *c == 1).count() as i64;
     counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     counts.truncate(TOP_TAGS);
 
-    let edges: i64 = conn.query_row(
-        &format!(
-            "SELECT count(*) FROM memory_link l JOIN memory m ON m.id = l.from_id \
-              WHERE l.to_type = 'memory' AND ({pred})"
-        ),
-        rusqlite::params_from_iter(pred_binds.iter()),
-        |r| r.get(0),
+    let edges = scope.count(
+        conn,
+        "memory_link l JOIN memory m ON m.id = l.from_id",
+        "l.to_type = 'memory'",
     )?;
-    let visible_keys: Option<std::collections::HashSet<String>> = match reader.visible_ids(conn)? {
-        None => None,
-        Some(ids) => {
-            let mut set = std::collections::HashSet::new();
-            let mut stmt = conn.prepare("SELECT key FROM memory WHERE id = ?1")?;
-            for id in ids {
-                if let Ok(key) = stmt.query_row([id], |r| r.get::<_, String>(0)) {
-                    set.insert(key);
-                }
-            }
-            Some(set)
-        }
-    };
+    let visible_keys = reader.visible_keys(conn)?;
     let dangling = links::dangling(conn)?
         .into_iter()
-        .filter(|d| match &visible_keys {
-            None => true,
-            Some(keys) => d.from_keys.iter().any(|k| keys.contains(k)),
+        .filter(|d| {
+            visible_keys
+                .as_ref()
+                .is_none_or(|keys| d.from_keys.iter().any(|k| keys.contains(k)))
         })
         .count() as i64;
-    let orphans: i64 = conn.query_row(
-        &format!(
-            "SELECT count(*) FROM memory m \
-              WHERE m.id NOT IN (SELECT from_id FROM memory_link) \
-                AND m.key NOT IN (SELECT to_key FROM memory_link WHERE to_type = 'memory') \
-                AND ({pred})"
-        ),
-        rusqlite::params_from_iter(pred_binds.iter()),
-        |r| r.get(0),
-    )?;
-
-    let oldest: Option<String> = conn.query_row(
-        &format!("SELECT min(created) FROM memory WHERE {pred}"),
-        rusqlite::params_from_iter(pred_binds.iter()),
-        |r| r.get(0),
-    )?;
-    let newest: Option<String> = conn.query_row(
-        &format!("SELECT max(created) FROM memory WHERE {pred}"),
-        rusqlite::params_from_iter(pred_binds.iter()),
-        |r| r.get(0),
-    )?;
-    let added_7d = one(&format!(
-        "SELECT count(*) FROM memory WHERE created >= datetime('now', '-7 days') AND ({pred})"
-    ))?;
-    let added_30d = one(&format!(
-        "SELECT count(*) FROM memory WHERE created >= datetime('now', '-30 days') AND ({pred})"
-    ))?;
-
-    let (visits_total, useful_total): (i64, i64) = conn.query_row(
-        &format!(
-            "SELECT coalesce(sum(visits), 0), coalesce(sum(times_useful), 0) FROM memory WHERE {pred}"
-        ),
-        rusqlite::params_from_iter(pred_binds.iter()),
+    let orphans = scope.count(conn, "memory m", "m.id NOT IN (SELECT from_id FROM memory_link) AND m.key NOT IN (SELECT to_key FROM memory_link WHERE to_type = 'memory')")?;
+    let top_useful = scope.query(
+        conn,
+        "SELECT key, times_useful FROM memory WHERE times_useful > 0 AND ({pred}) \
+          ORDER BY times_useful DESC, key LIMIT ?",
+        &[(TOP_USEFUL as i64).into()],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let top_useful: Vec<(String, i64)> = {
-        let mut stmt = conn.prepare(&format!(
-            "SELECT key, times_useful FROM memory WHERE times_useful > 0 AND ({pred}) \
-             ORDER BY times_useful DESC, key LIMIT ?"
-        ))?;
-        let mut binds: Vec<rusqlite::types::Value> =
-            pred_binds.iter().cloned().map(Into::into).collect();
-        binds.push((TOP_USEFUL as i64).into());
-        let rows = stmt.query_map(rusqlite::params_from_iter(binds), |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    let unvoted_hot: Vec<(String, i64)> = {
-        let mut stmt = conn.prepare(&format!(
-            "SELECT key, visits FROM memory WHERE times_useful = 0 AND visits >= ? AND ({pred}) \
-             ORDER BY visits DESC, key LIMIT ?"
-        ))?;
-        let mut binds: Vec<rusqlite::types::Value> = vec![UNVOTED_MIN_VISITS.into()];
-        binds.extend(pred_binds.iter().cloned().map(Into::into));
-        binds.push((TOP_UNVOTED as i64).into());
-        let rows = stmt.query_map(rusqlite::params_from_iter(binds), |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
-    };
+    let unvoted_hot = scope.query(
+        conn,
+        "SELECT key, visits FROM memory WHERE times_useful = 0 AND visits >= ? AND ({pred}) \
+          ORDER BY visits DESC, key LIMIT ?",
+        &[UNVOTED_MIN_VISITS.into(), (TOP_UNVOTED as i64).into()],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
 
     let (link_components, largest_component) = match &visible_keys {
         None => component_sizes(conn)?,
@@ -247,18 +208,10 @@ pub fn compute_seen(conn: &Connection, reader: &crate::store::audience::Reader) 
 
     let queue = encode::counts(conn)?;
 
-    let (versions, version_bytes) = version::count(conn)?;
-    let (versions, version_bytes) = if reader.visible_ids(conn)?.is_none() {
-        (versions, version_bytes)
+    let (versions, version_bytes) = if visible_keys.is_none() {
+        version::count(conn)?
     } else {
-        conn.query_row(
-            &format!(
-                "SELECT count(*), COALESCE(sum(length(v.content)), 0) FROM memory_version v \
-                   JOIN memory m ON m.key = v.key AND v.type = 'memory' WHERE {pred}"
-            ),
-            rusqlite::params_from_iter(pred_binds.iter()),
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?
+        version::count_seen(conn, &scope)?
     };
     let version_orphans: i64 = conn.query_row(
         "SELECT count(DISTINCT v.key) FROM memory_version v \
@@ -267,36 +220,37 @@ pub fn compute_seen(conn: &Connection, reader: &crate::store::audience::Reader) 
         [],
         |r| r.get(0),
     )?;
+    let db_bytes = conn.path().map(|p| disk_bytes(Path::new(p))).unwrap_or(0);
 
     Ok(Stats {
-        memories,
+        memories: t.memories,
         db_bytes,
-        body_chars,
-        body_min,
-        body_max,
-        title_chars,
-        with_source,
+        body_chars: t.body_chars,
+        body_min: t.body_min,
+        body_max: t.body_max,
+        title_chars: t.title_chars,
+        with_source: t.with_source,
         tag_assignments,
         distinct_tags,
-        tagged,
-        untagged: memories - tagged,
+        tagged: t.tagged,
+        untagged: t.memories - t.tagged,
         singleton_tags,
         top_tags: counts,
         all_tags: Vec::new(),
         edges,
-        linked: memories - orphans,
+        linked: t.memories - orphans,
         orphans,
         dangling,
         link_components,
         largest_component,
-        visits_total,
-        useful_total,
+        visits_total: t.visits_total,
+        useful_total: t.useful_total,
         top_useful,
         unvoted_hot,
-        oldest,
-        newest,
-        added_7d,
-        added_30d,
+        oldest: t.oldest,
+        newest: t.newest,
+        added_7d: t.added_7d,
+        added_30d: t.added_30d,
         encode_pending: queue.pending,
         encode_failed: queue.failed,
         encode_oldest_s: queue.oldest_s,

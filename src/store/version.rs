@@ -132,6 +132,16 @@ pub fn count(conn: &Connection) -> Result<(i64, i64)> {
     )?)
 }
 
+/// The history of the rows in `scope`: count and content bytes, joined to the visible memory.
+pub fn count_seen(conn: &Connection, scope: &crate::store::audience::Scope) -> Result<(i64, i64)> {
+    scope.row(
+        conn,
+        "SELECT count(*), COALESCE(sum(length(v.content)), 0) FROM memory_version v \
+           JOIN memory m ON m.key = v.key AND v.type = 'memory' WHERE {pred}",
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+}
+
 pub fn read_latest(conn: &Connection, key: &str) -> Result<Option<serde_json::Value>> {
     let found: Option<String> = conn
         .query_row(

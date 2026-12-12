@@ -1364,7 +1364,9 @@ async fn search_says_so_when_the_index_is_empty() {
     {
         ellmephant::index::vec::register_extension();
         let conn = rusqlite::Connection::open(Paths::from_root(dir.path()).db()).unwrap();
-        ellmephant::index::vec::clear(&conn).unwrap();
+        let tx = conn.unchecked_transaction().unwrap();
+        ellmephant::index::vec::clear(&tx).unwrap();
+        tx.commit().unwrap();
     }
 
     let (status, body, _) = get(&app, "/search?q=words%20worth%20finding&format=json").await;

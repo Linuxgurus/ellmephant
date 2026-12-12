@@ -99,20 +99,22 @@ fn the_five_numbers_match_the_fixture() {
     store::record_visit(&conn, "note-dst").unwrap();
     store::record_visit(&conn, "note-dst").unwrap();
 
-    for (i, id) in ids.iter().enumerate() {
-        let mut v = vec![0.0; DIM];
-        v[i + 1] = 1.0;
-        vec::upsert(&conn, *id, "memory", "k", &v).unwrap();
-    }
-    for (id, axis) in [(src_id, 9), (dst_id, 10)] {
-        let mut v = vec![0.0; DIM];
-        v[axis] = 1.0;
-        vec::upsert(&conn, id, "memory", "k", &v).unwrap();
-    }
-    let mut dup_vector = vec![0.0; DIM];
-    dup_vector[0] = 1.0;
-    vec::upsert(&conn, dup_a, "memory", "k", &dup_vector).unwrap();
-    vec::upsert(&conn, dup_b, "memory", "k", &dup_vector).unwrap();
+    common::in_tx(&conn, |tx| {
+        for (i, id) in ids.iter().enumerate() {
+            let mut v = vec![0.0; DIM];
+            v[i + 1] = 1.0;
+            vec::upsert(tx, *id, "memory", "k", &v).unwrap();
+        }
+        for (id, axis) in [(src_id, 9), (dst_id, 10)] {
+            let mut v = vec![0.0; DIM];
+            v[axis] = 1.0;
+            vec::upsert(tx, id, "memory", "k", &v).unwrap();
+        }
+        let mut dup_vector = vec![0.0; DIM];
+        dup_vector[0] = 1.0;
+        vec::upsert(tx, dup_a, "memory", "k", &dup_vector).unwrap();
+        vec::upsert(tx, dup_b, "memory", "k", &dup_vector).unwrap();
+    });
 
     let h = health::compute_seen(&conn, &Reader::everything()).expect("health");
 

@@ -1,6 +1,24 @@
+//! The vector index: a `vec0` table per live and tombstoned document.
+//!
+//! Reads (`get`, `count`, `count_of`, `keys_of`, `ids`, `knn`, `knn_deleted`,
+//! `stored_dim`, `projection_stale`) take a plain `&Connection`, because a read
+//! needs no transaction to be correct.
+//!
+//! Writes (`upsert`, `delete`, `purge`, `clear`, `clear_all`) take a
+//! `&rusqlite::Transaction`. This is deliberate: the tombstone ordering in
+//! `delete` (copy into `document_vec_deleted`, then remove from `document_vec`)
+//! and the delete-then-insert in `upsert` are only atomic if the caller owns a
+//! transaction that also covers the SQLite rows those vectors describe. Taking
+//! `&Transaction` makes "called outside a transaction" a compile error instead
+//! of a silent partial write.
+//!
+//! `ensure` and `recreate` are the exception. They run DDL (`CREATE VIRTUAL
+//! TABLE`, `DROP TABLE`) and are deliberately called *outside* the caller's
+//! transaction: see the doc comment on `ensure`.
+
 use std::sync::Once;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::db::meta;
 use crate::embed::projection;
@@ -64,6 +82,17 @@ fn create_sql(dim: usize, table: &str) -> String {
     )
 }
 
+/// Create the vector tables and record the embedding dimension.
+///
+/// # DDL exception: this is deliberately NOT a `&Transaction` function
+///
+/// `vec0` virtual tables cannot be created or dropped inside a caller's
+/// transaction without poisoning that transaction on some SQLite builds, so
+/// DDL runs on the bare connection, outside the caller's atomic unit
+/// (`store::encode::settle_encoded` opens its transaction only *after* this
+/// returns). That is why this one write-shaped function keeps `&Connection`.
+/// It must stay idempotent (`IF NOT EXISTS`) because it may be called on every
+/// settle. `recreate` shares the same exception.
 pub fn ensure(conn: &Connection, dim: usize) -> Result<()> {
     if dim == 0 {
         return Err(Error::Config("embedder dim must be > 0".into()));
@@ -126,6 +155,13 @@ fn vec_table_exists(conn: &Connection) -> Result<bool> {
     Ok(n > 0)
 }
 
+/// Drop and rebuild both vector tables at a new dimension.
+///
+/// # DDL exception
+///
+/// Like [`ensure`], this runs DDL and is called outside the caller's
+/// transaction (the rebuild in `store::maintain::reindex` commits its rows
+/// separately). It takes `&Connection` by design, not by oversight.
 pub fn recreate(conn: &Connection, dim: usize) -> Result<()> {
     if dim == 0 {
         return Err(Error::Config("embedder dim must be > 0".into()));
@@ -139,18 +175,45 @@ pub fn recreate(conn: &Connection, dim: usize) -> Result<()> {
     Ok(())
 }
 
-pub fn upsert(conn: &Connection, id: i64, kind: &str, key: &str, vector: &[f32]) -> Result<()> {
+/// Replace this document's vector. Requires the caller's transaction: the
+/// delete-then-insert pair must land with the SQLite row it describes.
+///
+/// ```no_run
+/// # use ellmephant::index::vec;
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let conn = rusqlite::Connection::open_in_memory()?;
+/// vec::ensure(&conn, 2)?;
+/// let tx = conn.unchecked_transaction()?;
+/// vec::upsert(&tx, 1, "memory", "key", &[1.0, 0.0])?;
+/// tx.commit()?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// A bare `&Connection` does not compile, which is the point:
+///
+/// ```compile_fail
+/// # use ellmephant::index::vec;
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let conn = rusqlite::Connection::open_in_memory()?;
+/// vec::ensure(&conn, 2)?;
+/// // ERROR[E0308]: expected `&Transaction<'_>`, found `&Connection`
+/// vec::upsert(&conn, 1, "memory", "key", &[1.0, 0.0])?;
+/// # Ok(())
+/// # }
+/// ```
+pub fn upsert(tx: &Transaction, id: i64, kind: &str, key: &str, vector: &[f32]) -> Result<()> {
     if vector.is_empty() {
         return Err(Error::Config("refusing to store an empty vector".into()));
     }
-    conn.execute_batch("SAVEPOINT vec_upsert")?;
-    let written = conn
+    tx.execute_batch("SAVEPOINT vec_upsert")?;
+    let written = tx
         .execute(
             &format!("DELETE FROM {TABLE} WHERE vector_id = ?1"),
             params![id],
         )
         .and_then(|_| {
-            conn.execute(
+            tx.execute(
                 &format!(
                     "INSERT INTO {TABLE}(vector_id, embedding, type, key) VALUES (?1, ?2, ?3, ?4)"
                 ),
@@ -158,46 +221,52 @@ pub fn upsert(conn: &Connection, id: i64, kind: &str, key: &str, vector: &[f32])
             )
         });
     match written {
-        Ok(_) => conn.execute_batch("RELEASE vec_upsert")?,
+        Ok(_) => tx.execute_batch("RELEASE vec_upsert")?,
         Err(err) => {
-            conn.execute_batch("ROLLBACK TO vec_upsert; RELEASE vec_upsert")?;
+            tx.execute_batch("ROLLBACK TO vec_upsert; RELEASE vec_upsert")?;
             return Err(err.into());
         }
     }
     Ok(())
 }
 
-pub fn delete(conn: &Connection, id: i64) -> Result<()> {
-    if !table_exists(conn)? {
+/// Tombstone this document's vector: copy it into `document_vec_deleted`, then
+/// remove it from `document_vec`. Requires the caller's transaction, because
+/// the ordering (tombstone before removal) is the guarantee — a crash between
+/// the two steps outside a transaction would lose the vector's history.
+pub fn delete(tx: &Transaction, id: i64) -> Result<()> {
+    if !table_exists(tx)? {
         return Ok(());
     }
-    conn.execute(
+    tx.execute(
         &format!("DELETE FROM {DELETED_TABLE} WHERE vector_id = ?1"),
         params![id],
     )?;
-    conn.execute(
+    tx.execute(
         &format!(
             "INSERT INTO {DELETED_TABLE}(vector_id, embedding, type, key, deleted_at)
                SELECT vector_id, embedding, type, key, datetime('now') FROM {TABLE} WHERE vector_id = ?1;"
         ),
         params![id],
     )?;
-    conn.execute(
+    tx.execute(
         &format!("DELETE FROM {TABLE} WHERE vector_id = ?1"),
         params![id],
     )?;
     Ok(())
 }
 
-pub fn purge(conn: &Connection, id: i64) -> Result<()> {
-    if !table_exists(conn)? {
+/// Remove a document's vector from both tables, leaving no tombstone. Requires
+/// the caller's transaction.
+pub fn purge(tx: &Transaction, id: i64) -> Result<()> {
+    if !table_exists(tx)? {
         return Ok(());
     }
-    conn.execute(
+    tx.execute(
         &format!("DELETE FROM {TABLE} WHERE vector_id = ?1"),
         params![id],
     )?;
-    conn.execute(
+    tx.execute(
         &format!("DELETE FROM {DELETED_TABLE} WHERE vector_id = ?1"),
         params![id],
     )?;
@@ -317,14 +386,19 @@ pub fn knn(
     Ok(out)
 }
 
-pub fn clear(conn: &Connection) -> Result<()> {
-    conn.execute(&format!("DELETE FROM {TABLE}"), [])?;
+/// Empty the live table, leaving tombstones alone. Requires the caller's
+/// transaction: it is used by the transactional rebuild in
+/// `store::maintain::reindex`.
+pub fn clear(tx: &Transaction) -> Result<()> {
+    tx.execute(&format!("DELETE FROM {TABLE}"), [])?;
     Ok(())
 }
 
-pub fn clear_all(conn: &Connection) -> Result<()> {
-    conn.execute(&format!("DELETE FROM {TABLE}"), [])?;
-    conn.execute(&format!("DELETE FROM {DELETED_TABLE}"), [])?;
+/// Empty both the live and tombstoned tables. Requires the caller's
+/// transaction (a rebuild that is half applied must not be readable).
+pub fn clear_all(tx: &Transaction) -> Result<()> {
+    tx.execute(&format!("DELETE FROM {TABLE}"), [])?;
+    tx.execute(&format!("DELETE FROM {DELETED_TABLE}"), [])?;
     Ok(())
 }
 
@@ -338,6 +412,11 @@ mod tests {
         conn.execute_batch("CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);")
             .expect("meta");
         conn
+    }
+
+    /// Writes take a `&Transaction`; tests own and commit one explicitly.
+    fn tx(conn: &Connection) -> Transaction<'_> {
+        conn.unchecked_transaction().expect("tx")
     }
 
     #[test]
@@ -360,14 +439,20 @@ mod tests {
     fn ensure_round_trips_a_vector() {
         let conn = conn();
         ensure(&conn, 3).unwrap();
-        upsert(&conn, 1, "memory", "k", &[1.0, 2.0, 3.0]).unwrap();
+        let wt = tx(&conn);
+        upsert(&wt, 1, "memory", "k", &[1.0, 2.0, 3.0]).unwrap();
+        wt.commit().unwrap();
         assert_eq!(get(&conn, 1).unwrap(), Some(vec![1.0, 2.0, 3.0]));
 
-        upsert(&conn, 1, "memory", "k", &[4.0, 5.0, 6.0]).unwrap();
+        let wt = tx(&conn);
+        upsert(&wt, 1, "memory", "k", &[4.0, 5.0, 6.0]).unwrap();
+        wt.commit().unwrap();
         assert_eq!(get(&conn, 1).unwrap(), Some(vec![4.0, 5.0, 6.0]));
         assert_eq!(count(&conn).unwrap(), 1);
 
-        delete(&conn, 1).unwrap();
+        let wt = tx(&conn);
+        delete(&wt, 1).unwrap();
+        wt.commit().unwrap();
         assert_eq!(count(&conn).unwrap(), 0);
     }
 
@@ -384,15 +469,21 @@ mod tests {
     fn recreate_switches_dimension_and_clears() {
         let conn = conn();
         ensure(&conn, 2).unwrap();
-        upsert(&conn, 1, "memory", "k", &[1.0, 0.0]).unwrap();
+        let wt = tx(&conn);
+        upsert(&wt, 1, "memory", "k", &[1.0, 0.0]).unwrap();
+        wt.commit().unwrap();
 
         recreate(&conn, 4).unwrap();
         assert_eq!(stored_dim(&conn).unwrap(), Some(4));
         assert_eq!(count(&conn).unwrap(), 0, "rebuild starts empty");
-        upsert(&conn, 1, "memory", "k", &[1.0, 0.0, 0.0, 0.0]).unwrap();
+        let wt = tx(&conn);
+        upsert(&wt, 1, "memory", "k", &[1.0, 0.0, 0.0, 0.0]).unwrap();
+        wt.commit().unwrap();
         assert_eq!(get(&conn, 1).unwrap().unwrap().len(), 4);
 
-        clear(&conn).unwrap();
+        let wt = tx(&conn);
+        clear(&wt).unwrap();
+        wt.commit().unwrap();
         assert_eq!(count(&conn).unwrap(), 0);
     }
 
@@ -414,7 +505,8 @@ mod tests {
     fn upsert_rejects_an_empty_vector() {
         let conn = conn();
         ensure(&conn, 2).unwrap();
-        assert!(upsert(&conn, 1, "memory", "k", &[]).is_err());
+        let wt = tx(&conn);
+        assert!(upsert(&wt, 1, "memory", "k", &[]).is_err());
     }
 
     #[test]
@@ -432,8 +524,10 @@ mod tests {
     fn knn_returns_nearest_first() {
         let conn = conn();
         ensure(&conn, 2).unwrap();
-        upsert(&conn, 1, "memory", "k", &[1.0, 0.0]).unwrap();
-        upsert(&conn, 2, "memory", "k", &[0.0, 1.0]).unwrap();
+        let wt = tx(&conn);
+        upsert(&wt, 1, "memory", "k", &[1.0, 0.0]).unwrap();
+        upsert(&wt, 2, "memory", "k", &[0.0, 1.0]).unwrap();
+        wt.commit().unwrap();
 
         let hits = knn(
             &conn,
@@ -460,7 +554,9 @@ mod tests {
 
         let conn = conn();
         ensure(&conn, 2).unwrap();
-        upsert(&conn, 1, "memory", "k", &[1.0, 0.0]).unwrap();
+        let wt = tx(&conn);
+        upsert(&wt, 1, "memory", "k", &[1.0, 0.0]).unwrap();
+        wt.commit().unwrap();
         conn.execute("DELETE FROM meta WHERE k = ?1", params![meta::PROJECTION])
             .unwrap();
         assert!(projection_stale(&conn).unwrap());

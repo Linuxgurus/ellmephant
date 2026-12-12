@@ -154,6 +154,7 @@ pub fn import_env(conn: &Connection) -> Result<usize> {
     let tx = conn.unchecked_transaction()?;
     let mut parsed = 0usize;
     let mut imported = 0usize;
+    let mut uncredentialed = 0usize;
     for pair in raw.split(',').map(str::trim).filter(|p| !p.is_empty()) {
         let Some((name, secret)) = pair.split_once(':') else {
             tracing::warn!(entry = %pair, "identities: expected `name:secret`, skipped");
@@ -169,15 +170,51 @@ pub fn import_env(conn: &Connection) -> Result<usize> {
             Some(pen::Row {
                 ceased: Some(_), ..
             }) => {
+                uncredentialed += 1;
                 tracing::warn!(name = %name, "identities: pen is retired; credential skipped");
                 continue;
             }
-            Some(pen::Row { parent: None, .. }) => {
-                tracing::warn!(
-                    name = %name,
-                    "identities: root pen cannot hold a credential; skipped"
-                );
-                continue;
+            // ★ A PRE-PEN STORE PRODUCES ROOTS, NOT ORPHANS (#212, measured on agent-twine's upgrade
+            // from v14: three roots, and the import refused a credential to every one of them). A
+            // name that predates the tree was a root because there was no tree; the repair is the
+            // no-row branch below, lifted here: attach it under the store's existing root, THEN
+            // credential it, so the self keeps its voice instead of silently writing as `anonymous`.
+            Some(pen::Row {
+                id, parent: None, ..
+            }) => {
+                let root: Option<i64> = tx
+                    .query_row(
+                        "SELECT id FROM pen WHERE parent_id IS NULL AND id != ?1 ORDER BY id LIMIT 1",
+                        params![id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                match root {
+                    Some(root) => {
+                        tx.execute(
+                            "UPDATE pen SET parent_id = ?1 WHERE id = ?2",
+                            params![root, id],
+                        )?;
+                        tracing::warn!(
+                            name = %name,
+                            parent_id = root,
+                            "identities: pre-tree root attached under the store's root so it can be credentialed"
+                        );
+                    }
+                    None => {
+                        // The only root in the store — the root itself. It cannot be attached under
+                        // itself, and a root's standing changes by configuration, not by the import
+                        // (the guard the existing contract asserts). Count it rather than letting a
+                        // per-name WARN scroll away.
+                        uncredentialed += 1;
+                        tracing::warn!(
+                            name = %name,
+                            "identities: the only root cannot be attached under itself; skipped"
+                        );
+                        continue;
+                    }
+                }
+                id
             }
             Some(row) => row.id,
             None => {
@@ -189,6 +226,7 @@ pub fn import_env(conn: &Connection) -> Result<usize> {
                     )
                     .optional()?;
                 let Some(root) = root else {
+                    uncredentialed += 1;
                     tracing::warn!(name = %name, "identities: no root pen to attach to; skipped");
                     continue;
                 };
@@ -222,6 +260,16 @@ pub fn import_env(conn: &Connection) -> Result<usize> {
             imported,
             env = BOOT_ENV,
             "identities: credentials imported; the table is authoritative from now on"
+        );
+    }
+    if uncredentialed > 0 {
+        // One number, not a wall of per-name WARNs that scrolls away. A store that boots with
+        // anonymous voices is worse than one that says so.
+        tracing::error!(
+            uncredentialed,
+            parsed,
+            env = BOOT_ENV,
+            "identities: some configured identities could NOT be credentialed and will write as anonymous"
         );
     }
     Ok(imported)

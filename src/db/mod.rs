@@ -29,7 +29,7 @@ pub fn open_with(paths: &Paths, cfg: &crate::config::Config) -> Result<Connectio
     crate::store::sudo::load_at_boot(&conn);
     crate::store::load_tree_at_boot(&conn);
     crate::store::ensure_name_uniqueness(&conn)?;
-    let _ = crate::store::mail::import_env_surrogates(&conn);
+
     let _ = crate::store::credential::import_env(&conn);
     let _ = crate::store::audit::prune(&conn, crate::store::audit::KEEP_DAYS);
     if let Some(dim) = crate::index::vec::stored_dim(&conn)? {

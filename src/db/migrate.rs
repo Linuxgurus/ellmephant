@@ -223,6 +223,16 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0044_config_event.sql"),
         "`config_event`: an unset leaves a durable record — actor, old ACL and owner, a hash of the value, never the value (#208 review)",
     ),
+    (
+        45,
+        include_str!("../../migrations/0045_mail_read.sql"),
+        "mail: a `read` flag set by `mail_read`, so `unread` is a count of letters (#283)",
+    ),
+    (
+        46,
+        include_str!("../../migrations/0046_drop_mail_cursor.sql"),
+        "drop `mail_cursor`: read is a flag on the letter, so the cursor has no reader and no job (#283)",
+    ),
 ];
 
 pub fn version(conn: &Connection) -> Result<i32> {

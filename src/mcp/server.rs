@@ -52,19 +52,13 @@ impl MemoryServer {
         &self,
         ctx: &rmcp::service::RequestContext<rmcp::RoleServer>,
         requested: &str,
-        scope: &'static str,
     ) -> std::result::Result<String, String> {
         let who = pen_name(ctx, self.declared.as_deref(), &self.paths)?;
         let (reader, box_name) = (who.clone(), requested.to_string());
-        let scope = if scope == "ack" {
-            crate::store::mail::BoxScope::Ack
-        } else {
-            crate::store::mail::BoxScope::Read
-        };
         self.with_read(
             "mail_box_for",
             reader_of(ctx, self.declared.as_deref(), &self.paths),
-            move |s| s.mail_may_open_box(&reader, &box_name, scope),
+            move |s| s.mail_may_open_box(&reader, &box_name),
         )
         .await
         .map_err(|e| e.to_string())?;

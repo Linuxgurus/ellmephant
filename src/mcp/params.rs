@@ -860,7 +860,9 @@ pub struct MailGrantParams {
     #[schemars(description = "The pen that may send as `grantor`.")]
     pub surrogate: String,
     #[serde(default)]
-    #[schemars(description = "Comma list of `send`, `read`, `ack`. Default `send`.")]
+    #[schemars(
+        description = "Comma list of grant scopes; `send` is the only one. Default `send`."
+    )]
     pub scopes: Option<String>,
     #[serde(default)]
     #[schemars(
@@ -892,11 +894,13 @@ pub struct MailSurrogatesParams {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MailInboxParams {
-    #[schemars(description = "Whose box: the self whose mail this is (`stet`, `twine`).")]
+    #[schemars(
+        description = "Whose box: the self whose mail this is (`stet`, `twine`). Only that owner may read it."
+    )]
     pub recipient: String,
     #[serde(default)]
     #[schemars(
-        description = "The highest `seq` you have already dealt with, if you want to override the STORED cursor for this call. Omit it and the store uses YOUR cursor (one row per proven pen and box, `mail_cursor`) — which is what you should normally do: there is nothing to remember and nothing to pass."
+        description = "Page the box from this `seq` (letters `seq > since`), whether or not they are marked read. Omit it to start at the beginning of the box."
     )]
     pub since: Option<i64>,
     #[serde(default)]
@@ -913,18 +917,6 @@ pub struct MailInboxParams {
 #[serde(deny_unknown_fields)]
 pub struct MailReadParams {
     #[schemars(description = "The `seq` from `mail_inbox`.")]
-    pub seq: i64,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct MailAckParams {
-    #[schemars(
-        description = "The box whose cursor you are advancing — your own mail, or a box a declared surrogate hands you."
-    )]
-    pub recipient: String,
-    #[schemars(
-        description = "The highest `seq` you have DEALT WITH (usually the last letter in the page you just read). It only moves forward."
-    )]
     pub seq: i64,
 }
 

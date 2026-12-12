@@ -42,6 +42,7 @@ fn drop_sent_under(conn: &Connection) {
         .unwrap();
     if has_mail > 0 {
         let _ = conn.execute("ALTER TABLE mail DROP COLUMN sent_under", []);
+        let _ = conn.execute("ALTER TABLE mail DROP COLUMN read", []);
     }
 }
 
@@ -173,7 +174,8 @@ fn a_v4_store_gains_the_project_tables_on_open() {
     conn.execute("DROP TABLE memory_version", []).unwrap();
     conn.execute("DROP TABLE claim", []).unwrap();
     conn.execute("DROP TABLE mail", []).unwrap();
-    conn.execute("DROP TABLE mail_cursor", []).unwrap();
+    conn.execute("DROP TABLE IF EXISTS mail_cursor", [])
+        .unwrap();
     conn.execute("DROP INDEX IF EXISTS idx_memory_asserted_by", [])
         .unwrap();
     conn.execute("ALTER TABLE memory DROP COLUMN asserted_by", [])
@@ -225,6 +227,7 @@ fn a_v4_store_gains_the_project_tables_on_open() {
          DROP TABLE IF EXISTS pen_credential;
          DROP TABLE IF EXISTS memory_fold;
          DROP TABLE IF EXISTS config_event;
+
          DROP TABLE IF EXISTS config;",
     )
     .unwrap();
@@ -306,6 +309,7 @@ fn a_v5_store_gets_bare_keys_and_typed_edges() {
          DROP TABLE IF EXISTS pen_credential;
          DROP TABLE IF EXISTS memory_fold;
          DROP TABLE IF EXISTS config_event;
+
          DROP TABLE IF EXISTS config;",
     )
     .unwrap();
@@ -315,7 +319,8 @@ fn a_v5_store_gets_bare_keys_and_typed_edges() {
     conn.execute("DROP TABLE memory_version", []).unwrap();
     conn.execute("DROP TABLE claim", []).unwrap();
     conn.execute("DROP TABLE mail", []).unwrap();
-    conn.execute("DROP TABLE mail_cursor", []).unwrap();
+    conn.execute("DROP TABLE IF EXISTS mail_cursor", [])
+        .unwrap();
     conn.execute("DROP INDEX IF EXISTS idx_memory_asserted_by", [])
         .unwrap();
     conn.execute("ALTER TABLE memory DROP COLUMN asserted_by", [])
@@ -478,6 +483,7 @@ fn a_v20_store_gains_the_pen_registry_on_open() {
          DROP TABLE IF EXISTS pen_credential;
          DROP TABLE IF EXISTS memory_fold;
          DROP TABLE IF EXISTS config_event;
+
          DROP TABLE IF EXISTS config;",
     )
     .unwrap();
@@ -574,6 +580,7 @@ fn a_ghost_pen_called_anonymous_is_repaired_not_preserved() {
          DROP TABLE IF EXISTS pen_credential;
          DROP TABLE IF EXISTS memory_fold;
          DROP TABLE IF EXISTS config_event;
+
          DROP TABLE IF EXISTS config;",
     )
     .unwrap();

@@ -1464,3 +1464,80 @@ async fn the_core_door_advertises_only_the_hot_path() {
         "a named non-core tool still runs on the core door: {body}"
     );
 }
+
+#[tokio::test]
+async fn an_audit_read_returns_the_body_and_counts_no_visit() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = MemoryServer::new(session(dir.path())).with_identity("tester");
+
+    let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+    let _handle = tokio::spawn(async move {
+        server
+            .serve(server_io)
+            .await
+            .expect("serve")
+            .waiting()
+            .await
+            .expect("wait");
+    });
+    let client = ().serve(client_io).await.expect("client handshake");
+
+    call(
+        &client,
+        "memory_upsert",
+        serde_json::json!({ "key": "judged", "title": "Judged", "body": "the facts" }),
+    )
+    .await;
+    settle(dir.path());
+
+    for _ in 0..2 {
+        let audit = call(
+            &client,
+            "memory_get",
+            serde_json::json!({ "key": "judged", "audit": true }),
+        )
+        .await;
+        assert!(!audit.is_error.unwrap_or(false), "{}", text(&audit));
+        let audit: serde_json::Value = serde_json::from_str(&text(&audit)).expect("json");
+        assert_eq!(audit["body"], serde_json::json!("the facts"));
+        assert_eq!(
+            audit["visits"],
+            serde_json::json!(0),
+            "a hygiene read must not make the row look used"
+        );
+    }
+
+    let used = call(
+        &client,
+        "memory_get",
+        serde_json::json!({ "key": "judged", "audit": false }),
+    )
+    .await;
+    let used: serde_json::Value = serde_json::from_str(&text(&used)).expect("json");
+    assert_eq!(used["visits"], serde_json::json!(1));
+
+    let default = call(
+        &client,
+        "memory_get",
+        serde_json::json!({ "key": "judged" }),
+    )
+    .await;
+    let default: serde_json::Value = serde_json::from_str(&text(&default)).expect("json");
+    assert_eq!(
+        default["visits"],
+        serde_json::json!(2),
+        "omitted audit is false, so no client can under-report by accident"
+    );
+
+    let bad = call(
+        &client,
+        "memory_get",
+        serde_json::json!({ "key": "judged", "audit": "peek" }),
+    )
+    .await;
+    assert!(
+        bad.is_error.unwrap_or(false),
+        "a non-boolean audit is refused, not guessed: {}",
+        text(&bad)
+    );
+}

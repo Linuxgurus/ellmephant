@@ -564,6 +564,11 @@ pub struct GetParams {
     )]
     #[serde(default)]
     pub version: Option<i64>,
+    #[schemars(
+        description = "Return the body without counting a `visit` (default false). A normal read counts; hygiene sets this true so judging a row does not make it look used. A `version` read never counts either way."
+    )]
+    #[serde(default)]
+    pub audit: bool,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

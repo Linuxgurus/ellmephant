@@ -511,6 +511,8 @@ SELECT memory_id, distance FROM memory_vec WHERE embedding MATCH ?1 AND k = ?2 O
   blind spot, surfaced so it can be judged.
 - `memory_get` is the **only** read that returns a body, and the way to read a known `key`. Its
   result carries a `_nudge` field prompting `memory_upvote` when the memory shaped the task.
+  `audit` is a boolean, default `false`; `true` returns the same body and counts no `visits`, so
+  a hygiene pass judges a row without making it look used. A `version` read never counts either way.
 - `memory_dupes` is the **finder for the §9 merge rule**: a read-only audit returning memory
   *pairs* whose document embeddings sit within a tight cosine ceiling (default `0.05`), nearest
   first, `key`/title per side (`store::dupes::find` — one KNN pass per memory, pairs deduped).

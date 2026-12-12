@@ -224,7 +224,7 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
 
     #[tool(
         name = "memory_get",
-        description = "Pull one memory whole by `key` — the only read that returns a body. If it shaped your task, `memory_upvote` it.",
+        description = "Pull one memory whole by `key` — the only read that returns a body. Set `audit: true` to return the body without counting a `visit` (default false): hygiene must not make a memory look used. If it shaped your task, `memory_upvote` it.",
         annotations(
             title = "Get memory",
             read_only_hint = true,
@@ -240,6 +240,7 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
     ) -> std::result::Result<String, String> {
         let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let key = p.key;
+        let audit = p.audit;
         if let Some(n) = p.version {
             let lookup = key.clone();
             let past = self
@@ -267,7 +268,7 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
                 return Err(self.explain_miss(&key, e.to_string(), reader.clone()).await);
             }
         };
-        if let Some(seen) = self.bump_visit(&key) {
+        if !audit && let Some(seen) = self.bump_visit(&key) {
             mem.visits = seen;
         }
         tracing::debug!(tool = "memory_get", key = %key, "memory fetched");

@@ -310,7 +310,7 @@ Reads — no auth, `?format=json` everywhere; pure except the `visits` counter:
 | GET | `/health` | *(new)* | `?format=json` |
 | GET | `/bootstrap` | *(new)* | `?format=json`; `?tools=true` adds the tool catalogue |
 | GET | `/stats` | `memory_stats` | `?tags=true` |
-| GET | `/memory/{key}` | `memory_get` | counts a `visits` read, exactly as MCP does |
+| GET | `/memory/{key}` | `memory_get` | counts a `visits` read unless `?audit=true` |
 | GET | `/memory/{key}/backlinks` | `memory_backlinks` | — |
 | GET | `/search` | `memory_search` | `?q=&k=&max_distance=&expand=&min_chars=&max_chars=&orphans=true&untagged=true&fields=a,b&tag=x&tag=y` |
 | GET | `/dupes` | `memory_dupes` | `?max_distance=&limit=` |
@@ -384,9 +384,9 @@ to what the MCP tool returns** for the same call (`to_wire_json` is reused, not 
 how we assert the two doors are one core rather than two implementations that drift.
 
 **No exceptions.** Every read route returns what its MCP tool returns for the same call, `memory_get`
-included: both doors count the `visits` read, so `GET /memory/{key}` and `memory_get` agree field for
-field. A difference that is *chosen* is a contract; a difference that is *discovered* is a bug — and
-there is no longer one to choose.
+included: both doors count the `visits` read unless the caller says `audit=true`, so
+`GET /memory/{key}` and `memory_get` agree field for field. A difference that is *chosen* is a
+contract; a difference that is *discovered* is a bug — and there is no longer one to choose.
 
 **Writes accept `text/plain` front-matter**, with no escaping anywhere:
 
@@ -503,7 +503,8 @@ Under `?format=json` every error is `{"error": "...", "status": N}`, so a script
 1. **Parity is enforced, not asserted by hand**: every row of `TOOLS` must appear in the route table and
    the table's length must equal `TOOLS.len()`. A tool added without a route fails the suite.
 2. **Telemetry**: `GET /memory/{key}` advances `visits` by one, exactly as `memory_get` does — the one
-   write a read may make. No other `GET` touches a counter.
+   write a read may make. `?audit=true` returns the same body and advances nothing; a version read
+   never counts. No other `GET` touches a counter.
 3. **One core**: for each read route the JSON body equals the MCP tool's output for the same call.
 4. **Auth**: every write route → 401 bare, 401 on a wrong token, and `WWW-Authenticate` is exactly
    `Bearer` — **no `resource_metadata`**, because that is the header that starts an OAuth flow.

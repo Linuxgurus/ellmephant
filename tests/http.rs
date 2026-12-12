@@ -483,13 +483,29 @@ async fn reading_a_memory_counts_a_visit() {
     seed(&app, "tok", "counted", "one sharp line", "the body").await;
     settle(dir.path());
 
-    let (_, first, _) = get(&app, "/memory/counted?format=json").await;
+    for _ in 0..2 {
+        let (_, audit, _) = get(&app, "/memory/counted?format=json&audit=true").await;
+        let audit: serde_json::Value = serde_json::from_str(&audit).unwrap();
+        assert_eq!(audit["body"], serde_json::json!("the body"));
+        assert_eq!(
+            audit["visits"], 0,
+            "an audit read returns the body and counts no visit"
+        );
+    }
+    let (status, _, _) = get(&app, "/memory/counted?format=json&audit=peek").await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "an audit value that is not a boolean is refused"
+    );
+
+    let (_, first, _) = get(&app, "/memory/counted?format=json&audit=false").await;
     let first: serde_json::Value = serde_json::from_str(&first).unwrap();
-    assert_eq!(first["visits"], 1, "the first read counts");
+    assert_eq!(first["visits"], 1, "a use read counts");
 
     let (_, second, _) = get(&app, "/memory/counted?format=json").await;
     let second: serde_json::Value = serde_json::from_str(&second).unwrap();
-    assert_eq!(second["visits"], 2, "and the second");
+    assert_eq!(second["visits"], 2, "omitted audit is false");
 
     let (status, _, _) = request(
         &app,

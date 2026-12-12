@@ -13,6 +13,10 @@ pub async fn memory_get(
         Ok(v) => v,
         Err(msg) => return Err(ApiError::bad(json, msg)),
     };
+    let audit = match params.parse_as::<bool>("audit") {
+        Ok(v) => v.unwrap_or(false),
+        Err(msg) => return Err(ApiError::bad(json, msg)),
+    };
     if let Some(n) = version {
         let lookup = key.clone();
         return match server
@@ -45,7 +49,7 @@ pub async fn memory_get(
         .await
     {
         Ok((mut mem, relation)) => {
-            if let Some(seen) = server.bump_visit(&key) {
+            if !audit && let Some(seen) = server.bump_visit(&key) {
                 mem.visits = seen;
             }
             present(

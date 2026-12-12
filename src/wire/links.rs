@@ -1,14 +1,29 @@
 use crate::error::Result;
-use crate::store::links::{Backlink, DanglingEdge, Kind};
+use crate::store::links::{Audit, Backlink, DanglingEdge, Kind};
 
-pub fn dangling_to_wire_json(edges: &[DanglingEdge]) -> String {
-    let rows: Vec<serde_json::Value> = edges
+pub fn dangling_to_wire_json(audit: &Audit) -> String {
+    let rows: Vec<serde_json::Value> = audit
+        .dangling
         .iter()
         .map(|e| serde_json::json!([e.from_key, e.to_key, e.to_type.as_str()]))
         .collect();
+    let withheld = match &audit.withheld {
+        Some(edges) => {
+            let rows: Vec<serde_json::Value> = edges
+                .iter()
+                .map(|e| serde_json::json!([e.from_key, e.to_key, e.to_type.as_str()]))
+                .collect();
+            format!(
+                ",\"withheld\":{},\"withheld_targets\":{}",
+                crate::wire::rows_array(&rows),
+                dangling_targets(edges)
+            )
+        }
+        None => String::new(),
+    };
     format!(
-        "{{\"cols\":[\"from\",\"to\",\"to_type\"],\"targets\":{},\"dangling\":{}}}",
-        dangling_targets(edges),
+        "{{\"cols\":[\"from\",\"to\",\"to_type\"],\"targets\":{},\"dangling\":{}{withheld}}}",
+        dangling_targets(&audit.dangling),
         crate::wire::rows_array(&rows)
     )
 }

@@ -111,6 +111,14 @@ caller can name somebody else.
 - **Absence, not refusal.** A row the reader may not see is answered exactly as a key that was never
   written — no hit, no title, no count, no backlink, no dangling edge, no "it existed 42 minutes ago"
   in the miss diagnostic. A refusal that says "private" confirms the row exists.
+- **The dangling audit is scoped too.** `memory_dangling` lists an edge only when the reader can see
+  the **referrer**, so a private note's broken links are not an existence oracle for anyone else. A
+  target that exists but whose audience excludes the reader is neither dangling nor healthy: it is
+  **absent** from the per-reader report, and a maintenance reader (the owner's root pen, or
+  `Reader::everything()`) sees it in a separate `withheld` list instead. The `withheld` class is
+  omitted from the wire for every other reader — absent, not empty.
+- **The allusion rule is not enforced on write yet.** A public row can still name a private key
+  (#105's 89-row tangle); `withheld` is the list that shows them for repair.
 - **Counts move with it.** `stats` excludes hidden rows from every aggregate (memories, chars, tags,
   edges, orphans, components, top lists, versions), because a count that includes what the reader
   cannot open is a one-bit leak and two samples take the difference.

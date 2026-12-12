@@ -145,19 +145,60 @@ pub fn group_dangling(rows: Vec<(String, Kind, String)>) -> Result<Vec<Dangling>
     Ok(out)
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct Audit {
+    /// Edges whose target genuinely does not exist. Visible to every reader that can see the
+    /// referrer, because a broken link is the one thing the referrer can repair itself.
+    pub dangling: Vec<DanglingEdge>,
+    /// Edges whose target exists but whose audience is narrower than the referrer's: a public
+    /// body pointing at a private key. Neither dangling (the target is there) nor healthy (most
+    /// readers cannot follow it), so it is its own state rather than a lie in either list.
+    ///
+    /// `Some` only for a maintenance reader. `None` is not "none exist" — it is "this reader is
+    /// not shown the class at all", which is the same absence every other surface keeps.
+    pub withheld: Option<Vec<DanglingEdge>>,
+}
+
+impl Audit {
+    pub fn targets(&self) -> usize {
+        dangling_targets(&self.dangling)
+    }
+}
+
 pub fn dangling(conn: &Connection) -> Result<Vec<Dangling>> {
     group_dangling(dangling_rows(conn)?)
 }
 
 pub fn dangling_edges(conn: &Connection) -> Result<Vec<DanglingEdge>> {
-    Ok(dangling_rows(conn)?
-        .into_iter()
+    Ok(edges(dangling_rows(conn)?))
+}
+
+/// The maintenance view: every broken edge, and the cross-audience edges that a per-reader audit
+/// must keep out of both lists.
+pub fn audit(conn: &Connection) -> Result<Audit> {
+    audit_seen(conn, &crate::store::audience::Reader::everything())
+}
+
+pub fn audit_seen(conn: &Connection, reader: &crate::store::audience::Reader) -> Result<Audit> {
+    let withheld = if reader.is_maintenance() {
+        Some(edges(withheld_rows(conn)?))
+    } else {
+        None
+    };
+    Ok(Audit {
+        dangling: edges(dangling_rows_seen(conn, reader)?),
+        withheld,
+    })
+}
+
+fn edges(rows: Vec<(String, Kind, String)>) -> Vec<DanglingEdge> {
+    rows.into_iter()
         .map(|(to_key, to_type, from_key)| DanglingEdge {
             from_key,
             to_key,
             to_type,
         })
-        .collect())
+        .collect()
 }
 
 pub fn dangling_targets(edges: &[DanglingEdge]) -> usize {
@@ -171,11 +212,48 @@ pub fn dangling_targets(edges: &[DanglingEdge]) -> usize {
 }
 
 fn dangling_rows(conn: &Connection) -> Result<Vec<(String, Kind, String)>> {
+    dangling_rows_seen(conn, &crate::store::audience::Reader::everything())
+}
+
+/// Broken edges whose referrer this reader may see. The target's existence is read from truth (a
+/// key that is not in `memory`), never from the reader's scope: a private target still resolves,
+/// so it is not reported as missing to anyone.
+fn dangling_rows_seen(
+    conn: &Connection,
+    reader: &crate::store::audience::Reader,
+) -> Result<Vec<(String, Kind, String)>> {
+    let scope = reader.scope();
+    let rows = scope.rows(
+        conn,
+        "SELECT l.to_key, l.to_type, m.key FROM memory_link l
+           JOIN memory m ON m.id = l.from_id
+          WHERE ((l.to_type = 'memory'  AND l.to_key NOT IN (SELECT key FROM memory))
+              OR (l.to_type = 'project' AND l.to_key NOT IN (SELECT key FROM project)))
+            AND ({pred})
+          ORDER BY l.to_key, m.key",
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                Kind::from_stored(&r.get::<_, String>(1)?),
+                r.get::<_, String>(2)?,
+            ))
+        },
+    )?;
+    Ok(rows)
+}
+
+/// Edges that cross a narrower audience than the referrer's. Today that is exactly "a public body
+/// names a key that is not public": the allusion rule says the referrer's audience must be a
+/// subset of the target's, and this is the direction that breaks it. Projects carry no audience in
+/// this schema, so only memory targets can be withheld.
+fn withheld_rows(conn: &Connection) -> Result<Vec<(String, Kind, String)>> {
     let mut stmt = conn.prepare(
         "SELECT l.to_key, l.to_type, m.key FROM memory_link l
            JOIN memory m ON m.id = l.from_id
-          WHERE (l.to_type = 'memory'  AND l.to_key NOT IN (SELECT key FROM memory))
-             OR (l.to_type = 'project' AND l.to_key NOT IN (SELECT key FROM project))
+           JOIN memory t ON t.key = l.to_key
+          WHERE l.to_type = 'memory'
+            AND m.audience = 'public'
+            AND t.audience <> 'public'
           ORDER BY l.to_key, m.key",
     )?;
     let rows = stmt.query_map([], |r| {

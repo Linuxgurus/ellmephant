@@ -34,8 +34,17 @@ pub fn reparse(paths: &Paths, cfg: &Config) -> Result<()> {
         "re-parsed {} document(s); the graph now holds {} edge(s)",
         report.rows, report.edges
     );
-    let dangling = links::dangling(&conn)?;
-    println!("  dangling targets  {}", dangling.len());
+    let audit = links::audit(&conn)?;
+    println!(
+        "  dangling targets  {}",
+        links::dangling_targets(&audit.dangling)
+    );
+    if let Some(withheld) = &audit.withheld {
+        println!(
+            "  withheld targets  {} (a public body naming a key that is not public)",
+            links::dangling_targets(withheld)
+        );
+    }
     Ok(())
 }
 

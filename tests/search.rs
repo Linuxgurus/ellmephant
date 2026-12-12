@@ -814,3 +814,251 @@ fn the_new_predicates_still_stop_at_k() {
         );
     }
 }
+
+fn listing_meta(conn: &Connection, q: &Query) -> search::SearchMeta {
+    search::run(
+        conn,
+        None,
+        &ellmephant::store::audience::Reader::everything(),
+        q,
+    )
+    .expect("search")
+    .search
+    .expect("search meta")
+}
+
+fn seed_orphans(conn: &Connection, embedder: &HashEmbedder, n: usize) {
+    for i in 0..n {
+        seed(
+            conn,
+            embedder,
+            &format!("orphan-{i:02}"),
+            "no tag, no edge",
+            &[],
+        );
+    }
+}
+
+#[test]
+fn a_predicate_listing_larger_than_k_says_it_was_truncated() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    seed_orphans(&conn, &embedder, 25);
+
+    let mut q = query(None);
+    q.orphans = true;
+    q.k = 10;
+    assert_eq!(q.k, 10, "the default cap a silent cut would hide");
+    assert_eq!(hit_keys(&conn, &q).len(), 10, "k still caps the listing");
+
+    let meta = listing_meta(&conn, &q);
+    assert!(
+        meta.truncated,
+        "25 orphans cut to 10 must say the listing was truncated"
+    );
+    assert_eq!(meta.total, Some(25), "the count at the cut is in hand");
+}
+
+#[test]
+fn a_predicate_listing_within_k_is_not_truncated() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    seed_orphans(&conn, &embedder, 3);
+
+    let mut q = query(None);
+    q.orphans = true;
+    q.k = 10;
+    assert_eq!(hit_keys(&conn, &q).len(), 3);
+
+    let meta = listing_meta(&conn, &q);
+    assert!(!meta.truncated, "a complete listing is not truncated");
+}
+
+#[test]
+fn the_truncation_boundary_is_strictly_greater_than_k() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    seed_orphans(&conn, &embedder, 10);
+
+    let mut q = query(None);
+    q.orphans = true;
+    q.k = 10;
+    assert_eq!(hit_keys(&conn, &q).len(), q.k);
+    let at_k = listing_meta(&conn, &q);
+    assert!(!at_k.truncated, "len == k is a complete listing, not a cut");
+    assert_eq!(
+        at_k.total, None,
+        "an uncut listing carries no total, so the wire omits both"
+    );
+
+    seed(&conn, &embedder, "orphan-10", "no tag, no edge", &[]);
+    assert_eq!(hit_keys(&conn, &q).len(), 10, "k still caps the listing");
+    let past_k = listing_meta(&conn, &q);
+    assert!(
+        past_k.truncated,
+        "len == k + 1 is the first cut worth reporting"
+    );
+    assert_eq!(past_k.total, Some(11));
+}
+
+#[test]
+fn an_enumerating_listing_is_never_truncated() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    for i in 0..25 {
+        seed(
+            &conn,
+            &embedder,
+            &format!("demo-{i:02}"),
+            "a project member",
+            &["prj:demo"],
+        );
+    }
+
+    let mut q = query(None);
+    q.tags = vec!["prj:demo".into()];
+    assert_eq!(hit_keys(&conn, &q).len(), 25);
+    let meta = listing_meta(&conn, &q);
+    assert!(
+        !meta.truncated,
+        "a listing that enumerates past k was never cut"
+    );
+}
+
+#[test]
+fn the_wire_carries_the_truncation_flag() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    seed_orphans(&conn, &embedder, 25);
+
+    let mut q = query(None);
+    q.orphans = true;
+    q.k = 10;
+    let bundle = search::run(
+        &conn,
+        None,
+        &ellmephant::store::audience::Reader::everything(),
+        &q,
+    )
+    .expect("search");
+    let wire = to_wire_json(&bundle, &Fields::key_only()).expect("wire");
+    assert!(wire.contains("\"truncated\":true"), "{wire}");
+    assert!(wire.contains("\"total\":25"), "{wire}");
+
+    let v: serde_json::Value = serde_json::from_str(&wire).expect("json");
+    assert_eq!(v["search"]["truncated"], serde_json::json!(true));
+    assert_eq!(v["search"]["total"], serde_json::json!(25));
+}
+
+#[test]
+fn the_wire_omits_the_truncation_flag_on_a_complete_listing() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    seed_orphans(&conn, &embedder, 3);
+
+    let mut q = query(None);
+    q.orphans = true;
+    q.k = 10;
+    let bundle = search::run(
+        &conn,
+        None,
+        &ellmephant::store::audience::Reader::everything(),
+        &q,
+    )
+    .expect("search");
+    let wire = to_wire_json(&bundle, &Fields::key_only()).expect("wire");
+    assert!(!wire.contains("truncated"), "{wire}");
+    assert!(!wire.contains("\"total\""), "{wire}");
+
+    let v: serde_json::Value = serde_json::from_str(&wire).expect("json");
+    assert!(v["search"].get("truncated").is_none(), "{wire}");
+    assert!(v["search"].get("total").is_none(), "{wire}");
+}
+
+#[test]
+fn a_fused_listing_that_was_cut_says_so() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    for i in 0..5 {
+        seed(
+            &conn,
+            &embedder,
+            &format!("log-{i:02}"),
+            "the shared marker appears here",
+            &[],
+        );
+    }
+
+    let mut q = query(Some("shared marker"));
+    q.k = 2;
+    let bundle = search::run(
+        &conn,
+        Some(&embedder),
+        &ellmephant::store::audience::Reader::everything(),
+        &q,
+    )
+    .expect("search");
+    assert_eq!(bundle.hits.len(), 2, "k still caps the fused listing");
+    let meta = bundle.search.as_ref().expect("search meta");
+    assert!(
+        meta.truncated,
+        "a fused union of 5 cut to 2 must say it was truncated"
+    );
+    assert_eq!(meta.total, Some(5));
+
+    let wire = to_wire_json(&bundle, &Fields::key_only()).expect("wire");
+    assert!(wire.contains("\"truncated\":true"), "{wire}");
+    assert!(wire.contains("\"total\":5"), "{wire}");
+}
+
+#[test]
+fn total_counts_only_the_rows_the_reader_can_see() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    seed_orphans(&conn, &embedder, 3);
+    conn.execute(
+        "INSERT OR IGNORE INTO pen (name, kind) VALUES ('stet', 'self')",
+        [],
+    )
+    .expect("pen");
+    common::merge_now(
+        &conn,
+        &embedder,
+        &ellmephant::store::Patch {
+            key: Some("their-secret".into()),
+            title: Some("their secret".into()),
+            body: Some("no tag, no edge".into()),
+            acted_by: Some("stet".into()),
+            asserted_by: Some("stet".into()),
+            private: Some(true),
+            ..Default::default()
+        },
+    )
+    .expect("private orphan");
+
+    let mut q = query(None);
+    q.orphans = true;
+    q.k = 2;
+    let reader = ellmephant::store::audience::Reader::pen("james");
+    let bundle = search::run(&conn, None, &reader, &q).expect("search");
+    assert_eq!(bundle.hits.len(), 2, "k still caps the visible listing");
+    assert!(
+        bundle.hits.iter().all(|h| h.key != "their-secret"),
+        "an invisible row is never a hit"
+    );
+    let meta = bundle.search.as_ref().expect("search meta");
+    assert_eq!(
+        meta.total,
+        Some(3),
+        "total counts the 3 visible rows, not the 4th the reader cannot see"
+    );
+    assert!(meta.truncated, "truncated still reflects total > k");
+}

@@ -34,9 +34,16 @@ pub fn to_wire_json(bundle: &Bundle, fields: &Fields) -> crate::error::Result<St
             .collect::<Vec<_>>()
             .join(",");
         out.push_str(&format!(
-            ",\"search\":{{\"max_distance\":{ceiling},\"semantic_candidates\":{},\"lexical_candidates\":{},\"predicates\":[{preds}]}}",
+            ",\"search\":{{\"max_distance\":{ceiling},\"semantic_candidates\":{},\"lexical_candidates\":{},\"predicates\":[{preds}]",
             m.semantic_candidates, m.lexical_candidates
         ));
+        if m.truncated {
+            out.push_str(",\"truncated\":true");
+        }
+        if let Some(total) = m.total {
+            out.push_str(&format!(",\"total\":{total}"));
+        }
+        out.push('}');
     }
 
     if !bundle.neighbors.is_empty() {

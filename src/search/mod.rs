@@ -119,6 +119,10 @@ pub struct Bundle {
     pub search: Option<SearchMeta>,
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchMeta {
     pub max_distance: Option<f32>,
@@ -126,6 +130,12 @@ pub struct SearchMeta {
     pub lexical_candidates: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub predicates: Vec<String>,
+    /// The listing was cut to `k`; more rows matched than were returned.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+    /// Rows that matched before the cut, known only where the cut is made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,7 +259,7 @@ pub fn run(
 
     let mut ordered: Vec<(i64, Option<f32>)> = match (&phrase, &lexical) {
         (Some(p), _) if q.semantic_only => p.clone(),
-        (Some(p), Some(l)) => fuse(p, l, q.k.max(1)),
+        (Some(p), Some(l)) => fuse(p, l),
         (Some(p), None) => p.clone(),
         (None, Some(l)) => l.clone(),
         (None, None) => all_ranked(conn)?,
@@ -262,6 +272,8 @@ pub fn run(
         semantic_candidates: semantic_ids.len(),
         lexical_candidates: lexical_ids.len(),
         predicates: predicates.clone(),
+        truncated: false,
+        total: None,
     };
     if q.status.is_some() {
         return Err(crate::error::Error::Invalid(
@@ -277,8 +289,17 @@ pub fn run(
 
     if q.semantic_only {
         ordered.retain(|(id, _)| semantic_ids.contains(id));
-        ordered.truncate(q.k.max(1));
-    } else if ranked || lexical.is_some() || q.orphans || q.untagged {
+    }
+
+    // The single cut: after the hidden, keep and predicate filters. `total` is
+    // the count the reader can see; `truncated` is that count against `k`.
+    // Enumerating listings (tags-only, pattern-only) are never cut and stay false.
+    let listable = q.semantic_only || ranked || lexical.is_some() || q.orphans || q.untagged;
+    if listable {
+        meta.truncated = ordered.len() > q.k.max(1);
+        if meta.truncated {
+            meta.total = Some(ordered.len());
+        }
         ordered.truncate(q.k.max(1));
     }
 
@@ -445,7 +466,7 @@ fn phrase_ids_lexical(
     )))
 }
 
-fn fuse(vector: &[Candidate], lexical: &[(i64, Option<f32>)], k: usize) -> Vec<Candidate> {
+fn fuse(vector: &[Candidate], lexical: &[(i64, Option<f32>)]) -> Vec<Candidate> {
     const K: f32 = 60.0;
     let mut score: std::collections::HashMap<i64, (f32, Option<f32>)> =
         std::collections::HashMap::new();
@@ -471,7 +492,7 @@ fn fuse(vector: &[Candidate], lexical: &[(i64, Option<f32>)], k: usize) -> Vec<C
             })
             .then_with(|| a.0.cmp(&b.0))
     });
-    out.into_iter().take(k).map(|(id, _, d)| (id, d)).collect()
+    out.into_iter().map(|(id, _, d)| (id, d)).collect()
 }
 
 fn filter_set(conn: &Connection, q: &Query) -> Result<Option<HashSet<i64>>> {
@@ -705,7 +726,7 @@ mod fusion_tests {
     fn rrf_rewards_a_row_both_legs_found() {
         let vector: Vec<Candidate> = vec![(1, Some(0.10)), (2, Some(0.20))];
         let lexical: Vec<Candidate> = vec![(2, None), (3, None)];
-        let out = fuse(&vector, &lexical, 10);
+        let out = fuse(&vector, &lexical);
         assert_eq!(out[0].0, 2, "the row both legs found wins: {out:?}");
         let a = out.iter().find(|(id, _)| *id == 1).expect("A present");
         assert_eq!(a.1, Some(0.10), "the vector distance is preserved");
@@ -717,15 +738,19 @@ mod fusion_tests {
     fn rrf_keeps_a_row_only_one_leg_found() {
         let vector: Vec<Candidate> = vec![(1, Some(0.1))];
         let lexical: Vec<Candidate> = vec![(2, None)];
-        let out = fuse(&vector, &lexical, 10);
+        let out = fuse(&vector, &lexical);
         let ids: Vec<i64> = out.iter().map(|(id, _)| *id).collect();
         assert!(ids.contains(&1) && ids.contains(&2), "{ids:?}");
     }
 
     #[test]
-    fn fuse_caps_at_k() {
+    fn fuse_keeps_the_whole_union_and_leaves_the_cut_to_run() {
         let vector: Vec<Candidate> = (0..20).map(|i| (i, Some(i as f32))).collect();
-        let out = fuse(&vector, &[], 5);
-        assert_eq!(out.len(), 5);
+        let out = fuse(&vector, &[]);
+        assert_eq!(
+            out.len(),
+            20,
+            "fuse returns the whole union; the cut to k belongs to run()"
+        );
     }
 }

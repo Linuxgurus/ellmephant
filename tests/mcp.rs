@@ -46,6 +46,20 @@ fn settle(dir: &std::path::Path) {
     while ellmephant::store::encode::drain(&conn, &embedder, 64).expect("drain") > 0 {}
 }
 
+// A distinct `updated` stamp, so a keeper assertion states the currency rule it wants instead of
+// racing the wall clock. Two upserts in one test usually share a second, and `dupes::keeper` then
+// falls through to the tiebreak; when they straddle a boundary the later row wins instead, and the
+// expected keeper flips. `e18a84e` pinned exactly this artefact in tests/dupes.rs; this is the
+// transport-level test it missed.
+fn stamp(dir: &std::path::Path, key: &str, updated: &str) {
+    let conn = ellmephant::db::open(&Paths::from_root(dir)).expect("open");
+    conn.execute(
+        "UPDATE memory SET updated = ?1 WHERE key = ?2",
+        rusqlite::params![updated, key],
+    )
+    .expect("stamp updated");
+}
+
 async fn call(
     client: &Peer<RoleClient>,
     name: &'static str,
@@ -962,6 +976,10 @@ async fn dupes_and_reembed_round_trip_over_the_transport() {
         .await;
     }
     settle(dir.path());
+    // `dup-a` is the keeper only because the plan's currency rule has dup-a as the later row; pin
+    // that directly so the assertion cannot depend on whether the two upserts shared a second.
+    stamp(dir.path(), "dup-b", "2026-01-01 00:00:00");
+    stamp(dir.path(), "dup-a", "2026-01-01 00:00:01");
 
     let dupes = call(
         &client,
@@ -1010,6 +1028,13 @@ async fn dupes_and_reembed_round_trip_over_the_transport() {
     assert_eq!(steps.len(), 1, "one duplicate pair, one step: {p}");
     assert_eq!(steps[0][0], serde_json::json!("dup-a"), "the keeper: {p}");
     assert_eq!(steps[0][1], serde_json::json!("dup-b"), "the absorbed: {p}");
+    assert!(
+        steps[0][2]
+            .as_str()
+            .expect("reason")
+            .contains("later `updated`"),
+        "the pinned currency rule must be what chose the keeper: {p}"
+    );
 
     {
         ellmephant::index::vec::register_extension();

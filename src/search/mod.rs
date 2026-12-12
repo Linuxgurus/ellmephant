@@ -358,9 +358,12 @@ pub fn run(
                 .into(),
         ));
     }
-    if let Some(set) = predicate_set(conn, q, &mut predicates)? {
+    let predicate_fired = if let Some(set) = predicate_set(conn, q, &mut predicates)? {
         ordered.retain(|(id, _)| set.contains(id));
-    }
+        true
+    } else {
+        false
+    };
     meta.predicates = predicates.clone();
 
     if q.semantic_only {
@@ -370,7 +373,9 @@ pub fn run(
     // The single cut: after the hidden, keep and predicate filters. `total` is
     // the count the reader can see; `truncated` is that count against `k`.
     // Enumerating listings (tags-only, pattern-only) are never cut and stay false.
-    let listable = q.semantic_only || ranked || lexical.is_some() || q.orphans || q.untagged;
+    // ★ `predicate_fired`, not a hand-maintained list of predicate names: a new predicate that
+    // forgets to be added here would return an uncapped listing and call it complete.
+    let listable = q.semantic_only || ranked || lexical.is_some() || predicate_fired;
     if listable {
         meta.truncated = ordered.len() > q.k.max(1);
         if meta.truncated {
@@ -477,31 +482,47 @@ fn hydrate_usage(conn: &Connection, hits: &mut [Hit]) -> Result<()> {
     if hits.is_empty() {
         return Ok(());
     }
-    let mut stmt = conn.prepare(
-        "SELECT m.visits, m.times_useful, m.created, m.updated,
+    let ids: Vec<i64> = hits.iter().map(|h| h.id).collect();
+    let marks = vec!["?"; ids.len()].join(",");
+    // #273's `out_links` counts MEMORY targets, symmetric with `in_links` (which is memory-only).
+    // A `[[prj:…]]` link is a project edge, not a memory degree.
+    let mut stmt = conn.prepare(&format!(
+        "SELECT m.id, m.visits, m.times_useful, m.created, m.updated,
                 (SELECT count(*) FROM memory_version v
                   WHERE v.type = 'memory' AND v.key = m.key) AS versions,
                 (SELECT count(DISTINCT l.from_id) FROM memory_link l
                   WHERE l.to_key = m.key AND l.to_type = 'memory') AS in_links,
                 (SELECT count(DISTINCT l.to_key) FROM memory_link l
-                  WHERE l.from_id = m.id) AS out_links,
+                  WHERE l.from_id = m.id AND l.to_type = 'memory') AS out_links,
                 EXISTS(SELECT 1 FROM project p
                         WHERE (',' || p.mem_preload || ',') LIKE '%,' || m.key || ',%') AS in_preload
-           FROM memory m WHERE m.id = ?1",
-    )?;
+           FROM memory m WHERE m.id IN ({marks})"
+    ))?;
+    let mut usage = std::collections::HashMap::with_capacity(ids.len());
+    let rows = stmt.query_map(rusqlite::params_from_iter(ids.iter()), |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            Usage {
+                visits: r.get(1)?,
+                times_useful: r.get(2)?,
+                created: r.get(3)?,
+                updated: r.get(4)?,
+                versions: r.get(5)?,
+                in_links: r.get(6)?,
+                out_links: r.get(7)?,
+                // ★ The LIKE interpolates `m.key`, which looks like the classic wildcard bug and
+                // is not: keys are slugified to `[a-z0-9-]` at write time, so `%` and `_` cannot
+                // appear. The stored preload list is comma-separated with no spaces.
+                in_preload: r.get::<_, i64>(8)? != 0,
+            },
+        ))
+    })?;
+    for row in rows {
+        let (id, u) = row?;
+        usage.insert(id, u);
+    }
     for hit in hits.iter_mut() {
-        hit.usage = Some(stmt.query_row(rusqlite::params![hit.id], |r| {
-            Ok(Usage {
-                visits: r.get(0)?,
-                times_useful: r.get(1)?,
-                created: r.get(2)?,
-                updated: r.get(3)?,
-                versions: r.get(4)?,
-                in_links: r.get(5)?,
-                out_links: r.get(6)?,
-                in_preload: r.get::<_, i64>(7)? != 0,
-            })
-        })?);
+        hit.usage = usage.remove(&hit.id);
     }
     Ok(())
 }

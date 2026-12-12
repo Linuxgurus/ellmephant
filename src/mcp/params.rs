@@ -459,7 +459,9 @@ pub enum FieldParam {
     Versions,
     #[schemars(description = "Number of distinct memories that link TO this row.")]
     InLinks,
-    #[schemars(description = "Number of distinct targets this row links to.")]
+    #[schemars(
+        description = "Number of distinct MEMORY targets this row links to. A `[[prj:…]]` link is a project edge and is not counted — the same memory-only rule as `in_links`."
+    )]
     OutLinks,
     #[schemars(description = "Whether a project preloads this row.")]
     InPreload,

@@ -59,35 +59,50 @@ pub fn http_router(
     bind_host: &str,
     state: crate::http::HttpState,
 ) -> axum::Router {
-    let config = if is_loopback(bind_host) {
-        StreamableHttpServerConfig::default()
-    } else {
-        tracing::warn!(
-            host = bind_host,
-            "mcp http bound off-loopback; host-header checks off"
-        );
-        StreamableHttpServerConfig::default().disable_allowed_hosts()
-    };
-    const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
-    let mut full_sessions = LocalSessionManager::default();
-    full_sessions.session_config.keep_alive = Some(SESSION_IDLE_TIMEOUT);
+    let config = streamable_config(bind_host);
     let shared = server.clone();
     let state_server = server.clone();
-    let service: StreamableHttpService<MemoryServer, LocalSessionManager> =
-        StreamableHttpService::new(
-            move || Ok(server.clone()),
-            full_sessions.into(),
-            config.clone(),
-        );
-    let mut core_sessions = LocalSessionManager::default();
-    core_sessions.session_config.keep_alive = Some(SESSION_IDLE_TIMEOUT);
-    let core_service: StreamableHttpService<MemoryServer, LocalSessionManager> =
-        StreamableHttpService::new(
-            move || Ok(shared.clone().with_surface(Surface::Core)),
-            core_sessions.into(),
-            config,
-        );
-    let state = state.with_server(state_server);
+    let service = streamable_service(move || Ok(server.clone()), config.clone());
+    let core_service = streamable_service(
+        move || Ok(shared.clone().with_surface(Surface::Core)),
+        config,
+    );
+    routes(state.with_server(state_server), service, core_service)
+}
+
+fn streamable_config(bind_host: &str) -> StreamableHttpServerConfig {
+    if is_loopback(bind_host) {
+        return StreamableHttpServerConfig::default();
+    }
+    tracing::warn!(
+        host = bind_host,
+        "mcp http bound off-loopback; host-header checks off"
+    );
+    StreamableHttpServerConfig::default().disable_allowed_hosts()
+}
+
+const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn sessions() -> LocalSessionManager {
+    let mut sessions = LocalSessionManager::default();
+    sessions.session_config.keep_alive = Some(SESSION_IDLE_TIMEOUT);
+    sessions
+}
+
+type McpHttpService = StreamableHttpService<MemoryServer, LocalSessionManager>;
+
+fn streamable_service(
+    make: impl Fn() -> std::io::Result<MemoryServer> + Send + Sync + 'static,
+    config: StreamableHttpServerConfig,
+) -> McpHttpService {
+    StreamableHttpService::new(make, sessions().into(), config)
+}
+
+fn routes(
+    state: crate::http::HttpState,
+    service: McpHttpService,
+    core_service: McpHttpService,
+) -> axum::Router {
     use crate::http_surface as surface;
     axum::Router::new()
         .route("/health", axum::routing::get(crate::http::health))

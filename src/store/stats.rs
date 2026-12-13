@@ -164,28 +164,118 @@ pub fn compute_seen(conn: &Connection, reader: &crate::store::audience::Reader) 
     let scope = reader.scope();
     let t = Totals::read(conn, &scope)?;
     let (commons, unattributed) = attribution(conn)?;
+    let tags = tag_summary(conn, reader)?;
+    let visible_keys = reader.visible_keys(conn)?;
+    let links = link_summary(conn, &scope, visible_keys.as_ref())?;
+    let rankings = useful_rankings(conn, &scope)?;
+    let queue = encode::counts(conn)?;
+    let versions = version_summary(conn, &scope, visible_keys.as_ref())?;
+    let db_bytes = conn.path().map(|p| disk_bytes(Path::new(p))).unwrap_or(0);
+
+    Ok(Stats {
+        memories: t.memories,
+        db_bytes,
+        body_chars: t.body_chars,
+        body_min: t.body_min,
+        body_max: t.body_max,
+        title_chars: t.title_chars,
+        with_source: t.with_source,
+        tag_assignments: tags.assignments,
+        distinct_tags: tags.distinct,
+        tagged: t.tagged,
+        untagged: t.memories - t.tagged,
+        singleton_tags: tags.singletons,
+        top_tags: tags.top,
+        all_tags: Vec::new(),
+        edges: links.edges,
+        linked: t.memories - links.orphans,
+        orphans: links.orphans,
+        dangling: links.dangling,
+        link_components: links.components,
+        largest_component: links.largest,
+        visits_total: t.visits_total,
+        useful_total: t.useful_total,
+        top_useful: rankings.useful,
+        unvoted_hot: rankings.unvoted_hot,
+        oldest: t.oldest,
+        newest: t.newest,
+        added_7d: t.added_7d,
+        added_30d: t.added_30d,
+        encode_pending: queue.pending,
+        encode_failed: queue.failed,
+        encode_oldest_s: queue.oldest_s,
+        versions: versions.count,
+        version_bytes: versions.bytes,
+        version_orphans: versions.orphans,
+        commons,
+        unattributed,
+    })
+}
+
+struct TagSummary {
+    top: Vec<(String, i64)>,
+    distinct: i64,
+    assignments: i64,
+    singletons: i64,
+}
+
+fn tag_summary(conn: &Connection, reader: &crate::store::audience::Reader) -> Result<TagSummary> {
     let mut counts = tags::list_seen(conn, reader)?;
-    let distinct_tags = counts.len() as i64;
-    let tag_assignments = counts.iter().map(|(_, c)| c).sum();
-    let singleton_tags = counts.iter().filter(|(_, c)| *c == 1).count() as i64;
+    let distinct = counts.len() as i64;
+    let assignments = counts.iter().map(|(_, count)| count).sum();
+    let singletons = counts.iter().filter(|(_, count)| *count == 1).count() as i64;
     counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     counts.truncate(TOP_TAGS);
+    Ok(TagSummary {
+        top: counts,
+        distinct,
+        assignments,
+        singletons,
+    })
+}
 
+struct LinkSummary {
+    edges: i64,
+    orphans: i64,
+    dangling: i64,
+    components: i64,
+    largest: i64,
+}
+
+fn link_summary(
+    conn: &Connection,
+    scope: &crate::store::audience::Scope,
+    visible_keys: Option<&std::collections::HashSet<String>>,
+) -> Result<LinkSummary> {
     let edges = scope.count(
         conn,
         "memory_link l JOIN memory m ON m.id = l.from_id",
         "l.to_type = 'memory'",
     )?;
-    let visible_keys = reader.visible_keys(conn)?;
     let dangling = links::dangling(conn)?
         .into_iter()
-        .filter(|d| {
-            visible_keys
-                .as_ref()
-                .is_none_or(|keys| d.from_keys.iter().any(|k| keys.contains(k)))
-        })
+        .filter(|d| visible_keys.is_none_or(|keys| d.from_keys.iter().any(|k| keys.contains(k))))
         .count() as i64;
     let orphans = scope.count(conn, "memory m", "m.id NOT IN (SELECT from_id FROM memory_link) AND m.key NOT IN (SELECT to_key FROM memory_link WHERE to_type = 'memory')")?;
+    let (components, largest) = match visible_keys {
+        None => component_sizes(conn)?,
+        Some(keys) => component_sizes_of(conn, keys)?,
+    };
+    Ok(LinkSummary {
+        edges,
+        orphans,
+        dangling,
+        components,
+        largest,
+    })
+}
+
+struct Rankings {
+    useful: Vec<(String, i64)>,
+    unvoted_hot: Vec<(String, i64)>,
+}
+
+fn useful_rankings(conn: &Connection, scope: &crate::store::audience::Scope) -> Result<Rankings> {
     let top_useful = scope.query(
         conn,
         "SELECT key, times_useful FROM memory WHERE times_useful > 0 AND ({pred}) \
@@ -200,65 +290,39 @@ pub fn compute_seen(conn: &Connection, reader: &crate::store::audience::Reader) 
         &[UNVOTED_MIN_VISITS.into(), (TOP_UNVOTED as i64).into()],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
+    Ok(Rankings {
+        useful: top_useful,
+        unvoted_hot,
+    })
+}
 
-    let (link_components, largest_component) = match &visible_keys {
-        None => component_sizes(conn)?,
-        Some(keys) => component_sizes_of(conn, keys)?,
-    };
+struct VersionSummary {
+    count: i64,
+    bytes: i64,
+    orphans: i64,
+}
 
-    let queue = encode::counts(conn)?;
-
-    let (versions, version_bytes) = if visible_keys.is_none() {
+fn version_summary(
+    conn: &Connection,
+    scope: &crate::store::audience::Scope,
+    visible_keys: Option<&std::collections::HashSet<String>>,
+) -> Result<VersionSummary> {
+    let (count, bytes) = if visible_keys.is_none() {
         version::count(conn)?
     } else {
-        version::count_seen(conn, &scope)?
+        version::count_seen(conn, scope)?
     };
-    let version_orphans: i64 = conn.query_row(
+    let orphans: i64 = conn.query_row(
         "SELECT count(DISTINCT v.key) FROM memory_version v \
           LEFT JOIN memory m ON m.key = v.key \
           WHERE m.id IS NULL",
         [],
         |r| r.get(0),
     )?;
-    let db_bytes = conn.path().map(|p| disk_bytes(Path::new(p))).unwrap_or(0);
-
-    Ok(Stats {
-        memories: t.memories,
-        db_bytes,
-        body_chars: t.body_chars,
-        body_min: t.body_min,
-        body_max: t.body_max,
-        title_chars: t.title_chars,
-        with_source: t.with_source,
-        tag_assignments,
-        distinct_tags,
-        tagged: t.tagged,
-        untagged: t.memories - t.tagged,
-        singleton_tags,
-        top_tags: counts,
-        all_tags: Vec::new(),
-        edges,
-        linked: t.memories - orphans,
+    Ok(VersionSummary {
+        count,
+        bytes,
         orphans,
-        dangling,
-        link_components,
-        largest_component,
-        visits_total: t.visits_total,
-        useful_total: t.useful_total,
-        top_useful,
-        unvoted_hot,
-        oldest: t.oldest,
-        newest: t.newest,
-        added_7d: t.added_7d,
-        added_30d: t.added_30d,
-        encode_pending: queue.pending,
-        encode_failed: queue.failed,
-        encode_oldest_s: queue.oldest_s,
-        versions,
-        version_bytes,
-        version_orphans,
-        commons,
-        unattributed,
     })
 }
 

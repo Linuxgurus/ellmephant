@@ -13,7 +13,7 @@ pub fn snippet(s: &str, max: usize) -> String {
     out
 }
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -298,168 +298,54 @@ pub fn run(
     reader: &audience::Reader,
     q: &Query,
 ) -> Result<Bundle> {
-    let mut phrase = phrase_ids(conn, embedder, q)?;
-    let ranked = phrase.is_some();
-
-    let mut lexical_leg = phrase_ids_lexical(conn, q)?;
-    let mut lex_scores: std::collections::HashMap<i64, f64> = std::collections::HashMap::new();
-    let mut lexical: Option<Vec<Candidate>> = lexical_leg.take().map(|(ids, scores)| {
-        lex_scores = scores;
-        ids
-    });
+    let (mut phrase, mut lexical, mut lex_scores) = read_legs(conn, embedder, q)?;
     let visible = reader.visible_ids(conn)?;
-    let hidden = |id: &i64| visible.as_ref().is_some_and(|v| !v.contains(id));
-    if let Some(p) = phrase.as_mut() {
-        p.retain(|(id, _)| !hidden(id));
-    }
-    if let Some(l) = lexical.as_mut() {
-        l.retain(|(id, _)| !hidden(id));
-        lex_scores.retain(|id, _| !hidden(id));
-    }
-    let semantic_ids: HashSet<i64> = phrase.iter().flatten().map(|(id, _)| *id).collect();
-    let lexical_ids: HashSet<i64> = lexical.iter().flatten().map(|(id, _)| *id).collect();
+    hide_invisible(&mut phrase, &mut lexical, &mut lex_scores, &visible);
 
-    let structured = filter_set(conn, q)?;
-    let pattern_set = lexical_set(conn, q)?;
-    let keep = |id: &i64| {
-        structured.as_ref().is_none_or(|s| s.contains(id))
-            && pattern_set.as_ref().is_none_or(|s| s.contains(id))
-    };
-    if let Some(p) = phrase.as_mut() {
-        p.retain(|(id, _)| keep(id));
-    }
-    if let Some(l) = lexical.as_mut() {
-        l.retain(|(id, _)| keep(id));
-    }
-    lex_scores.retain(|id, _| keep(id));
+    let semantic_ids = ids_of(&phrase);
+    let lexical_ids = ids_of(&lexical);
+    let keep = keep_filter(conn, q)?;
+    retain_legs(&mut phrase, &mut lexical, &mut lex_scores, &keep);
 
-    let mut ordered: Vec<(i64, Option<f32>)> = match (&phrase, &lexical) {
-        (Some(p), _) if q.semantic_only => p.clone(),
-        (Some(p), Some(l)) => fuse(p, l),
-        (Some(p), None) => p.clone(),
-        (None, Some(l)) => l.clone(),
-        (None, None) => all_ranked(conn)?,
-    };
-    ordered.retain(|(id, _)| !hidden(id));
-    ordered.retain(|(id, _)| keep(id));
-    let mut predicates: Vec<String> = Vec::new();
+    let mut ordered = rank(conn, q, &phrase, &lexical)?;
+    ordered.retain(|(id, _)| !hidden(&visible, id));
+    ordered.retain(|(id, _)| keep.admits(id));
+    refuse_status(q)?;
+
     let mut meta = SearchMeta {
         max_distance: q.max_distance,
         semantic_candidates: semantic_ids.len(),
         lexical_candidates: lexical_ids.len(),
-        predicates: predicates.clone(),
+        predicates: Vec::new(),
         truncated: false,
         total: None,
     };
-    if q.status.is_some() {
-        return Err(crate::error::Error::Invalid(
-            "`status` filters PROJECTS: this search is over memories. Use `project_list` with \
-             `status`, or drop the parameter — it is not applied here."
-                .into(),
-        ));
-    }
-    let predicate_fired = if let Some(set) = predicate_set(conn, q, &mut predicates)? {
-        ordered.retain(|(id, _)| set.contains(id));
-        true
-    } else {
-        false
-    };
-    meta.predicates = predicates.clone();
-
+    let predicate_fired = apply_predicates(conn, q, &mut ordered, &mut meta.predicates)?;
     if q.semantic_only {
         ordered.retain(|(id, _)| semantic_ids.contains(id));
     }
+    let listable = q.semantic_only || phrase.is_some() || lexical.is_some() || predicate_fired;
+    cut_listing(&mut ordered, q.k, listable, &mut meta);
 
-    // The single cut: after the hidden, keep and predicate filters. `total` is
-    // the count the reader can see; `truncated` is that count against `k`.
-    // Enumerating listings (tags-only, pattern-only) are never cut and stay false.
-    // ★ `predicate_fired`, not a hand-maintained list of predicate names: a new predicate that
-    // forgets to be added here would return an uncapped listing and call it complete.
-    let listable = q.semantic_only || ranked || lexical.is_some() || predicate_fired;
-    if listable {
-        meta.truncated = ordered.len() > q.k.max(1);
-        if meta.truncated {
-            meta.total = Some(ordered.len());
-        }
-        ordered.truncate(q.k.max(1));
-    }
-
-    let mut hits = Vec::with_capacity(ordered.len());
-    for (id, distance) in ordered {
-        let Some(mem) = store::get_by_id(conn, id)? else {
-            continue;
-        };
-        if !reader.sees(&mem.audience) {
-            continue;
-        }
-        let chars = embedded_len(&mem);
-        let via = match (semantic_ids.contains(&id), lexical_ids.contains(&id)) {
-            (true, true) => Via::Both,
-            (true, false) => Via::Semantic,
-            (false, true) => Via::Lexical,
-            (false, false) => Via::Listing,
-        };
-        hits.push(Hit {
-            id,
-            via,
-            key: mem.key,
-            title: mem.title,
-            tags: mem.tags,
-            chars,
-            distance,
-            score: lex_scores.get(&id).copied(),
-            usage: None,
-        });
-    }
-
-    let leg = |ids: &[Candidate], k: usize| -> Result<Vec<Hit>> {
-        let mut out = Vec::new();
-        for (id, distance) in ids.iter().take(k) {
-            let Some(mem) = store::get_by_id(conn, *id)? else {
-                continue;
-            };
-            if !reader.sees(&mem.audience) {
-                continue;
-            }
-            let via = match (semantic_ids.contains(id), lexical_ids.contains(id)) {
-                (true, true) => Via::Both,
-                (true, false) => Via::Semantic,
-                (false, true) => Via::Lexical,
-                (false, false) => Via::Listing,
-            };
-            let chars = embedded_len(&mem);
-            out.push(Hit {
-                id: *id,
-                via,
-                key: mem.key,
-                title: mem.title,
-                tags: mem.tags,
-                chars,
-                distance: *distance,
-                score: lex_scores.get(id).copied(),
-                usage: None,
-            });
-        }
-        Ok(out)
+    let labels = Labels {
+        semantic: &semantic_ids,
+        lexical: &lexical_ids,
+        scores: &lex_scores,
     };
+    let mut hits = hits_from(conn, reader, &ordered, usize::MAX, &labels)?;
+
     let cap = q.k.max(1);
     let mut semantic_rows = match &phrase {
-        Some(p) => Some(leg(p, cap)?),
+        Some(p) => Some(hits_from(conn, reader, p, cap, &labels)?),
         None => None,
     };
     let mut lexical_rows = match &lexical {
-        Some(l) => Some(leg(l, cap)?),
+        Some(l) => Some(hits_from(conn, reader, l, cap, &labels)?),
         None => None,
     };
 
     if q.usage {
-        hydrate_usage(conn, &mut hits)?;
-        if let Some(rows) = semantic_rows.as_mut() {
-            hydrate_usage(conn, rows)?;
-        }
-        if let Some(rows) = lexical_rows.as_mut() {
-            hydrate_usage(conn, rows)?;
-        }
+        hydrate_bundle(conn, &mut hits, &mut semantic_rows, &mut lexical_rows)?;
     }
 
     let neighbors = if q.expand > 0 {
@@ -474,6 +360,204 @@ pub fn run(
         neighbors,
         search: Some(meta),
     })
+}
+
+#[allow(clippy::type_complexity)]
+fn read_legs(
+    conn: &Connection,
+    embedder: Option<&dyn Embedder>,
+    q: &Query,
+) -> Result<(
+    Option<Vec<Candidate>>,
+    Option<Vec<Candidate>>,
+    HashMap<i64, f64>,
+)> {
+    let phrase = phrase_ids(conn, embedder, q)?;
+    let (lexical, scores) = match phrase_ids_lexical(conn, q)? {
+        Some((ids, scores)) => (Some(ids), scores),
+        None => (None, HashMap::new()),
+    };
+    Ok((phrase, lexical, scores))
+}
+
+fn hidden(visible: &Option<HashSet<i64>>, id: &i64) -> bool {
+    visible.as_ref().is_some_and(|v| !v.contains(id))
+}
+
+fn hide_invisible(
+    phrase: &mut Option<Vec<Candidate>>,
+    lexical: &mut Option<Vec<Candidate>>,
+    scores: &mut HashMap<i64, f64>,
+    visible: &Option<HashSet<i64>>,
+) {
+    if let Some(p) = phrase.as_mut() {
+        p.retain(|(id, _)| !hidden(visible, id));
+    }
+    if let Some(l) = lexical.as_mut() {
+        l.retain(|(id, _)| !hidden(visible, id));
+    }
+    scores.retain(|id, _| !hidden(visible, id));
+}
+
+fn ids_of(leg: &Option<Vec<Candidate>>) -> HashSet<i64> {
+    leg.iter().flatten().map(|(id, _)| *id).collect()
+}
+
+struct Keep {
+    structured: Option<HashSet<i64>>,
+    pattern: Option<HashSet<i64>>,
+}
+
+impl Keep {
+    fn admits(&self, id: &i64) -> bool {
+        self.structured.as_ref().is_none_or(|s| s.contains(id))
+            && self.pattern.as_ref().is_none_or(|s| s.contains(id))
+    }
+}
+
+fn keep_filter(conn: &Connection, q: &Query) -> Result<Keep> {
+    Ok(Keep {
+        structured: filter_set(conn, q)?,
+        pattern: lexical_set(conn, q)?,
+    })
+}
+
+fn retain_legs(
+    phrase: &mut Option<Vec<Candidate>>,
+    lexical: &mut Option<Vec<Candidate>>,
+    scores: &mut HashMap<i64, f64>,
+    keep: &Keep,
+) {
+    if let Some(p) = phrase.as_mut() {
+        p.retain(|(id, _)| keep.admits(id));
+    }
+    if let Some(l) = lexical.as_mut() {
+        l.retain(|(id, _)| keep.admits(id));
+    }
+    scores.retain(|id, _| keep.admits(id));
+}
+
+fn rank(
+    conn: &Connection,
+    q: &Query,
+    phrase: &Option<Vec<Candidate>>,
+    lexical: &Option<Vec<Candidate>>,
+) -> Result<Vec<Candidate>> {
+    Ok(match (phrase, lexical) {
+        (Some(p), _) if q.semantic_only => p.clone(),
+        (Some(p), Some(l)) => fuse(p, l),
+        (Some(p), None) => p.clone(),
+        (None, Some(l)) => l.clone(),
+        (None, None) => all_ranked(conn)?,
+    })
+}
+
+fn refuse_status(q: &Query) -> Result<()> {
+    if q.status.is_some() {
+        return Err(crate::error::Error::Invalid(
+            "`status` filters PROJECTS: this search is over memories. Use `project_list` with \
+             `status`, or drop the parameter — it is not applied here."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+fn apply_predicates(
+    conn: &Connection,
+    q: &Query,
+    ordered: &mut Vec<Candidate>,
+    applied: &mut Vec<String>,
+) -> Result<bool> {
+    let Some(set) = predicate_set(conn, q, applied)? else {
+        return Ok(false);
+    };
+    ordered.retain(|(id, _)| set.contains(id));
+    Ok(true)
+}
+
+/// The single cut: after the hidden, keep and predicate filters. `total` is
+/// the count the reader can see; `truncated` is that count against `k`.
+/// Enumerating listings (tags-only, pattern-only) are never cut and stay false.
+fn cut_listing(ordered: &mut Vec<Candidate>, k: usize, listable: bool, meta: &mut SearchMeta) {
+    if !listable {
+        return;
+    }
+    meta.truncated = ordered.len() > k.max(1);
+    if meta.truncated {
+        meta.total = Some(ordered.len());
+    }
+    ordered.truncate(k.max(1));
+}
+
+/// Which legs found a row, and what the lexical leg scored it. One value so
+/// every hit is labelled from the same two sets.
+struct Labels<'a> {
+    semantic: &'a HashSet<i64>,
+    lexical: &'a HashSet<i64>,
+    scores: &'a HashMap<i64, f64>,
+}
+
+impl Labels<'_> {
+    fn via(&self, id: i64) -> Via {
+        match (self.semantic.contains(&id), self.lexical.contains(&id)) {
+            (true, true) => Via::Both,
+            (true, false) => Via::Semantic,
+            (false, true) => Via::Lexical,
+            (false, false) => Via::Listing,
+        }
+    }
+
+    fn score(&self, id: &i64) -> Option<f64> {
+        self.scores.get(id).copied()
+    }
+}
+
+fn hits_from(
+    conn: &Connection,
+    reader: &audience::Reader,
+    ids: &[Candidate],
+    cap: usize,
+    labels: &Labels,
+) -> Result<Vec<Hit>> {
+    let mut out = Vec::with_capacity(ids.len().min(cap));
+    for (id, distance) in ids.iter().take(cap) {
+        let Some(mem) = store::get_by_id(conn, *id)? else {
+            continue;
+        };
+        if !reader.sees(&mem.audience) {
+            continue;
+        }
+        let chars = embedded_len(&mem);
+        out.push(Hit {
+            id: *id,
+            via: labels.via(*id),
+            key: mem.key,
+            title: mem.title,
+            tags: mem.tags,
+            chars,
+            distance: *distance,
+            score: labels.score(id),
+            usage: None,
+        });
+    }
+    Ok(out)
+}
+
+fn hydrate_bundle(
+    conn: &Connection,
+    hits: &mut [Hit],
+    semantic: &mut Option<Vec<Hit>>,
+    lexical: &mut Option<Vec<Hit>>,
+) -> Result<()> {
+    hydrate_usage(conn, hits)?;
+    if let Some(rows) = semantic.as_mut() {
+        hydrate_usage(conn, rows)?;
+    }
+    if let Some(rows) = lexical.as_mut() {
+        hydrate_usage(conn, rows)?;
+    }
+    Ok(())
 }
 
 /// One pass over the hit set: usage, degree and version counters, read from the tables.
@@ -527,141 +611,202 @@ fn hydrate_usage(conn: &Connection, hits: &mut [Hit]) -> Result<()> {
     Ok(())
 }
 
+type Predicate = (&'static str, HashSet<i64>);
+
 fn predicate_set(
     conn: &Connection,
     q: &Query,
     applied: &mut Vec<String>,
 ) -> Result<Option<HashSet<i64>>> {
-    let mut sets: Vec<HashSet<i64>> = Vec::new();
-    if let Some(key) = q.key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        if q.key_prefix {
-            let mut st = conn.prepare("SELECT id FROM memory WHERE key LIKE ?1 || '%'")?;
-            let ids = st
-                .query_map(rusqlite::params![key], |r| r.get::<_, i64>(0))?
-                .collect::<rusqlite::Result<HashSet<i64>>>()?;
-            applied.push("key_prefix".into());
-            sets.push(ids);
-        } else {
-            let mut st = conn.prepare("SELECT id FROM memory WHERE key = ?1")?;
-            let ids = st
-                .query_map(rusqlite::params![key], |r| r.get::<_, i64>(0))?
-                .collect::<rusqlite::Result<HashSet<i64>>>()?;
-            applied.push("key".into());
-            sets.push(ids);
-        }
-    }
-    if let Some(title) = q.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let term = title.replace('%', "\\%").replace('_', "\\_");
-        let mut st =
-            conn.prepare("SELECT id FROM memory WHERE title LIKE '%' || ?1 || '%' ESCAPE '\\'")?;
-        let ids = st
-            .query_map(rusqlite::params![term], |r| r.get::<_, i64>(0))?
-            .collect::<rusqlite::Result<HashSet<i64>>>()?;
-        applied.push("title".into());
+    let found = [
+        key_predicate(conn, q)?,
+        title_predicate(conn, q)?,
+        orphans_predicate(conn, q)?,
+        untagged_predicate(conn, q)?,
+        never_voted_predicate(conn, q)?,
+        never_edited_predicate(conn, q)?,
+        min_votes_predicate(conn, q)?,
+        max_votes_predicate(conn, q)?,
+        min_in_links_predicate(conn, q)?,
+        max_in_links_predicate(conn, q)?,
+        min_out_links_predicate(conn, q)?,
+        max_out_links_predicate(conn, q)?,
+        preload_predicate(conn, q)?,
+        age_predicate(conn, q)?,
+    ];
+    let mut sets = Vec::new();
+    for (name, ids) in found.into_iter().flatten() {
+        applied.push(name.to_string());
         sets.push(ids);
     }
-    if q.orphans {
-        let mut st = conn.prepare(
-            "SELECT m.id FROM memory m
-              WHERE m.id NOT IN (SELECT from_id FROM memory_link)
-                AND m.key NOT IN (SELECT to_key FROM memory_link WHERE to_type = 'memory')",
-        )?;
-        let ids = st
-            .query_map([], |r| r.get::<_, i64>(0))?
-            .collect::<rusqlite::Result<HashSet<i64>>>()?;
-        applied.push("orphans".into());
-        sets.push(ids);
+    Ok(intersect(sets))
+}
+
+fn intersect(mut sets: Vec<HashSet<i64>>) -> Option<HashSet<i64>> {
+    let mut out = sets.pop()?;
+    for set in sets {
+        out.retain(|id| set.contains(id));
     }
-    if q.untagged {
-        let mut st = conn.prepare("SELECT id FROM memory WHERE tags = ''")?;
-        let ids = st
-            .query_map([], |r| r.get::<_, i64>(0))?
-            .collect::<rusqlite::Result<HashSet<i64>>>()?;
-        applied.push("untagged".into());
-        sets.push(ids);
-    }
-    if q.never_voted {
-        let ids = sql_ids(conn, "SELECT id FROM memory WHERE times_useful = 0", &[])?;
-        applied.push("never_voted".into());
-        sets.push(ids);
-    }
-    if q.never_edited {
+    Some(out)
+}
+
+fn text_term(value: &Option<String>) -> Option<&str> {
+    value.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn key_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    let Some(key) = text_term(&q.key) else {
+        return Ok(None);
+    };
+    if q.key_prefix {
         let ids = sql_ids(
             conn,
-            "SELECT m.id FROM memory m
-              WHERE NOT EXISTS (SELECT 1 FROM memory_version v
-                                 WHERE v.type = 'memory' AND v.key = m.key)",
-            &[],
+            "SELECT id FROM memory WHERE key LIKE ?1 || '%'",
+            &[key.to_string().into()],
         )?;
-        applied.push("never_edited".into());
-        sets.push(ids);
+        return Ok(Some(("key_prefix", ids)));
     }
-    if let Some(min) = q.min_votes {
-        let ids = sql_ids(
-            conn,
-            "SELECT id FROM memory WHERE times_useful >= ?1",
-            &[min.into()],
-        )?;
-        applied.push("min_votes".into());
-        sets.push(ids);
-    }
-    if let Some(max) = q.max_votes {
-        let ids = sql_ids(
-            conn,
-            "SELECT id FROM memory WHERE times_useful <= ?1",
-            &[max.into()],
-        )?;
-        applied.push("max_votes".into());
-        sets.push(ids);
-    }
-    if let Some(min) = q.min_in_links {
-        let ids = in_link_ids(conn, ">=", min)?;
-        applied.push("min_in_links".into());
-        sets.push(ids);
-    }
-    if let Some(max) = q.max_in_links {
-        let ids = in_link_ids(conn, "<=", max)?;
-        applied.push("max_in_links".into());
-        sets.push(ids);
-    }
-    if let Some(min) = q.min_out_links {
-        let ids = out_link_ids(conn, ">=", min)?;
-        applied.push("min_out_links".into());
-        sets.push(ids);
-    }
-    if let Some(max) = q.max_out_links {
-        let ids = out_link_ids(conn, "<=", max)?;
-        applied.push("max_out_links".into());
-        sets.push(ids);
-    }
-    if q.in_preload {
-        let ids = sql_ids(
-            conn,
-            "SELECT m.id FROM memory m WHERE EXISTS(
-                 SELECT 1 FROM project p
-                  WHERE (',' || p.mem_preload || ',') LIKE '%,' || m.key || ',%')",
-            &[],
-        )?;
-        applied.push("in_preload".into());
-        sets.push(ids);
-    }
-    if let Some(days) = q.min_age_days {
-        let ids = sql_ids(
-            conn,
-            "SELECT id FROM memory WHERE julianday('now') - julianday(created) >= ?1",
-            &[i64::from(days).into()],
-        )?;
-        applied.push("min_age_days".into());
-        sets.push(ids);
-    }
-    if sets.is_empty() {
+    let ids = sql_ids(
+        conn,
+        "SELECT id FROM memory WHERE key = ?1",
+        &[key.to_string().into()],
+    )?;
+    Ok(Some(("key", ids)))
+}
+
+fn title_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    let Some(title) = text_term(&q.title) else {
+        return Ok(None);
+    };
+    let term = title.replace('%', "\\%").replace('_', "\\_");
+    let ids = sql_ids(
+        conn,
+        "SELECT id FROM memory WHERE title LIKE '%' || ?1 || '%' ESCAPE '\\'",
+        &[term.into()],
+    )?;
+    Ok(Some(("title", ids)))
+}
+
+fn orphans_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    if !q.orphans {
         return Ok(None);
     }
-    let mut out = sets.remove(0);
-    for s in sets {
-        out.retain(|id| s.contains(id));
+    let ids = sql_ids(
+        conn,
+        "SELECT m.id FROM memory m
+          WHERE m.id NOT IN (SELECT from_id FROM memory_link)
+            AND m.key NOT IN (SELECT to_key FROM memory_link WHERE to_type = 'memory')",
+        &[],
+    )?;
+    Ok(Some(("orphans", ids)))
+}
+
+fn untagged_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    if !q.untagged {
+        return Ok(None);
     }
-    Ok(Some(out))
+    let ids = sql_ids(conn, "SELECT id FROM memory WHERE tags = ''", &[])?;
+    Ok(Some(("untagged", ids)))
+}
+
+fn never_voted_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    if !q.never_voted {
+        return Ok(None);
+    }
+    let ids = sql_ids(conn, "SELECT id FROM memory WHERE times_useful = 0", &[])?;
+    Ok(Some(("never_voted", ids)))
+}
+
+fn never_edited_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    if !q.never_edited {
+        return Ok(None);
+    }
+    let ids = sql_ids(
+        conn,
+        "SELECT m.id FROM memory m
+          WHERE NOT EXISTS (SELECT 1 FROM memory_version v
+                             WHERE v.type = 'memory' AND v.key = m.key)",
+        &[],
+    )?;
+    Ok(Some(("never_edited", ids)))
+}
+
+fn min_votes_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    let Some(min) = q.min_votes else {
+        return Ok(None);
+    };
+    let ids = sql_ids(
+        conn,
+        "SELECT id FROM memory WHERE times_useful >= ?1",
+        &[min.into()],
+    )?;
+    Ok(Some(("min_votes", ids)))
+}
+
+fn max_votes_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    let Some(max) = q.max_votes else {
+        return Ok(None);
+    };
+    let ids = sql_ids(
+        conn,
+        "SELECT id FROM memory WHERE times_useful <= ?1",
+        &[max.into()],
+    )?;
+    Ok(Some(("max_votes", ids)))
+}
+
+fn min_in_links_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    let Some(min) = q.min_in_links else {
+        return Ok(None);
+    };
+    Ok(Some(("min_in_links", in_link_ids(conn, ">=", min)?)))
+}
+
+fn max_in_links_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    let Some(max) = q.max_in_links else {
+        return Ok(None);
+    };
+    Ok(Some(("max_in_links", in_link_ids(conn, "<=", max)?)))
+}
+
+fn min_out_links_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    let Some(min) = q.min_out_links else {
+        return Ok(None);
+    };
+    Ok(Some(("min_out_links", out_link_ids(conn, ">=", min)?)))
+}
+
+fn max_out_links_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    let Some(max) = q.max_out_links else {
+        return Ok(None);
+    };
+    Ok(Some(("max_out_links", out_link_ids(conn, "<=", max)?)))
+}
+
+fn preload_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    if !q.in_preload {
+        return Ok(None);
+    }
+    let ids = sql_ids(
+        conn,
+        "SELECT m.id FROM memory m WHERE EXISTS(
+             SELECT 1 FROM project p
+              WHERE (',' || p.mem_preload || ',') LIKE '%,' || m.key || ',%')",
+        &[],
+    )?;
+    Ok(Some(("in_preload", ids)))
+}
+
+fn age_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    let Some(days) = q.min_age_days else {
+        return Ok(None);
+    };
+    let ids = sql_ids(
+        conn,
+        "SELECT id FROM memory WHERE julianday('now') - julianday(created) >= ?1",
+        &[i64::from(days).into()],
+    )?;
+    Ok(Some(("min_age_days", ids)))
 }
 
 fn sql_ids(conn: &Connection, sql: &str, binds: &[rusqlite::types::Value]) -> Result<HashSet<i64>> {

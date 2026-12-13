@@ -91,8 +91,52 @@ fn percent(part: i64, whole: i64) -> Option<f64> {
 
 pub fn compute_seen(conn: &Connection, reader: &Reader) -> Result<Health> {
     let s = stats::compute_seen(conn, reader)?;
-    let scope = reader.scope();
+    let measures = measure(conn, reader, s.oldest.as_deref())?;
+    let rates = rates(&measures, &s);
+    let dup_pairs: Option<i64> = None;
+    let dup_pairs_min_distance: Option<f64> = None;
+    let suppressed = suppressions(&measures, &rates, dup_pairs);
 
+    Ok(Health {
+        scope: SCOPE,
+        scope_note: SCOPE_NOTE,
+        rows: s.memories,
+        body_chars: s.body_chars,
+        log_chars: measures.log_chars,
+        log_share: rates.log_share,
+        log_share_definition: LOG_SHARE_DEFINITION,
+        dup_pairs,
+        dup_pairs_min_distance,
+        dup_pairs_definition: DUP_PAIRS_DEFINITION,
+        woven: rates.woven,
+        woven_inbound: rates.woven_inbound,
+        woven_outbound: rates.woven_outbound,
+        woven_definition: WOVEN_DEFINITION,
+        cold30: rates.cold30,
+        cold30_population: measures.cold30_population,
+        cold30_definition: COLD30_DEFINITION,
+        tag_distinct: s.distinct_tags,
+        tag_singletons: s.singleton_tags,
+        rows_untagged: s.untagged,
+        edges: s.edges,
+        edges_per_row: rates.edges_per_row,
+        dangling: s.dangling,
+        suppressed,
+    })
+}
+
+struct Measures {
+    log_chars: i64,
+    woven: i64,
+    woven_inbound: i64,
+    woven_outbound: i64,
+    cold30_population: i64,
+    cold30_count: i64,
+    oldest_age_days: Option<f64>,
+}
+
+fn measure(conn: &Connection, reader: &Reader, oldest: Option<&str>) -> Result<Measures> {
+    let scope = reader.scope();
     let log_clause = LOG_CLASS_PREFIXES
         .iter()
         .map(|p| format!("key GLOB '{p}*'"))
@@ -124,9 +168,7 @@ pub fn compute_seen(conn: &Connection, reader: &Reader) -> Result<Health> {
     let older_than_30d = "created < datetime('now', '-30 days')";
     let cold30_population = scope.count(conn, "memory", older_than_30d)?;
     let cold30_count = scope.count(conn, "memory", &format!("{older_than_30d} AND visits = 0"))?;
-    let oldest_age_days: Option<f64> = s
-        .oldest
-        .as_deref()
+    let oldest_age_days = oldest
         .map(|created| {
             conn.query_row(
                 "SELECT julianday('now') - julianday(?1)",
@@ -136,63 +178,55 @@ pub fn compute_seen(conn: &Connection, reader: &Reader) -> Result<Health> {
         })
         .transpose()?;
 
-    let dup_pairs: Option<i64> = None;
-    let dup_pairs_min_distance: Option<f64> = None;
+    Ok(Measures {
+        log_chars,
+        woven,
+        woven_inbound,
+        woven_outbound,
+        cold30_population,
+        cold30_count,
+        oldest_age_days,
+    })
+}
 
-    let log_share = percent(log_chars, s.body_chars);
-    let woven = percent(woven, s.memories);
-    let woven_inbound = percent(woven_inbound, s.memories);
-    let woven_outbound = percent(woven_outbound, s.memories);
-    let cold30 = percent(cold30_count, cold30_population);
-    let edges_per_row = if s.memories > 0 {
-        Some(s.edges as f64 / s.memories as f64)
-    } else {
-        None
-    };
+struct Rates {
+    log_share: Option<f64>,
+    woven: Option<f64>,
+    woven_inbound: Option<f64>,
+    woven_outbound: Option<f64>,
+    cold30: Option<f64>,
+    edges_per_row: Option<f64>,
+}
 
-    let mut suppressed = Vec::new();
-    if cold30.is_none() {
-        suppressed.push(cold30_reason(oldest_age_days));
+fn rates(measures: &Measures, s: &stats::Stats) -> Rates {
+    Rates {
+        log_share: percent(measures.log_chars, s.body_chars),
+        woven: percent(measures.woven, s.memories),
+        woven_inbound: percent(measures.woven_inbound, s.memories),
+        woven_outbound: percent(measures.woven_outbound, s.memories),
+        cold30: percent(measures.cold30_count, measures.cold30_population),
+        edges_per_row: (s.memories > 0).then(|| s.edges as f64 / s.memories as f64),
     }
-    if log_share.is_none() {
+}
+
+fn suppressions(measures: &Measures, rates: &Rates, dup_pairs: Option<i64>) -> Vec<String> {
+    let mut suppressed = Vec::new();
+    if rates.cold30.is_none() {
+        suppressed.push(cold30_reason(measures.oldest_age_days));
+    }
+    if rates.log_share.is_none() {
         suppressed.push(LOG_SHARE_SUPPRESSED.to_string());
     }
-    if woven.is_none() {
+    if rates.woven.is_none() {
         suppressed.push(WOVEN_SUPPRESSED.to_string());
     }
     if dup_pairs.is_none() {
         suppressed.push(DUP_PAIRS_SUPPRESSED.to_string());
     }
-    if edges_per_row.is_none() {
+    if rates.edges_per_row.is_none() {
         suppressed.push(EDGES_PER_ROW_SUPPRESSED.to_string());
     }
-
-    Ok(Health {
-        scope: SCOPE,
-        scope_note: SCOPE_NOTE,
-        rows: s.memories,
-        body_chars: s.body_chars,
-        log_chars,
-        log_share,
-        log_share_definition: LOG_SHARE_DEFINITION,
-        dup_pairs,
-        dup_pairs_min_distance,
-        dup_pairs_definition: DUP_PAIRS_DEFINITION,
-        woven,
-        woven_inbound,
-        woven_outbound,
-        woven_definition: WOVEN_DEFINITION,
-        cold30,
-        cold30_population,
-        cold30_definition: COLD30_DEFINITION,
-        tag_distinct: s.distinct_tags,
-        tag_singletons: s.singleton_tags,
-        rows_untagged: s.untagged,
-        edges: s.edges,
-        edges_per_row,
-        dangling: s.dangling,
-        suppressed,
-    })
+    suppressed
 }
 
 #[cfg(test)]

@@ -180,34 +180,58 @@ fn add_impl(
     let queued = prepared.changes_document(mem);
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     may_write(&tx, &prepared.key, actor)?;
-    if let Some(want) = expected {
-        let current = live_version(&tx, &prepared.key)?;
-        if current != want {
-            return Ok((0, prepared.key, false, Some(current)));
-        }
+    if let Some(current) = check_expected_version(&tx, &prepared.key, expected)? {
+        return Ok((0, prepared.key, false, Some(current)));
     }
+    guard_credit(&tx, credited, actor)?;
+    guard_addressed_author(&tx, &prepared.key, mem)?;
+    let id = apply(&tx, mem, &prepared)?;
+    tx.commit()?;
+    Ok((id, prepared.key, queued, None))
+}
+
+fn check_expected_version(
+    conn: &Connection,
+    key: &str,
+    expected: Option<i64>,
+) -> Result<Option<i64>> {
+    let Some(want) = expected else {
+        return Ok(None);
+    };
+    let current = live_version(conn, key)?;
+    Ok((current != want).then_some(current))
+}
+
+fn guard_credit(conn: &Connection, credited: Option<&str>, actor: Option<&str>) -> Result<()> {
     match (credited, actor) {
         (Some(credited), Some(proven)) if !credited.eq_ignore_ascii_case(proven) => {
-            may_act_as(&tx, proven, credited)?;
+            may_act_as(conn, proven, credited)
         }
-        _ => {}
+        _ => Ok(()),
     }
+}
+
+/// A row addressed to others must have an author who can read it. That is the
+/// whole rule; this only says which part of it a write is breaking.
+fn guard_addressed_author(conn: &Connection, key: &str, mem: &Memory) -> Result<()> {
     let addressed = !mem.audience.trim().is_empty() && mem.audience != audience::PUBLIC;
-    if addressed {
-        audience::validated(&tx, &mem.audience)?;
+    if !addressed {
+        return Ok(());
     }
-    let stored_audience: Option<String> = tx
+    audience::validated(conn, &mem.audience)?;
+
+    let stored_audience: Option<String> = conn
         .query_row(
             "SELECT audience FROM memory WHERE key = ?1",
-            params![prepared.key],
+            params![key],
             |r| r.get(0),
         )
         .optional()?
         .flatten();
-    let stored_author: Option<String> = tx
+    let stored_author: Option<String> = conn
         .query_row(
             "SELECT asserted_by FROM memory WHERE key = ?1",
-            params![prepared.key],
+            params![key],
             |r| r.get(0),
         )
         .optional()?
@@ -215,19 +239,19 @@ fn add_impl(
     let is_anonymous =
         |a: &str| a.trim().is_empty() || a.eq_ignore_ascii_case(crate::identity::ANONYMOUS);
     let legacy_unattributed = stored_author.as_deref().is_some_and(is_anonymous);
-    if addressed
-        && mem
-            .asserted_by
-            .as_deref()
-            .map(str::trim)
-            .filter(|a| !a.is_empty())
-            .is_none()
+
+    if mem
+        .asserted_by
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .is_none()
     {
         return Err(Error::Invalid(format!(
             "`{}` is addressed to others but names no author. An unattributed row has nobody to read \
              it, and the store's own default (`anonymous`) would make it the exact state the audience \
              rule exists to prevent. Name the pen that writes it, or pass `as: <pen>` with a live lend.",
-            prepared.key
+            key
         )));
     }
     let author = mem
@@ -235,70 +259,72 @@ fn add_impl(
         .as_deref()
         .map(str::trim)
         .filter(|a| !a.is_empty());
-    if addressed && author.is_some_and(is_anonymous) && !legacy_unattributed {
+    if author.is_some_and(is_anonymous) && !legacy_unattributed {
         return Err(Error::Invalid(format!(
             "`{}` would be addressed to others only while its author claims to be unattributed \
              (`{}`). An unattributed row has nobody to read it: name the pen that writes it, or pass \
              `as: <pen>` with a live lend so the row is theirs.",
-            prepared.key,
+            key,
             mem.asserted_by.as_deref().unwrap_or("")
         )));
     }
-    if let (true, Some(author)) = (addressed, author) {
-        let legacy_author = is_anonymous(author) && legacy_unattributed;
-        if !legacy_author && !may_read_audience(&tx, author, &mem.audience)? {
-            let was_trapped = stored_audience
-                .as_deref()
-                .map(|a| !a.trim().is_empty() && a != audience::PUBLIC)
-                .unwrap_or(false);
-            let same_audience = if stored_audience.as_deref() == Some(mem.audience.as_str()) {
-                true
-            } else {
-                match (
-                    audience::parse(stored_audience.as_deref().unwrap_or_default()),
-                    audience::parse(&mem.audience),
-                ) {
-                    (Some(old), Some(new)) => {
-                        let mut a: Vec<String> = new.iter().map(|t| t.token()).collect();
-                        let mut b: Vec<String> = old.iter().map(|t| t.token()).collect();
-                        a.sort();
-                        b.sort();
-                        a == b
-                    }
-                    _ => false,
-                }
-            };
-            let audience_changed = !same_audience;
-            return Err(Error::Invalid(format!(
-                "`{}` {} invisible to its own author: the audience is `{}` and does not include \
-                 `{author}`. {}\n\nAdd `pen:{author}` — or `subtree:<one of {author}'s ancestors>` if \
-                 it is for a branch — or make it `public`. If this is genuinely a note FOR someone else \
-                 and not for you, credit them (`as: <pen>`, which needs a live lend) so the row is \
-                 theirs and the rule has an author who can read it. A row may be addressed to others; \
-                 it may not be addressed to others ONLY, because then nobody who answers for it can \
-                 read it.",
-                prepared.key,
-                if was_trapped {
-                    "IS ALREADY"
-                } else {
-                    "would be"
-                },
-                mem.audience,
-                if was_trapped && audience_changed {
-                    "The row was already unreadable to the pen that wrote it; this write changes the \
-                     audience, but the new one excludes the author too."
-                } else if was_trapped {
-                    "This write did not create that state — the row was already unreadable to the pen \
-                     that wrote it, and this write does not change the audience."
-                } else {
-                    ""
-                }
-            )));
-        }
+    let Some(author) = author else {
+        return Ok(());
+    };
+    let legacy_author = is_anonymous(author) && legacy_unattributed;
+    if legacy_author || may_read_audience(conn, author, &mem.audience)? {
+        return Ok(());
     }
-    let id = apply(&tx, mem, &prepared)?;
-    tx.commit()?;
-    Ok((id, prepared.key, queued, None))
+
+    let was_trapped = stored_audience
+        .as_deref()
+        .map(|a| !a.trim().is_empty() && a != audience::PUBLIC)
+        .unwrap_or(false);
+    let audience_changed = !same_audience(stored_audience.as_deref(), &mem.audience);
+    Err(Error::Invalid(format!(
+        "`{}` {} invisible to its own author: the audience is `{}` and does not include \
+         `{author}`. {}\n\nAdd `pen:{author}` — or `subtree:<one of {author}'s ancestors>` if \
+         it is for a branch — or make it `public`. If this is genuinely a note FOR someone else \
+         and not for you, credit them (`as: <pen>`, which needs a live lend) so the row is \
+         theirs and the rule has an author who can read it. A row may be addressed to others; \
+         it may not be addressed to others ONLY, because then nobody who answers for it can \
+         read it.",
+        key,
+        if was_trapped {
+            "IS ALREADY"
+        } else {
+            "would be"
+        },
+        mem.audience,
+        if was_trapped && audience_changed {
+            "The row was already unreadable to the pen that wrote it; this write changes the \
+             audience, but the new one excludes the author too."
+        } else if was_trapped {
+            "This write did not create that state — the row was already unreadable to the pen \
+             that wrote it, and this write does not change the audience."
+        } else {
+            ""
+        }
+    )))
+}
+
+fn same_audience(stored: Option<&str>, next: &str) -> bool {
+    if stored == Some(next) {
+        return true;
+    }
+    match (
+        audience::parse(stored.unwrap_or_default()),
+        audience::parse(next),
+    ) {
+        (Some(old), Some(new)) => {
+            let mut a: Vec<String> = new.iter().map(|t| t.token()).collect();
+            let mut b: Vec<String> = old.iter().map(|t| t.token()).collect();
+            a.sort();
+            b.sort();
+            a == b
+        }
+        _ => false,
+    }
 }
 
 pub fn live_version(conn: &Connection, key: &str) -> Result<i64> {

@@ -15,7 +15,7 @@ pub struct Envelope {
     pub subject: String,
     pub encoding: String,
     pub bytes: i64,
-    /// Whether the reader asking has fetched this letter's body (`mail_read`).
+    /// Whether a body was ever delivered (`mail_next` / `mail_get`); search never moves it.
     #[serde(default)]
     pub read: bool,
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -95,13 +95,15 @@ pub fn send(
     read_envelope(conn, seq)?.ok_or_else(|| Error::Invalid("letter vanished after insert".into()))
 }
 
-/// A page of the box: letters after `since`, read or not. Paging is by `seq`;
-/// the `read` flag says whether a body was ever fetched, and filters nothing.
-pub fn inbox(
+/// A page of the box, NEWEST FIRST: letters `seq < before`, at most `count`.
+/// Paging is by `seq`; the `read` flag says whether a body was ever fetched and
+/// filters nothing. The subject is cut to [`TITLE_CHARS`] because the page is a
+/// view: the whole subject is in `mail_get`.
+pub fn index(
     conn: &Connection,
     recipient: &str,
-    since: Option<i64>,
-    limit: usize,
+    before: Option<i64>,
+    count: usize,
 ) -> Result<Vec<Envelope>> {
     let mut stmt = conn.prepare(
         "SELECT seq, at, sender, subject, encoding, bytes,
@@ -109,30 +111,161 @@ pub fn inbox(
                      THEN asserted_by END,
                 sent_under, read
            FROM mail
-          WHERE recipient = ?1 AND seq > ?2
-          ORDER BY seq LIMIT ?3",
+          WHERE recipient = ?1 AND seq < ?2
+          ORDER BY seq DESC LIMIT ?3",
     )?;
     let rows = stmt.query_map(
         params![
             recipient.trim().to_ascii_lowercase(),
-            since.unwrap_or(0),
-            limit as i64
+            before.unwrap_or(i64::MAX),
+            count as i64
         ],
-        |r| {
-            Ok(Envelope {
-                seq: r.get(0)?,
-                at: r.get(1)?,
-                sender: r.get(2)?,
-                subject: r.get(3)?,
-                encoding: r.get(4)?,
-                bytes: r.get(5)?,
-                sent_by: r.get(6)?,
-                sent_under: r.get(7)?,
-                read: r.get(8)?,
-            })
-        },
+        envelope_row,
     )?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    Ok(rows
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(titled)
+        .collect())
+}
+
+/// The same page shape as [`index`], but selected by words in the subject, body
+/// or sender. A view, never a receipt: search must not move the `read` flag.
+pub fn search(
+    conn: &Connection,
+    recipient: &str,
+    needle: &str,
+    before: Option<i64>,
+    count: usize,
+) -> Result<Vec<Envelope>> {
+    let terms = search_terms(needle)?;
+    let mut stmt = conn.prepare(
+        "SELECT m.seq, m.at, m.sender, m.subject, m.encoding, m.bytes,
+                CASE WHEN m.asserted_by IS NOT NULL AND lower(m.asserted_by) <> lower(m.sender)
+                     THEN m.asserted_by END,
+                m.sent_under, m.read
+           FROM mail_fts f
+           JOIN mail m ON m.rowid = f.rowid
+          WHERE mail_fts MATCH ?1 AND m.recipient = ?2 AND m.seq < ?3
+          ORDER BY m.seq DESC LIMIT ?4",
+    )?;
+    let rows = stmt.query_map(
+        params![
+            terms,
+            recipient.trim().to_ascii_lowercase(),
+            before.unwrap_or(i64::MAX),
+            count as i64
+        ],
+        envelope_row,
+    )?;
+    Ok(rows
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(titled)
+        .collect())
+}
+
+fn envelope_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Envelope> {
+    Ok(Envelope {
+        seq: r.get(0)?,
+        at: r.get(1)?,
+        sender: r.get(2)?,
+        subject: r.get(3)?,
+        encoding: r.get(4)?,
+        bytes: r.get(5)?,
+        sent_by: r.get(6)?,
+        sent_under: r.get(7)?,
+        read: r.get(8)?,
+    })
+}
+
+/// The one place the index's subject is shortened. 70 characters, ellipsis included.
+pub const TITLE_CHARS: usize = 70;
+
+fn titled(mut envelope: Envelope) -> Envelope {
+    if envelope.subject.chars().count() > TITLE_CHARS {
+        let kept: String = envelope.subject.chars().take(TITLE_CHARS - 1).collect();
+        envelope.subject = format!("{kept}…");
+    }
+    envelope
+}
+
+fn search_terms(needle: &str) -> Result<String> {
+    let parts: Vec<String> = needle
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'))
+        .map(|t| t.replace('"', ""))
+        .filter(|t| !t.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return Err(Error::Invalid("`needle` has no searchable terms".into()));
+    }
+    if let Some(short) = parts.iter().find(|t| t.len() < 2) {
+        return Err(Error::Invalid(format!(
+            "`{short}` is a single character: a one-letter term is not a word search. Use a longer \
+             fragment."
+        )));
+    }
+    Ok(parts
+        .iter()
+        .map(|t| format!("\"{t}\""))
+        .collect::<Vec<_>>()
+        .join(" AND "))
+}
+
+/// The key lookup: one letter, body whole, and the flag set as it is delivered.
+/// Idempotent — fetching twice marks it once. The box is the recipient's, so a
+/// `seq` from another pen's spool is not found, never merely unreadable.
+pub fn get(conn: &mut Connection, recipient: &str, seq: i64) -> Result<(Option<Letter>, i64)> {
+    let recipient = recipient.trim().to_ascii_lowercase();
+    let tx = conn.transaction()?;
+    let mut letter = read(&tx, seq)?.filter(|l| l.recipient.eq_ignore_ascii_case(&recipient));
+    if letter.is_some() {
+        tx.execute(
+            "UPDATE mail SET read = 1 WHERE seq = ?1 AND read = 0",
+            params![seq],
+        )?;
+    }
+    let unread = unread(&tx, &recipient)?;
+    tx.commit()?;
+    if let Some(letter) = letter.as_mut() {
+        letter.envelope.read = true;
+    }
+    Ok((letter, unread))
+}
+
+/// The queue: the OLDEST unread letter `seq > after`, body included, marked read
+/// in the same transaction that selects it. `after` is a join handshake, used
+/// once; afterwards the flag is the bookkeeping. Returns the letter (or none when
+/// the queue is empty) and the box's remaining unread count.
+pub fn next(
+    conn: &mut Connection,
+    recipient: &str,
+    after: Option<i64>,
+) -> Result<(Option<Letter>, i64)> {
+    let recipient = recipient.trim().to_ascii_lowercase();
+    let tx = conn.transaction()?;
+    let seq: Option<i64> = tx
+        .query_row(
+            "SELECT seq FROM mail
+              WHERE recipient = ?1 AND read = 0 AND seq > ?2
+              ORDER BY seq LIMIT 1",
+            params![recipient, after.unwrap_or(0)],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let mut letter = match seq {
+        Some(seq) => {
+            tx.execute("UPDATE mail SET read = 1 WHERE seq = ?1", params![seq])?;
+            read(&tx, seq)?
+        }
+        None => None,
+    };
+    let unread = unread(&tx, &recipient)?;
+    tx.commit()?;
+    if let Some(letter) = letter.as_mut() {
+        letter.envelope.read = true;
+    }
+    Ok((letter, unread))
 }
 
 /// The owner has fetched this letter's body. Idempotent.

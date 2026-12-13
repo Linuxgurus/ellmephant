@@ -190,8 +190,10 @@ becomes a compatibility shim for clients that speak it rather than a dependency 
 | `claim_release` | `POST /claim/{key}/release` | **implemented** |
 | `claim_list` | `GET /claim` | **implemented** |
 | `mail_send` | `POST /mail` | **implemented** |
-| `mail_inbox` | `GET /mail` | **implemented** |
-| `mail_read` | `GET /mail/{seq}` | **implemented** |
+| `mail_index` | `GET /mail` | **implemented** |
+| `mail_next` | `GET /mail/next` | **implemented** |
+| `mail_get` | `GET /mail/{seq}` | **implemented** |
+| `mail_search` | `GET /mail/search` | **implemented** |
 | `mail_prune` | `POST /mail/prune` | **implemented** |
 | — | `GET /health` | **implemented** |
 | — | `GET /bootstrap` | **implemented** |

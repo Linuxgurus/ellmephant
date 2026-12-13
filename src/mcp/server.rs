@@ -1,5 +1,4 @@
 use super::*;
-use crate::mcp::context::{pen_name, reader_of};
 
 #[derive(Clone)]
 pub struct MemoryServer {
@@ -46,23 +45,6 @@ impl MemoryServer {
     pub fn with_surface(mut self, surface: Surface) -> Self {
         self.surface = surface;
         self
-    }
-
-    pub(super) async fn mail_box_for(
-        &self,
-        ctx: &rmcp::service::RequestContext<rmcp::RoleServer>,
-        requested: &str,
-    ) -> std::result::Result<String, String> {
-        let who = pen_name(ctx, self.declared.as_deref(), &self.paths)?;
-        let (reader, box_name) = (who.clone(), requested.to_string());
-        self.with_read(
-            "mail_box_for",
-            reader_of(ctx, self.declared.as_deref(), &self.paths),
-            move |s| s.mail_may_open_box(&reader, &box_name),
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        Ok(who)
     }
 
     pub fn with_identity(mut self, name: impl Into<String>) -> Self {

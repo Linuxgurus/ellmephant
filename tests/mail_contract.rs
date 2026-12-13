@@ -167,87 +167,57 @@ async fn seed_letter(app: &axum::Router, secret: &str) -> i64 {
     parsed["seq"].as_i64().expect("seq")
 }
 
-struct Case {
-    tool: &'static str,
-    args: fn(&str) -> serde_json::Value,
-    method: fn() -> Method,
-    uri: fn(&str) -> String,
-    body: &'static str,
-}
-
-fn cases() -> Vec<Case> {
-    vec![
-        Case {
-            tool: "mail_inbox",
-            args: |_| serde_json::json!({ "recipient": OTHER, "limit": 10 }),
-            method: || Method::GET,
-            uri: |_| format!("/mail?recipient={OTHER}"),
-            body: "",
-        },
-        Case {
-            tool: "mail_read",
-            args: |_| serde_json::json!({ "seq": 1 }),
-            method: || Method::GET,
-            uri: |_| "/mail/1".to_string(),
-            body: "",
-        },
-    ]
-}
-
-fn refusal_clause(verb: &str) -> String {
-    format!("may not {verb} `{OTHER}`'s mail")
-}
-
 #[tokio::test]
-async fn a_stranger_is_refused_on_both_doors_in_the_same_words() {
-    for case in cases() {
-        let dir = tempfile::tempdir().unwrap();
-        let (secret, other_secret) = provision(dir.path());
-        let (app, mcp) = doors(dir.path());
-        seed_letter(&app, &other_secret).await;
+async fn another_pens_letter_is_not_found_by_seq_on_either_door() {
+    let dir = tempfile::tempdir().unwrap();
+    let (secret, other_secret) = provision(dir.path());
+    let (app, mcp) = doors(dir.path());
+    let seq = seed_letter(&app, &other_secret).await;
 
-        let (status, http_body) = request(
-            &app,
-            (case.method)(),
-            &(case.uri)(""),
-            Some((PEN, &secret)),
-            None,
-            case.body,
-        )
-        .await;
-        assert_eq!(
-            status,
-            StatusCode::FORBIDDEN,
-            "HTTP {} must refuse a stranger with 403, got {status}: {http_body}",
-            case.tool
-        );
+    let (status, body) = request(
+        &app,
+        Method::GET,
+        &format!("/mail/{seq}?format=json"),
+        Some((PEN, &secret)),
+        None,
+        "",
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "a seq from another pen's spool is not in this box: {body}"
+    );
 
-        let mcp_body = mcp_call(mcp, Some(PEN), case.tool, (case.args)(PEN))
-            .await
-            .expect_err(&format!("MCP {} accepted a stranger", case.tool));
+    let mcp_body = mcp_call(
+        mcp.clone(),
+        Some(PEN),
+        "mail_get",
+        serde_json::json!({ "seq": seq }),
+    )
+    .await
+    .expect("mail_get over MCP answers rather than refusing");
+    let parsed: serde_json::Value = serde_json::from_str(&mcp_body).expect("json");
+    assert!(
+        parsed["letter"].is_null(),
+        "the other pen's letter is not found: {mcp_body}"
+    );
 
-        let clause = refusal_clause("read");
-        assert!(
-            http_body.contains(&clause),
-            "HTTP {} refused, but not with the box rule: {http_body}",
-            case.tool
-        );
-        assert!(
-            mcp_body.contains(&clause),
-            "MCP {} refused, but not with the box rule: {mcp_body}",
-            case.tool
-        );
-        assert_eq!(
-            http_body.trim(),
-            mcp_body.trim(),
-            "the two doors refused {} in different words — a refusal is part of the law",
-            case.tool
-        );
-        assert!(
-            !http_body.contains("    "),
-            "the refusal contains a run of blanks — a word was cut out of it: {http_body}"
-        );
-    }
+    // And the miss did not mark someone else's letter read.
+    let unseen = mcp_call(
+        mcp,
+        Some(OTHER),
+        "mail_index",
+        serde_json::json!({ "count": 10 }),
+    )
+    .await
+    .expect("the owner may index");
+    let unseen: serde_json::Value = serde_json::from_str(&unseen).expect("json");
+    assert_eq!(
+        unseen["unread"], 1,
+        "the letter is still unread for its owner"
+    );
+    assert_eq!(unseen["letters"][0]["read"], false);
 }
 
 #[tokio::test]
@@ -259,21 +229,108 @@ async fn a_pen_may_open_its_own_box_on_both_doors() {
     let (status, body) = request(
         &app,
         Method::GET,
-        &format!("/mail?recipient={PEN}&limit=10"),
+        "/mail?count=10",
         Some((PEN, &secret)),
         None,
         "",
     )
     .await;
     assert_eq!(status, StatusCode::OK, "own box over HTTP: {body}");
+    assert!(
+        body.contains("| seq | at | read | from | title |"),
+        "{body}"
+    );
     mcp_call(
         mcp,
         Some(PEN),
-        "mail_inbox",
-        serde_json::json!({ "recipient": PEN, "limit": 10 }),
+        "mail_index",
+        serde_json::json!({ "count": 10 }),
     )
     .await
     .expect("own box over MCP");
+}
+
+#[tokio::test]
+async fn the_four_read_verbs_answer_over_http() {
+    let dir = tempfile::tempdir().unwrap();
+    let (secret, other_secret) = provision(dir.path());
+    let (app, _mcp) = doors(dir.path());
+
+    let body = serde_json::json!({
+        "sender": OTHER, "recipient": PEN, "subject": "velero restore",
+        "body": "the volume came back",
+    })
+    .to_string();
+    let (status, out) = request(
+        &app,
+        Method::POST,
+        "/mail?format=json",
+        Some((OTHER, &other_secret)),
+        Some("application/json"),
+        &body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "seed letter: {out}");
+    let seq = serde_json::from_str::<serde_json::Value>(&out).expect("json")["seq"]
+        .as_i64()
+        .expect("seq");
+
+    let (status, index) = request(
+        &app,
+        Method::GET,
+        "/mail?count=10",
+        Some((PEN, &secret)),
+        None,
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "index: {index}");
+    assert!(
+        index.contains("| seq | at | read | from | title |"),
+        "{index}"
+    );
+
+    let (status, found) = request(
+        &app,
+        Method::GET,
+        "/mail/search?needle=velero",
+        Some((PEN, &secret)),
+        None,
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "search: {found}");
+    assert!(
+        found.contains("| seq | at | read | from | title |"),
+        "{found}"
+    );
+
+    let (status, got) = request(
+        &app,
+        Method::GET,
+        &format!("/mail/{seq}"),
+        Some((PEN, &secret)),
+        None,
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "get: {got}");
+    assert!(got.contains("the volume came back"), "{got}");
+
+    let (status, next) = request(
+        &app,
+        Method::GET,
+        "/mail/next",
+        Some((PEN, &secret)),
+        None,
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "next: {next}");
+    assert!(
+        next.contains("no unread mail"),
+        "the one letter was already fetched: {next}"
+    );
 }
 
 #[tokio::test]
@@ -283,28 +340,15 @@ async fn an_unproven_reader_is_refused_on_both_doors() {
     let (app, mcp) = doors(dir.path());
     seed_letter(&app, &other_secret).await;
 
-    let (status, body) = request(
-        &app,
-        Method::GET,
-        &format!("/mail?recipient={PEN}"),
-        None,
-        None,
-        "",
-    )
-    .await;
+    let (status, body) = request(&app, Method::GET, "/mail", None, None, "").await;
     assert!(
         status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN,
         "HTTP refused an unproven mail reader with {status}: {body}"
     );
 
-    let mcp_body = mcp_call(
-        mcp,
-        None,
-        "mail_inbox",
-        serde_json::json!({ "recipient": PEN }),
-    )
-    .await
-    .expect_err("MCP accepted an unproven mail reader");
+    let mcp_body = mcp_call(mcp, None, "mail_index", serde_json::json!({}))
+        .await
+        .expect_err("MCP accepted an unproven mail reader");
     assert!(
         mcp_body.contains("proven identity"),
         "MCP refused, but not at the identity gate: {mcp_body}"

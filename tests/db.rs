@@ -41,6 +41,13 @@ fn drop_sent_under(conn: &Connection) {
         )
         .unwrap();
     if has_mail > 0 {
+        // Undo 0047 first: its index names `read`, and SQLite will not drop an
+        // indexed column. Reopening rebuilds the index and the word index.
+        let _ = conn.execute("DROP TABLE IF EXISTS mail_fts", []);
+        for trigger in ["mail_fts_ai", "mail_fts_ad", "mail_fts_au"] {
+            let _ = conn.execute(&format!("DROP TRIGGER IF EXISTS {trigger}"), []);
+        }
+        let _ = conn.execute("DROP INDEX IF EXISTS idx_mail_inbox", []);
         let _ = conn.execute("ALTER TABLE mail DROP COLUMN sent_under", []);
         let _ = conn.execute("ALTER TABLE mail DROP COLUMN read", []);
     }

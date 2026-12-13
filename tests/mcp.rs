@@ -1131,7 +1131,7 @@ async fn semantic_search_honours_the_kind_parameter() {
 }
 
 #[tokio::test]
-async fn mail_read_marks_the_letter_and_the_unread_count_drops() {
+async fn mail_index_search_next_and_get_are_one_queue_and_one_view() {
     let dir = tempfile::tempdir().unwrap();
     let server = MemoryServer::new(session(dir.path())).with_identity("tester");
 
@@ -1162,69 +1162,67 @@ async fn mail_read_marks_the_letter_and_the_unread_count_drops() {
         assert!(!sent.is_error.unwrap_or(false), "{}", text(&sent));
     }
 
-    let inbox = call(
-        &client,
-        "mail_inbox",
-        serde_json::json!({ "recipient": "tester" }),
-    )
-    .await;
-    assert!(!inbox.is_error.unwrap_or(false), "{}", text(&inbox));
-    let first: serde_json::Value = serde_json::from_str(&text(&inbox)).expect("json");
-    assert_eq!(first["reader"], "tester");
-    assert_eq!(first["unread"], 2, "one call answers 'how much mail'");
-    assert_eq!(
-        first["letters"][0]["read"], false,
-        "the envelope carries the flag"
+    let index = call(&client, "mail_index", serde_json::json!({ "count": 10 })).await;
+    assert!(!index.is_error.unwrap_or(false), "{}", text(&index));
+    let page: serde_json::Value = serde_json::from_str(&text(&index)).expect("json");
+    assert_eq!(page["unread"], 2, "one call answers 'how much mail'");
+    assert_eq!(page["letters"][0]["read"], false);
+    assert!(
+        page["letters"][0]["seq"].as_i64() > page["letters"][1]["seq"].as_i64(),
+        "newest first"
     );
-
-    let seqs: Vec<i64> = first["letters"]
+    assert_eq!(
+        page["head"], page["letters"][0]["seq"],
+        "head is the newest"
+    );
+    let seqs: Vec<i64> = page["letters"]
         .as_array()
         .expect("letters")
         .iter()
         .map(|l| l["seq"].as_i64().expect("seq"))
         .collect();
-    assert_eq!(seqs.len(), 2);
 
-    for seq in &seqs {
-        let letter = call(&client, "mail_read", serde_json::json!({ "seq": seq })).await;
-        assert!(!letter.is_error.unwrap_or(false), "{}", text(&letter));
-        let parsed: serde_json::Value = serde_json::from_str(&text(&letter)).expect("json");
-        assert_eq!(parsed["read"], true, "the fetch marks it read");
-    }
-
-    let cleared = call(
+    let found = call(
         &client,
-        "mail_inbox",
-        serde_json::json!({ "recipient": "tester" }),
+        "mail_search",
+        serde_json::json!({ "needle": "letter" }),
     )
     .await;
+    assert!(!found.is_error.unwrap_or(false), "{}", text(&found));
+    let found: serde_json::Value = serde_json::from_str(&text(&found)).expect("json");
+    assert_eq!(found["letters"].as_array().map(Vec::len), Some(2));
+    assert_eq!(found["unread"], 2, "search never marks read");
+
+    let queued = call(&client, "mail_next", serde_json::json!({})).await;
+    assert!(!queued.is_error.unwrap_or(false), "{}", text(&queued));
+    let queued: serde_json::Value = serde_json::from_str(&text(&queued)).expect("json");
+    assert_eq!(queued["letter"]["seq"], seqs[1], "the OLDEST unread letter");
+    assert_eq!(queued["letter"]["read"], true, "delivery is the read");
+    assert_eq!(queued["unread"], 1);
+
+    let got = call(&client, "mail_get", serde_json::json!({ "seq": seqs[0] })).await;
+    assert!(!got.is_error.unwrap_or(false), "{}", text(&got));
+    let got: serde_json::Value = serde_json::from_str(&text(&got)).expect("json");
+    assert_eq!(got["letter"]["read"], true);
+    assert_eq!(got["unread"], 0);
+
+    let cleared = call(&client, "mail_index", serde_json::json!({})).await;
     let cleared: serde_json::Value = serde_json::from_str(&text(&cleared)).expect("json");
-    assert_eq!(
-        cleared["letters"].as_array().map(Vec::len),
-        Some(2),
-        "the page is the box, read or not"
-    );
+    assert_eq!(cleared["unread"], 0);
     assert!(
         cleared["letters"]
             .as_array()
             .expect("letters")
             .iter()
             .all(|l| l["read"] == true),
-        "every letter now carries the flag"
+        "the index shows the flag it never moves"
     );
-    assert_eq!(cleared["unread"], 0, "a count of letters with read = 0");
 
-    let paged = call(
-        &client,
-        "mail_inbox",
-        serde_json::json!({ "recipient": "tester", "since": 0 }),
-    )
-    .await;
-    let paged: serde_json::Value = serde_json::from_str(&text(&paged)).expect("json");
-    assert_eq!(
-        paged["letters"].as_array().map(Vec::len),
-        Some(2),
-        "an explicit since pages the box regardless of read state"
+    let empty = call(&client, "mail_next", serde_json::json!({})).await;
+    let empty: serde_json::Value = serde_json::from_str(&text(&empty)).expect("json");
+    assert!(
+        empty["letter"].is_null(),
+        "an empty queue is null, not an error"
     );
 
     client.cancel().await.expect("cancel");

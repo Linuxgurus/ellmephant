@@ -966,31 +966,54 @@ pub struct MailSurrogatesParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct MailInboxParams {
-    #[schemars(
-        description = "Whose box: the self whose mail this is (`stet`, `twine`). Only that owner may read it."
-    )]
-    pub recipient: String,
+pub struct MailIndexParams {
     #[serde(default)]
     #[schemars(
-        description = "Page the box from this `seq` (letters `seq > since`), whether or not they are marked read. Omit it to start at the beginning of the box."
+        description = "Page backwards from this `seq` (letters `seq < before`). Omit it to start at the newest letter."
     )]
-    pub since: Option<i64>,
+    pub before: Option<i64>,
     #[serde(default)]
-    #[schemars(
-        description = "Block up to this many seconds (max 25) and return the moment a letter lands. This is how a hand waits for mail without polling; omit it to check and return immediately."
-    )]
-    pub wait_seconds: Option<u64>,
-    #[serde(default)]
-    #[schemars(description = "Most envelopes to return (default 50, max 500).")]
-    pub limit: Option<usize>,
+    #[schemars(description = "Most envelopes to return (default 10, max 500).")]
+    pub count: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct MailReadParams {
-    #[schemars(description = "The `seq` from `mail_inbox`.")]
+pub struct MailNextParams {
+    #[serde(default)]
+    #[schemars(
+        description = "Join the queue after this `seq`: only letters `seq > after` are considered. Used ONCE, at join (`mail_index(count: 1)` gives `head`, then `mail_next(after: head)`); after that the read flag is the bookkeeping and `after` can be omitted."
+    )]
+    pub after: Option<i64>,
+    #[serde(default)]
+    #[schemars(
+        description = "Block up to this many seconds (max 25) and return the moment an unread letter lands. This is how a hand waits for mail without polling; omit it to check and return immediately."
+    )]
+    pub wait_seconds: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailGetParams {
+    #[schemars(description = "The `seq` from `mail_index`, `mail_search` or `mail_next`.")]
     pub seq: i64,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MailSearchParams {
+    #[schemars(
+        description = "Words to look for in the subject, body and sender. Every term must appear; a one-letter term is refused."
+    )]
+    pub needle: String,
+    #[serde(default)]
+    #[schemars(
+        description = "Page backwards from this `seq` (letters `seq < before`). Omit it to start at the newest match."
+    )]
+    pub before: Option<i64>,
+    #[serde(default)]
+    #[schemars(description = "Most envelopes to return (default 10, max 500).")]
+    pub count: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

@@ -286,7 +286,7 @@ mod tests {
 
     const TERSE: &str = "Migration 0046 drops `mail_cursor`.\n\
         Read is a flag on the letter.\n\
-        `mail_read` sets it; `mail_inbox` does not.\n\
+        `mail_next` sets it; `mail_index` does not.\n\
         Cursor storage moved into `mail`, beside the row it advances.\n\
         A failed write leaves that cursor untouched, so replay re-reads the same letter.\n\
         Flag semantics: set on read, cleared on delivery, never inferred from position.\n\

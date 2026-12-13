@@ -228,12 +228,22 @@ pub const ROUTES: &[Route] = &[
     Route {
         method: "GET",
         path: "/mail",
-        tool: "mail_inbox",
+        tool: "mail_index",
+    },
+    Route {
+        method: "GET",
+        path: "/mail/next",
+        tool: "mail_next",
+    },
+    Route {
+        method: "GET",
+        path: "/mail/search",
+        tool: "mail_search",
     },
     Route {
         method: "GET",
         path: "/mail/{seq}",
-        tool: "mail_read",
+        tool: "mail_get",
     },
     Route {
         method: "POST",

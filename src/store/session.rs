@@ -853,13 +853,35 @@ impl Session {
         mail::surrogates_of(&self.conn, surrogate)
     }
 
-    pub fn mail_inbox(
+    pub fn mail_index(
         &self,
         recipient: &str,
-        since: Option<i64>,
-        limit: usize,
+        before: Option<i64>,
+        count: usize,
     ) -> Result<Vec<mail::Envelope>> {
-        mail::inbox(&self.conn, recipient, since, limit)
+        mail::index(&self.conn, recipient, before, count)
+    }
+
+    pub fn mail_search(
+        &self,
+        recipient: &str,
+        needle: &str,
+        before: Option<i64>,
+        count: usize,
+    ) -> Result<Vec<mail::Envelope>> {
+        mail::search(&self.conn, recipient, needle, before, count)
+    }
+
+    pub fn mail_get(&mut self, recipient: &str, seq: i64) -> Result<(Option<mail::Letter>, i64)> {
+        mail::get(&mut self.conn, recipient, seq)
+    }
+
+    pub fn mail_next(
+        &mut self,
+        recipient: &str,
+        after: Option<i64>,
+    ) -> Result<(Option<mail::Letter>, i64)> {
+        mail::next(&mut self.conn, recipient, after)
     }
 
     pub fn mail_unread(&self, recipient: &str) -> Result<i64> {
@@ -868,14 +890,6 @@ impl Session {
 
     pub fn mail_head(&self, recipient: &str) -> Result<i64> {
         mail::head(&self.conn, recipient)
-    }
-
-    pub fn mail_read(&self, seq: i64) -> Result<Option<mail::Letter>> {
-        mail::read(&self.conn, seq)
-    }
-
-    pub fn mail_mark_read(&self, seq: i64) -> Result<usize> {
-        mail::mark_read(&self.conn, seq)
     }
 
     pub fn mail_prune(&self, keep_days: i64) -> Result<usize> {

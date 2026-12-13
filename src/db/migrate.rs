@@ -233,6 +233,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0046_drop_mail_cursor.sql"),
         "drop `mail_cursor`: read is a flag on the letter, so the cursor has no reader and no job (#283)",
     ),
+    (
+        47,
+        include_str!("../../migrations/0047_mail_fts.sql"),
+        "the word index over mail, and the read flag in the box index: `mail_search` and `mail_next` (#285)",
+    ),
 ];
 
 /// The SQL a new store will run is checked in twice: once as the file `include_str!` reads, and

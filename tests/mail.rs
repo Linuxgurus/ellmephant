@@ -28,14 +28,14 @@ fn a_letter_is_stored_addressed_and_stamped() -> Result<()> {
         "I think the retry is wrong. Object?".len() as i64
     );
 
-    let inbox = mail::inbox(&conn, "twine", None, 50)?;
+    let inbox = mail::index(&conn, "twine", None, 50)?;
     assert_eq!(inbox.len(), 1);
     assert_eq!(inbox[0].seq, sent.seq);
     Ok(())
 }
 
 #[test]
-fn since_pages_the_box_after_a_seq() -> Result<()> {
+fn before_pages_the_box_newest_first() -> Result<()> {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths)?;
 
@@ -51,14 +51,14 @@ fn since_pages_the_box_after_a_seq() -> Result<()> {
         "text",
     )?;
 
-    let all = mail::inbox(&conn, "twine", Some(0), 50)?;
+    let all = mail::index(&conn, "twine", None, 50)?;
     assert_eq!(all.len(), 2, "only twine's box");
-    assert_eq!(all[0].seq, first.seq, "oldest first");
-    assert_eq!(all[1].seq, second.seq);
+    assert_eq!(all[0].seq, second.seq, "newest first");
+    assert_eq!(all[1].seq, first.seq);
 
-    let unread = mail::inbox(&conn, "twine", Some(first.seq), 50)?;
-    assert_eq!(unread.len(), 1, "everything after the seq");
-    assert_eq!(unread[0].seq, second.seq);
+    let older = mail::index(&conn, "twine", Some(second.seq), 50)?;
+    assert_eq!(older.len(), 1, "everything before the seq");
+    assert_eq!(older[0].seq, first.seq);
 
     assert_eq!(
         mail::head(&conn, "twine")?,
@@ -198,17 +198,20 @@ fn a_short_page_reports_its_own_top_not_the_boxs() -> Result<()> {
         )?;
     }
 
-    let page = mail::inbox(&conn, "stet", Some(0), 10)?;
-    let page_top = page.iter().map(|e| e.seq).max().expect("a full page");
+    let page = mail::index(&conn, "stet", None, 10)?;
+    let page_bottom = page.iter().map(|e| e.seq).min().expect("a full page");
     let box_top = mail::head(&conn, "stet")?;
 
     assert_eq!(page.len(), 10, "a page is a page");
     assert!(
-        page_top < box_top,
-        "the page's top ({page_top}) is NOT the box's top ({box_top}) — reporting one as the other \
-         is the defect, and the answer now carries both"
+        page_bottom < box_top,
+        "the page's bottom ({page_bottom}) is NOT the box's top ({box_top}) — reporting one as the \
+         other is the defect, and the answer now carries both"
     );
-    assert_eq!(page_top, page[9].seq, "the page top is its last letter");
+    assert_eq!(
+        page_bottom, page[9].seq,
+        "the page bottom is its oldest letter"
+    );
     assert_eq!(
         box_top, 40,
         "the box top is every letter ever addressed to it"
@@ -332,16 +335,15 @@ fn reading_marks_the_letter_read() -> Result<()> {
 
     assert_eq!(mail::unread(&conn, "stet")?, 1, "one left unread");
 
-    let fresh = mail::inbox(&conn, "stet", None, 50)?;
+    let fresh = mail::index(&conn, "stet", None, 50)?;
     assert_eq!(fresh.len(), 2, "the page is the box, read or not");
-    assert_eq!(fresh[0].seq, one.seq);
-    assert!(fresh[0].read, "the read letter says so");
-    assert_eq!(fresh[1].seq, two.seq);
-    assert!(!fresh[1].read, "the unread one still says so");
+    assert_eq!(fresh[0].seq, two.seq, "newest first");
+    assert!(!fresh[0].read, "the unread one still says so");
+    assert_eq!(fresh[1].seq, one.seq);
+    assert!(fresh[1].read, "the read letter says so");
 
-    let after_one = mail::inbox(&conn, "stet", Some(one.seq), 50)?;
-    assert_eq!(after_one.len(), 1, "`since` pages by seq");
-    assert_eq!(after_one[0].seq, two.seq);
+    let before_one = mail::index(&conn, "stet", Some(one.seq), 50)?;
+    assert!(before_one.is_empty(), "`before` pages by seq");
     Ok(())
 }
 
@@ -392,6 +394,172 @@ fn ordinary_letters_carry_no_sent_by() -> Result<()> {
     assert!(
         env.sent_under.is_none(),
         "nothing authorised, nothing to cite"
+    );
+    Ok(())
+}
+
+#[test]
+fn index_is_newest_first_and_unread_counts_the_whole_box() -> Result<()> {
+    let (_dir, paths) = temp_store();
+    let mut conn = db::open(&paths)?;
+
+    let first = mail::send(&conn, "james", "james", "stet", "one", "first", "text")?;
+    let second = mail::send(&conn, "james", "james", "stet", "two", "second", "text")?;
+    let page = mail::index(&conn, "stet", None, 1)?;
+    assert_eq!(page.len(), 1, "a page is bounded by count");
+    assert_eq!(
+        page[0].seq, second.seq,
+        "the page starts at the newest letter"
+    );
+    assert_eq!(
+        mail::unread(&conn, "stet")?,
+        2,
+        "unread is not the page's count"
+    );
+
+    mail::get(&mut conn, "stet", first.seq)?;
+    assert_eq!(
+        mail::unread(&conn, "stet")?,
+        1,
+        "getting a letter moves the box count, not the page"
+    );
+    Ok(())
+}
+
+#[test]
+fn index_cuts_the_subject_but_get_returns_it_whole() -> Result<()> {
+    let (_dir, paths) = temp_store();
+    let mut conn = db::open(&paths)?;
+    let subject = "s".repeat(mail::TITLE_CHARS + 30);
+
+    let sent = mail::send(&conn, "james", "james", "stet", &subject, "body", "text")?;
+    let page = mail::index(&conn, "stet", None, 10)?;
+    assert_eq!(
+        page[0].subject.chars().count(),
+        mail::TITLE_CHARS,
+        "the index's title is a bounded view"
+    );
+    assert!(page[0].subject.ends_with('…'), "{:?}", page[0].subject);
+
+    let (letter, _) = mail::get(&mut conn, "stet", sent.seq)?;
+    assert_eq!(
+        letter.expect("letter").envelope.subject,
+        subject,
+        "the whole subject is in get"
+    );
+    Ok(())
+}
+
+#[test]
+fn next_is_the_oldest_unread_and_marks_it_in_the_same_breath() -> Result<()> {
+    let (_dir, paths) = temp_store();
+    let mut conn = db::open(&paths)?;
+
+    let one = mail::send(&conn, "james", "james", "stet", "one", "first", "text")?;
+    let two = mail::send(&conn, "james", "james", "stet", "two", "second", "text")?;
+    let three = mail::send(&conn, "james", "james", "stet", "three", "third", "text")?;
+
+    let (letter, unread) = mail::next(&mut conn, "stet", None)?;
+    assert_eq!(letter.expect("first letter").envelope.seq, one.seq);
+    assert_eq!(unread, 2, "the remaining count, not the delivered one");
+
+    let (letter, _) = mail::next(&mut conn, "stet", None)?;
+    assert_eq!(letter.expect("second letter").envelope.seq, two.seq);
+
+    let (letter, unread) = mail::next(&mut conn, "stet", None)?;
+    assert_eq!(letter.expect("third letter").envelope.seq, three.seq);
+    assert_eq!(unread, 0);
+    assert!(
+        mail::next(&mut conn, "stet", None)?.0.is_none(),
+        "empty queue"
+    );
+    Ok(())
+}
+
+#[test]
+fn next_after_is_a_join_handshake_not_a_cursor() -> Result<()> {
+    let (_dir, paths) = temp_store();
+    let mut conn = db::open(&paths)?;
+
+    let one = mail::send(&conn, "james", "james", "stet", "one", "first", "text")?;
+    let two = mail::send(&conn, "james", "james", "stet", "two", "second", "text")?;
+
+    let head = mail::index(&conn, "stet", None, 1)?[0].seq;
+    assert_eq!(head, two.seq);
+
+    let (letter, unread) = mail::next(&mut conn, "stet", Some(head))?;
+    assert!(letter.is_none(), "joining after head skips the backlog");
+    assert_eq!(unread, 2, "and does not move the flag");
+
+    let (letter, _) = mail::next(&mut conn, "stet", None)?;
+    assert_eq!(letter.expect("first letter").envelope.seq, one.seq);
+    Ok(())
+}
+
+#[test]
+fn get_marks_read_idempotently_and_will_not_open_another_box() -> Result<()> {
+    let (_dir, paths) = temp_store();
+    let mut conn = db::open(&paths)?;
+
+    let sent = mail::send(&conn, "james", "james", "stet", "s", "body", "text")?;
+    let (letter, unread) = mail::get(&mut conn, "stet", sent.seq)?;
+    assert!(
+        letter.expect("letter").envelope.read,
+        "the fetch is the read"
+    );
+    assert_eq!(unread, 0);
+
+    let (again, _) = mail::get(&mut conn, "stet", sent.seq)?;
+    assert!(again.expect("letter").envelope.read, "idempotent");
+
+    let (not_yours, _) = mail::get(&mut conn, "twine", sent.seq)?;
+    assert!(
+        not_yours.is_none(),
+        "a seq from another pen's spool is not found"
+    );
+    Ok(())
+}
+
+#[test]
+fn search_reads_subject_body_and_sender_and_never_marks_read() -> Result<()> {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths)?;
+
+    mail::send(
+        &conn,
+        "james",
+        "james",
+        "stet",
+        "the deploy plan",
+        "velero restores the volume",
+        "text",
+    )?;
+    mail::send(
+        &conn,
+        "twin",
+        "twin",
+        "stet",
+        "unrelated",
+        "nothing to see",
+        "text",
+    )?;
+
+    let by_body = mail::search(&conn, "stet", "velero", None, 10)?;
+    assert_eq!(by_body.len(), 1, "the body is indexed");
+    assert!(!by_body[0].read, "search is a view");
+
+    let by_subject = mail::search(&conn, "stet", "deploy plan", None, 10)?;
+    assert_eq!(by_subject.len(), 1, "every term must appear");
+
+    let by_sender = mail::search(&conn, "stet", "twin", None, 10)?;
+    assert_eq!(by_sender.len(), 1, "the sender is indexed");
+
+    assert_eq!(mail::unread(&conn, "stet")?, 2, "no search moved the flag");
+    let older = mail::search(&conn, "stet", "velero", Some(by_body[0].seq), 10)?;
+    assert!(older.is_empty(), "`before` pages the matches");
+    assert!(
+        mail::search(&conn, "stet", "x", None, 10).is_err(),
+        "a one-letter term is refused"
     );
     Ok(())
 }

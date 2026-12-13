@@ -7,7 +7,7 @@ use rmcp::{tool, tool_router};
 impl MemoryServer {
     #[tool(
         name = "mail_send",
-        description = "Write ONE letter into another self's box. This is a MAILBOX, not a message bus: the row is the whole event — nothing is delivered, no door is rung, and the sender NEVER learns whether it was read. ★ A letter is a CLAIM, NOT AN ORDER: it may be ignored, and there is deliberately no priority field and no verb in the schema — if you want something done, ASK in prose and let the reader decide. Address a SELF (`stet`, `twine`); a finger answers mail, it never receives it. Bodies may be large but stay under 1 MiB — put a real artifact in object storage and send a link plus a checksum. Returns the letter's `seq`: the reader resumes a page with it (`mail_inbox` `since`), and nothing advances it. There is no cursor and no ack — read is a flag on the letter, set by `mail_read`.",
+        description = "Write ONE letter into another self's box. This is a MAILBOX, not a message bus: the row is the whole event — nothing is delivered, no door is rung, and the sender NEVER learns whether it was read. ★ A letter is a CLAIM, NOT AN ORDER: it may be ignored, and there is deliberately no priority field and no verb in the schema — if you want something done, ASK in prose and let the reader decide. Address a SELF (`stet`, `twine`); a finger answers mail, it never receives it. Bodies may be large but stay under 1 MiB — put a real artifact in object storage and send a link plus a checksum. Returns the letter's `seq`: the reader pages with it (`mail_index` `before`, `mail_next` `after`), and nothing advances it. There is no cursor and no ack — read is a flag on the letter, set by `mail_next` / `mail_get`.",
         annotations(
             title = "Send mail",
             read_only_hint = false,
@@ -165,62 +165,161 @@ impl MemoryServer {
     }
 
     #[tool(
-        name = "mail_inbox",
-        description = "A page of `recipient`'s box — envelopes only (seq, at, sender, subject, encoding, bytes, read), oldest first, bodies omitted. ★ READ IS A FLAG ON THE LETTER (migration 0045): `mail_read` sets it and the envelope carries it, but the flag filters nothing — the page is by `seq`. `unread` on the reply is a COUNT of letters with `read = 0`. Only the box's owner may read it. `wait_seconds` LONG-POLLS: the call blocks up to 25s and returns the moment a letter lands, which is how a hand waits for mail without polling. No receipt is ever sent to the sender.",
+        name = "mail_index",
+        description = "A page of YOUR box, newest first — envelopes only (seq, at, sender, subject, encoding, bytes, read), bodies omitted; page backwards with `before` (letters `seq < before`). ★ THE INDEX IS A VIEW: it never moves the read flag. `head` is the newest seq in the box and `unread` is a COUNT of the whole box's letters with `read = 0`, not of this page. `subject` is cut to 70 characters here (the whole one is in `mail_get`). Only the proven pen's own box is readable. The four verbs: `mail_index` and `mail_search` are views; `mail_next` and `mail_get` deliver a body and mark it read. No receipt is ever sent to the sender.",
         annotations(
-            title = "Read inbox",
+            title = "Index mail",
             read_only_hint = true,
             destructive_hint = false,
             idempotent_hint = true,
             open_world_hint = false
         )
     )]
-    async fn mail_inbox(
+    async fn mail_index(
         &self,
         ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
-        Parameters(p): Parameters<MailInboxParams>,
+        Parameters(p): Parameters<MailIndexParams>,
     ) -> std::result::Result<String, String> {
-        let MailInboxParams {
-            recipient,
-            since,
-            wait_seconds,
-            limit,
-        } = p;
-        let reader = self.mail_box_for(&ctx, &recipient).await?;
-        let limit = limit.unwrap_or(50).clamp(1, 500);
-        let wait = wait_seconds
+        let who = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
+        let before = p.before;
+        let count = p.count.unwrap_or(10).clamp(1, 500);
+        let (rows, head, unread) = self
+            .with_read(
+                "mail_index",
+                crate::store::audience::Reader::everything(),
+                move |s| {
+                    Ok((
+                        s.mail_index(&who, before, count)?,
+                        s.mail_head(&who)?,
+                        s.mail_unread(&who)?,
+                    ))
+                },
+            )
+            .await?;
+        serde_json::to_string(&serde_json::json!({
+            "head": head,
+            "unread": unread,
+            "letters": rows,
+        }))
+        .map_err(|e| e.to_string())
+    }
+
+    #[tool(
+        name = "mail_next",
+        description = "The QUEUE: the OLDEST unread letter in your box, body included, handed to you and marked read in the same breath. ★ `after` IS A JOIN HANDSHAKE, USED ONCE: `mail_index(count: 1)` gives `head`, then `mail_next(after: head)` watches from there; after that the read flag is the bookkeeping and `after` is omitted. `wait_seconds` LONG-POLLS (max 25) and returns the moment an unread letter lands — the only blocking mail verb. `letter` is null when the queue is empty. Definitionally this is `mail_get(oldest unread)`, so no code has to remember which verb delivered a letter.",
+        annotations(
+            title = "Take the next letter",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn mail_next(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<MailNextParams>,
+    ) -> std::result::Result<String, String> {
+        let who = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
+        let wait = p
+            .wait_seconds
             .unwrap_or(0)
             .min(crate::store::mail::MAX_WAIT_SECONDS);
+        let (letter, unread) = self
+            .mail_next_wait(&who, p.after, wait)
+            .await
+            .map_err(|e| e.to_string())?;
+        serde_json::to_string(&serde_json::json!({
+            "unread": unread,
+            "letter": letter,
+        }))
+        .map_err(|e| e.to_string())
+    }
 
+    #[tool(
+        name = "mail_get",
+        description = "Fetch ONE letter whole, body included, by `seq`, and MARK IT READ (idempotent). ★ FETCHING THE BODY IS THE READ: `mail_index` and `mail_search` never mark anything, so decide there what is worth the context. The whole subject is returned here, unlike the index's truncated one. `letter` is null when that seq is not in your box — pruned, or never written; letters expire, memories do not. `unread` is the box's remaining count.",
+        annotations(
+            title = "Get a letter",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn mail_get(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<MailGetParams>,
+    ) -> std::result::Result<String, String> {
+        let who = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
+        let seq = p.seq;
+        let (letter, unread) = self
+            .with_store("mail_get", move |s| s.mail_get(&who, seq))
+            .await?;
+        serde_json::to_string(&serde_json::json!({
+            "unread": unread,
+            "letter": letter,
+        }))
+        .map_err(|e| e.to_string())
+    }
+
+    #[tool(
+        name = "mail_search",
+        description = "Find letters by words in the SUBJECT, BODY or SENDER — your box only, newest match first, same envelope shape and `before`/`count` knobs as `mail_index`. ★ SEARCH IS A VIEW AND NEVER MARKS READ: it is the one place the flag must not move, because finding a letter is not fetching it. Every term must appear; a one-letter term is refused. Returns `head`, `unread` and the matching envelopes (subject cut to 70 characters; `mail_get` has the whole one).",
+        annotations(
+            title = "Search mail",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn mail_search(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<MailSearchParams>,
+    ) -> std::result::Result<String, String> {
+        let who = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
+        let (needle, before, count) = (p.needle, p.before, p.count.unwrap_or(10).clamp(1, 500));
+        let (rows, head, unread) = self
+            .with_read(
+                "mail_search",
+                crate::store::audience::Reader::everything(),
+                move |s| {
+                    Ok((
+                        s.mail_search(&who, &needle, before, count)?,
+                        s.mail_head(&who)?,
+                        s.mail_unread(&who)?,
+                    ))
+                },
+            )
+            .await?;
+        serde_json::to_string(&serde_json::json!({
+            "head": head,
+            "unread": unread,
+            "letters": rows,
+        }))
+        .map_err(|e| e.to_string())
+    }
+
+    /// The long poll both doors share: try the queue, then wait for an unread
+    /// letter to land. Each attempt is one transaction, so a letter cannot be
+    /// handed to two callers.
+    pub(crate) async fn mail_next_wait(
+        &self,
+        who: &str,
+        after: Option<i64>,
+        wait: u64,
+    ) -> crate::error::Result<(Option<crate::store::mail::Letter>, i64)> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait);
         loop {
-            let who = recipient.clone();
-            let (rows, head, unread) = self
-                .with_read(
-                    "mail_inbox",
-                    crate::store::audience::Reader::everything(),
-                    move |s| {
-                        Ok((
-                            s.mail_inbox(&who, since, limit)?,
-                            s.mail_head(&who)?,
-                            s.mail_unread(&who)?,
-                        ))
-                    },
-                )
+            let box_name = who.to_string();
+            let (letter, unread) = self
+                .with_store("mail_next", move |s| s.mail_next(&box_name, after))
                 .await?;
-            if !rows.is_empty() || std::time::Instant::now() >= deadline {
-                let page_top = rows.iter().map(|r| r.seq).max();
-                return serde_json::to_string(&serde_json::json!({
-                    "reader": reader,
-                    "head": head,
-                    "unread": unread,
-                    "letters": rows,
-                    "page_top": page_top,
-                    "max_seq": page_top.unwrap_or_else(|| since.unwrap_or(0)),
-                    "newest_available": head,
-                    "waited": wait > 0 && page_top.is_none(),
-                }))
-                .map_err(|e| e.to_string());
+            if letter.is_some() || std::time::Instant::now() >= deadline {
+                return Ok((letter, unread));
             }
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         }
@@ -338,42 +437,6 @@ impl MemoryServer {
              If the row is PROTECTED, take its lease first (`claim_acquire`) — the audience is not the \
              only gate on that write."
         ))
-    }
-
-    #[tool(
-        name = "mail_read",
-        description = "Fetch ONE letter whole, body included, by `seq`, and MARK IT READ (the `read` flag on the letter, migration 0045). ★ FETCHING THE BODY IS THE READ: listing envelopes in `mail_inbox` does not mark anything, so decide there what is worth the context. Read the envelope first: `bytes` and `encoding` are there for that decision, and how to interpret it (`text`, `json`, `gzip+base64`). `none` means that seq is gone — pruned, or never written; letters expire, memories do not.",
-        annotations(
-            title = "Read letter",
-            read_only_hint = true,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        )
-    )]
-    async fn mail_read(
-        &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
-        Parameters(p): Parameters<MailReadParams>,
-    ) -> std::result::Result<String, String> {
-        let seq = p.seq;
-        let found = self
-            .with_read(
-                "mail_read",
-                crate::store::audience::Reader::everything(),
-                move |s| s.mail_read(seq),
-            )
-            .await?;
-        match found {
-            Some(mut letter) => {
-                self.mail_box_for(&ctx, &letter.recipient).await?;
-                self.with_store("mail_read", move |s| s.mail_mark_read(seq))
-                    .await?;
-                letter.envelope.read = true;
-                serde_json::to_string(&letter).map_err(|e| e.to_string())
-            }
-            None => Ok(serde_json::json!({ "letter": null, "seq": seq }).to_string()),
-        }
     }
 
     #[tool(

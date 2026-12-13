@@ -168,8 +168,10 @@ fn routes(
         )
         .route(
             "/mail",
-            axum::routing::get(surface::mail_inbox).post(surface::mail_send),
+            axum::routing::get(surface::mail_index).post(surface::mail_send),
         )
+        .route("/mail/next", axum::routing::get(surface::mail_next))
+        .route("/mail/search", axum::routing::get(surface::mail_search))
         .route("/mail/prune", axum::routing::post(surface::mail_prune))
         .route(
             "/channels",
@@ -236,7 +238,7 @@ fn routes(
             "/mail/surrogate",
             axum::routing::get(surface::mail_surrogate_list),
         )
-        .route("/mail/{seq}", axum::routing::get(surface::mail_read))
+        .route("/mail/{seq}", axum::routing::get(surface::mail_get))
         .route("/reembed", axum::routing::post(surface::reembed))
         .route("/reparse", axum::routing::post(surface::reparse))
         .fallback(surface::not_found)

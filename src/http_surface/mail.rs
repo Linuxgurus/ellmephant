@@ -59,102 +59,159 @@ pub(super) fn mail_reader_identity(
         .map_err(|r| refusal_response(json, r, StatusCode::FORBIDDEN))
 }
 
-#[allow(clippy::result_large_err)]
-async fn mail_guard(state: &HttpState, reader: &str, requested: &str, json: bool) -> ApiResult<()> {
-    let Some(server) = state.server() else {
-        return Err(ApiError::internal(json, "server not attached"));
-    };
-    let (r, q) = (reader.to_string(), requested.to_string());
-    server
-        .with_read(
-            "mail_guard",
-            crate::store::audience::Reader::pen(&r),
-            move |s| s.mail_may_open_box(&r, &q),
-        )
-        .await
-        .map_err(|e| ApiError::store(json, e))
+fn mail_table(rows: &[crate::store::mail::Envelope]) -> String {
+    let mut out = String::from("| seq | at | read | from | title |\n|---|---|---|---|---|\n");
+    for r in rows {
+        out.push_str(&format!(
+            "| {} | {} | {} | {} | {} |\n",
+            r.seq,
+            r.at,
+            if r.read { "yes" } else { "no" },
+            r.sender.replace('|', "\\|"),
+            r.subject.replace('|', "\\|"),
+        ));
+    }
+    out
 }
 
-pub async fn mail_inbox(
-    State(state): State<HttpState>,
+fn mail_page_json(head: i64, unread: i64, rows: &[crate::store::mail::Envelope]) -> String {
+    serde_json::json!({
+        "head": head,
+        "unread": unread,
+        "letters": rows,
+    })
+    .to_string()
+}
+
+pub async fn mail_index(
+    State(_state): State<HttpState>,
     server: Server,
     caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
     let params = Params::parse(raw.as_deref());
     let json = params.json();
-    let Some(recipient) = params.maybe("recipient").map(ToString::to_string) else {
-        return Err(ApiError::new(
-            json,
-            StatusCode::BAD_REQUEST,
-            "`recipient` is required",
-        ));
-    };
-    let explicit = params.maybe("since").and_then(|v| v.parse::<i64>().ok());
-    let limit = params
-        .maybe("limit")
+    let before = params.maybe("before").and_then(|v| v.parse::<i64>().ok());
+    let count = params
+        .maybe("count")
         .and_then(|v| v.parse().ok())
-        .unwrap_or(50_usize);
+        .unwrap_or(10_usize)
+        .clamp(1, 500);
     let reader = mail_reader_identity(&caller, json)?;
-    mail_guard(&state, &reader, &recipient, json).await?;
     match server
         .with_read(
-            "mail_inbox",
+            "mail_index",
             crate::store::audience::Reader::everything(),
             move |s| {
                 Ok((
-                    s.mail_inbox(&recipient, explicit, limit)?,
-                    s.mail_head(&recipient)?,
-                    s.mail_unread(&recipient)?,
-                    explicit,
+                    s.mail_index(&reader, before, count)?,
+                    s.mail_head(&reader)?,
+                    s.mail_unread(&reader)?,
                 ))
             },
         )
         .await
     {
-        Ok((rows, head, unread, since)) => {
-            let page_top = rows.iter().map(|r| r.seq).max();
-            present(
-                StatusCode::OK,
-                json,
-                &report(
-                    (reader, head, unread, rows, page_top, since),
-                    |(reader, head, unread, rows, page_top, since)| {
-                        serde_json::json!({
-                            "reader": reader,
-                            "head": head,
-                            "unread": unread,
-                            "letters": rows,
-                            "page_top": page_top,
-                            "max_seq": page_top.unwrap_or(since.unwrap_or(0)),
-                            "newest_available": head,
-                        })
-                        .to_string()
-                    },
-                    |(_, _, _, rows, _, since)| {
-                        if rows.is_empty() {
-                            format!("no mail after {}", since.unwrap_or(0))
-                        } else {
-                            rows.iter()
-                                .map(|r| {
-                                    format!(
-                                        "{} {} {} ({} · {} bytes)",
-                                        r.seq, r.at, r.sender, r.subject, r.bytes
-                                    )
-                                })
-                                .collect::<Vec<_>>()
-                                .join("\n")
-                        }
-                    },
-                ),
-            )
-        }
+        Ok((rows, head, unread)) => present(
+            StatusCode::OK,
+            json,
+            &report(
+                (head, unread, rows),
+                |(head, unread, rows)| mail_page_json(*head, *unread, rows),
+                |(head, unread, rows)| {
+                    format!("{unread} unread, head {head}\n{}", mail_table(rows))
+                },
+            ),
+        ),
         Err(e) => Err(ApiError::bad(json, e)),
     }
 }
 
-pub async fn mail_read(
-    State(state): State<HttpState>,
+pub async fn mail_search(
+    State(_state): State<HttpState>,
+    server: Server,
+    caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+) -> ApiResult<Response> {
+    let params = Params::parse(raw.as_deref());
+    let json = params.json();
+    let Some(needle) = params.maybe("needle").map(ToString::to_string) else {
+        return Err(ApiError::new(
+            json,
+            StatusCode::BAD_REQUEST,
+            "`needle` is required",
+        ));
+    };
+    let before = params.maybe("before").and_then(|v| v.parse::<i64>().ok());
+    let count = params
+        .maybe("count")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10_usize)
+        .clamp(1, 500);
+    let reader = mail_reader_identity(&caller, json)?;
+    match server
+        .with_read(
+            "mail_search",
+            crate::store::audience::Reader::everything(),
+            move |s| {
+                Ok((
+                    s.mail_search(&reader, &needle, before, count)?,
+                    s.mail_head(&reader)?,
+                    s.mail_unread(&reader)?,
+                ))
+            },
+        )
+        .await
+    {
+        Ok((rows, head, unread)) => present(
+            StatusCode::OK,
+            json,
+            &report(
+                (head, unread, rows),
+                |(head, unread, rows)| mail_page_json(*head, *unread, rows),
+                |(_, _, rows)| mail_table(rows),
+            ),
+        ),
+        Err(e) => Err(ApiError::bad(json, e)),
+    }
+}
+
+pub async fn mail_next(
+    State(_state): State<HttpState>,
+    server: Server,
+    caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+) -> ApiResult<Response> {
+    let params = Params::parse(raw.as_deref());
+    let json = params.json();
+    let after = params.maybe("after").and_then(|v| v.parse::<i64>().ok());
+    let wait = params
+        .maybe("wait_seconds")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0_u64)
+        .min(crate::store::mail::MAX_WAIT_SECONDS);
+    let reader = mail_reader_identity(&caller, json)?;
+    match server.mail_next_wait(&reader, after, wait).await {
+        Ok((letter, unread)) => present(
+            StatusCode::OK,
+            json,
+            &report(
+                (letter, unread),
+                |(letter, unread)| {
+                    serde_json::json!({ "unread": unread, "letter": letter }).to_string()
+                },
+                |(letter, _)| match letter {
+                    Some(letter) => letter.body.clone(),
+                    None => "no unread mail".to_string(),
+                },
+            ),
+        ),
+        Err(e) => Err(ApiError::bad(json, e)),
+    }
+}
+
+pub async fn mail_get(
+    State(_state): State<HttpState>,
     server: Server,
     caller: crate::identity::Caller,
     axum::extract::Path(seq): axum::extract::Path<i64>,
@@ -164,32 +221,21 @@ pub async fn mail_read(
     let json = params.json();
     let reader = mail_reader_identity(&caller, json)?;
     match server
-        .with_read(
-            "mail_read",
-            crate::store::audience::Reader::everything(),
-            move |s| s.mail_read(seq),
-        )
+        .with_store("mail_get", move |s| s.mail_get(&reader, seq))
         .await
     {
-        Ok(Some(mut letter)) => {
-            mail_guard(&state, &reader, &letter.recipient, json).await?;
-            let seq = letter.envelope.seq;
-            server
-                .with_store("mail_read", move |s| s.mail_mark_read(seq))
-                .await
-                .map_err(|e| ApiError::store(json, e))?;
-            letter.envelope.read = true;
-            present(
-                StatusCode::OK,
-                json,
-                &report(
-                    letter,
-                    |letter| serde_json::to_string(letter).unwrap_or_default(),
-                    |letter| letter.body.clone(),
-                ),
-            )
-        }
-        Ok(None) => Err(ApiError::not_found(json, "no such letter")),
+        Ok((Some(letter), unread)) => present(
+            StatusCode::OK,
+            json,
+            &report(
+                (letter, unread),
+                |(letter, unread)| {
+                    serde_json::json!({ "unread": unread, "letter": letter }).to_string()
+                },
+                |(letter, _)| letter.body.clone(),
+            ),
+        ),
+        Ok((None, _)) => Err(ApiError::not_found(json, "no such letter")),
         Err(e) => Err(ApiError::bad(json, e)),
     }
 }

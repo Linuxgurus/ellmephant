@@ -2117,3 +2117,62 @@ fn private_false_with_an_explicit_audience_is_not_a_contradiction() {
         "the audience is the boundary it names"
     );
 }
+
+/// A retirement is one transaction. Disposing of a pen is many statements over many rows; committed
+/// one at a time, a failure in the middle leaves a pen half-disposed — some rows moved to the
+/// parent, the rest still owned by a pen that is not yet ceased — and nothing in the rows to say
+/// which is which. The trigger below refuses the SECOND row's event, so the test can see whether the
+/// first row's transfer survived. Without the transaction it did.
+#[test]
+fn a_failed_retirement_leaves_no_half_disposed_pen() {
+    let (_dir, paths) = temp_store();
+    let conn = ellmephant::db::open(&paths).unwrap();
+    let embedder = HashEmbedder::new(DIM);
+    seed_pen(&conn, "stet", None);
+    seed_pen(&conn, "hand-of-stet", Some("stet"));
+    row(&conn, &embedder, "a-first", "hand-of-stet");
+    row(&conn, &embedder, "z-second", "hand-of-stet");
+
+    conn.execute_batch(
+        "CREATE TRIGGER refuse_the_second BEFORE INSERT ON pen_event
+           WHEN NEW.key = 'z-second'
+           BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
+    )
+    .expect("the refusal trigger");
+
+    let err = store::retire(
+        &conn,
+        "hand-of-stet",
+        "stet",
+        store::Rows::Inherit,
+        store::History::Memorialize,
+    )
+    .expect_err("the second row's event is refused");
+    assert!(format!("{err}").contains("refused by the test"), "{err}");
+
+    assert_eq!(
+        owner(&conn, "a-first").as_deref(),
+        Some("hand-of-stet"),
+        "the first row's transfer rolled back with the rest"
+    );
+    assert_eq!(
+        owner(&conn, "z-second").as_deref(),
+        Some("hand-of-stet"),
+        "and the refused row was never touched"
+    );
+    let ceased: Option<String> = conn
+        .query_row(
+            "SELECT ceased_at FROM pen WHERE name = 'hand-of-stet'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("ceased_at");
+    assert!(
+        ceased.is_none(),
+        "a failed retirement must not tombstone the pen"
+    );
+    assert!(
+        store::pen_events(&conn, "a-first").unwrap().is_empty(),
+        "and must leave no transfer event behind"
+    );
+}

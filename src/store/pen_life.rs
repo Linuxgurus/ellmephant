@@ -1,7 +1,7 @@
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 
-use super::write::{delete_impl, may_read_audience};
+use super::write::{delete_rows, may_read_audience};
 use crate::error::{Error, Result};
 use crate::store::{audience, pen, relation, sudo, version};
 
@@ -459,17 +459,24 @@ pub fn retire(
     rows: Rows,
     history: History,
 ) -> Result<RetirePreview> {
-    let preview = retire_preview(conn, pen)?;
-    let (id, parent_id) = authorize_retire(conn, pen, caller)?;
+    // ONE transaction for the whole retirement: the preview, the authorization, every row's
+    // disposal, the history erase and the tombstone commit together or not at all. Disposing of a
+    // pen is many statements over many rows; committed one at a time, a failure in the middle leaves
+    // a pen half-disposed — some rows moved to the parent, the rest still owned by a pen that is not
+    // yet ceased — and nothing in the row to say which is which.
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+
+    let preview = retire_preview(&tx, pen)?;
+    let (id, parent_id) = authorize_retire(&tx, pen, caller)?;
     let parent = matches!(rows, Rows::Inherit).then_some(parent_id);
 
-    for key in rows_owned_by(conn, id)? {
-        dispose_row(conn, id, &key, rows, parent, history)?;
+    for key in rows_owned_by(&tx, id)? {
+        dispose_row(&tx, id, &key, rows, parent, history)?;
     }
-    drop_authority(conn, id)?;
+    drop_authority(&tx, id)?;
 
     log_pen_event(
-        conn,
+        &tx,
         "",
         "retire",
         Some(id),
@@ -480,6 +487,7 @@ pub fn retire(
             rows, preview.rows, preview.private_rows, history
         )),
     )?;
+    tx.commit()?;
     Ok(preview)
 }
 
@@ -515,8 +523,10 @@ fn rows_owned_by(conn: &Connection, id: i64) -> Result<Vec<String>> {
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+/// One row's disposal, inside the retirement's transaction: `Rows::Delete` needs the caller's
+/// transaction because a nested one is a `BEGIN` inside a `BEGIN`.
 fn dispose_row(
-    conn: &Connection,
+    tx: &Transaction<'_>,
     id: i64,
     key: &str,
     rows: Rows,
@@ -524,12 +534,12 @@ fn dispose_row(
     history: History,
 ) -> Result<()> {
     match rows {
-        Rows::Inherit => inherit_row(conn, id, key, parent.expect("checked above"))?,
-        Rows::Disclaim => disclaim_row(conn, id, key)?,
-        Rows::Delete => delete_row(conn, id, key)?,
+        Rows::Inherit => inherit_row(tx, id, key, parent.expect("checked above"))?,
+        Rows::Disclaim => disclaim_row(tx, id, key)?,
+        Rows::Delete => delete_row(tx, id, key)?,
     }
     if !matches!(history, History::Memorialize) {
-        version::erase(conn, key)?;
+        version::erase(tx, key)?;
     }
     Ok(())
 }
@@ -579,9 +589,9 @@ fn disclaim_row(conn: &Connection, id: i64, key: &str) -> Result<()> {
     )
 }
 
-fn delete_row(conn: &Connection, id: i64, key: &str) -> Result<()> {
+fn delete_row(tx: &Transaction<'_>, id: i64, key: &str) -> Result<()> {
     log_pen_event(
-        conn,
+        tx,
         key,
         "delete",
         Some(id),
@@ -589,7 +599,7 @@ fn delete_row(conn: &Connection, id: i64, key: &str) -> Result<()> {
         None,
         Some("deleted on retirement"),
     )?;
-    delete_impl(conn, key, None, false).map(|_| ())
+    delete_rows(tx, key, None, false).map(|_| ())
 }
 
 fn drop_authority(conn: &Connection, id: i64) -> Result<()> {

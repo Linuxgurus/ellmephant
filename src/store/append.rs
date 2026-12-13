@@ -25,6 +25,61 @@ pub fn append(
     force: bool,
 ) -> Result<Appended> {
     let key = crate::store::slug::slugify(key);
+    let line = checked_line(line)?;
+    let tx = conn.unchecked_transaction()?;
+    crate::store::may_write(&tx, &key, acted_by)?;
+
+    let Some(stored) = load_stored(&tx, &key)? else {
+        return Err(Error::NotFound(format!(
+            "{key} — an append CONTINUES a subject. To start one, `memory_upsert` with a key, a \
+             title and a body; the next line can then be an append."
+        )));
+    };
+    if carries(&stored.body, line) {
+        return Ok(Appended {
+            key,
+            appended: false,
+            line: line.to_string(),
+            version: None,
+            style: None,
+        });
+    }
+    let next = format!("{}\n{line}", stored.body.trim_end());
+    if !force && let Some(hint) = crate::store::shape::record_hint(&next, &key) {
+        return Err(Error::Invalid(crate::store::shape::refusal(&hint, &key)));
+    }
+    super::guard_protected(
+        &tx,
+        &key,
+        &stored.tags,
+        &crate::store::Patch::default(),
+        acted_by,
+    )?;
+    refuse_oversized(&key, &next)?;
+
+    let version = apply_line(&tx, &stored, &key, line, &next, acted_by)?;
+    tx.commit()?;
+
+    let style = (!crate::store::style::is_identity(&key))
+        .then(|| crate::store::style::style_hint(&next))
+        .flatten();
+    Ok(Appended {
+        key,
+        appended: true,
+        line: line.to_string(),
+        version: Some(version),
+        style,
+    })
+}
+
+struct Stored {
+    id: i64,
+    title: String,
+    body: String,
+    tags: Vec<String>,
+}
+
+fn checked_line(line: &str) -> Result<&str> {
     let line = line.trim();
     if line.is_empty() {
         return Err(Error::Invalid(
@@ -38,43 +93,27 @@ pub fn append(
                 .into(),
         ));
     }
-    let tx = conn.unchecked_transaction()?;
-    crate::store::may_write(&tx, &key, acted_by)?;
+    Ok(line)
+}
 
-    let row: Option<(i64, String, String, Vec<String>)> = tx
+fn load_stored(tx: &Connection, key: &str) -> Result<Option<Stored>> {
+    Ok(tx
         .query_row(
             "SELECT id, title, body, tags FROM memory WHERE key = ?1",
             params![key],
             |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    crate::store::tags::decode(&r.get::<_, String>(3)?),
-                ))
+                Ok(Stored {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    body: r.get(2)?,
+                    tags: crate::store::tags::decode(&r.get::<_, String>(3)?),
+                })
             },
         )
-        .optional()?;
-    let Some((id, title, body, tags)) = row else {
-        return Err(Error::NotFound(format!(
-            "{key} — an append CONTINUES a subject. To start one, `memory_upsert` with a key, a \
-             title and a body; the next line can then be an append."
-        )));
-    };
-    if carries(&body, line) {
-        return Ok(Appended {
-            key,
-            appended: false,
-            line: line.to_string(),
-            version: None,
-            style: None,
-        });
-    }
-    let next = format!("{}\n{line}", body.trim_end());
-    if !force && let Some(hint) = crate::store::shape::record_hint(&next, &key) {
-        return Err(Error::Invalid(crate::store::shape::refusal(&hint, &key)));
-    }
-    super::guard_protected(&tx, &key, &tags, &crate::store::Patch::default(), acted_by)?;
+        .optional()?)
+}
+
+fn refuse_oversized(key: &str, next: &str) -> Result<()> {
     if next.chars().count() > crate::store::MAX_BODY_CHARS {
         return Err(Error::TooLarge(format!(
             "{key} would pass {} chars: a subject this large is several subjects — write the new one \
@@ -82,37 +121,36 @@ pub fn append(
             crate::store::MAX_BODY_CHARS
         )));
     }
+    Ok(())
+}
 
+fn apply_line(
+    tx: &Connection,
+    stored: &Stored,
+    key: &str,
+    line: &str,
+    next: &str,
+    acted_by: Option<&str>,
+) -> Result<i64> {
     let version = crate::store::version::snapshot(
-        &tx,
-        id,
-        &key,
+        tx,
+        stored.id,
+        key,
         Some(&format!("appended one line: {line}")),
     )?;
     tx.execute(
         "UPDATE memory SET body = ?2, edited_by = ?3, updated = datetime('now') WHERE id = ?1",
-        params![id, next, acted_by],
+        params![stored.id, next, acted_by],
     )?;
-    crate::store::write_links(&tx, id, &key, &next)?;
-    let doc = projection::embed_document(&key, &title, &next);
+    crate::store::write_links(tx, stored.id, key, next)?;
+    let doc = projection::embed_document(key, &stored.title, next);
     crate::store::encode::enqueue(
-        &tx,
-        &Kind::Memory.keyslug(&key),
+        tx,
+        &Kind::Memory.keyslug(key),
         &doc,
         crate::store::encode::PRIORITY_LIVE,
     )?;
-    tx.commit()?;
-
-    let style = (!crate::store::style::is_identity(&key))
-        .then(|| crate::store::style::style_hint(&next))
-        .flatten();
-    Ok(Appended {
-        key,
-        appended: true,
-        line: line.to_string(),
-        version: Some(version),
-        style,
-    })
+    Ok(version)
 }
 
 fn carries(body: &str, line: &str) -> bool {

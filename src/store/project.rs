@@ -317,16 +317,7 @@ pub struct MergeOutcome {
 }
 
 pub fn merge(conn: &Connection, patch: &Patch) -> Result<MergeOutcome> {
-    if patch.status.as_ref().is_some_and(|s| s.trim().is_empty()) {
-        return Err(Error::Project(
-            "`status` cannot be empty; omit it to leave the stored status alone".into(),
-        ));
-    }
-    if patch.title.as_ref().is_some_and(|t| t.trim().is_empty()) {
-        return Err(Error::Project(
-            "`title` cannot be empty; omit it to leave the stored title alone".into(),
-        ));
-    }
+    validate_patch(patch)?;
 
     let probe = Project {
         key: patch.key.clone().unwrap_or_default(),
@@ -337,42 +328,73 @@ pub fn merge(conn: &Connection, patch: &Patch) -> Result<MergeOutcome> {
     let existing = get(conn, &key)?;
     let created = existing.is_none();
 
-    let merged = match &existing {
-        Some(old) => Project {
-            key: key.clone(),
-            title: patch.title.clone().unwrap_or_else(|| old.title.clone()),
-            goal: patch.goal.clone().unwrap_or_else(|| old.goal.clone()),
-            state: patch.state.clone().unwrap_or_else(|| old.state.clone()),
-            status: patch.status.clone().unwrap_or_else(|| old.status.clone()),
-            owner: patch.owner.clone().unwrap_or_else(|| old.owner.clone()),
-            tags: patch.tags.clone().unwrap_or_else(|| old.tags.clone()),
-            start_date: patch
-                .start_date
-                .clone()
-                .unwrap_or_else(|| old.start_date.clone()),
-            ..Default::default()
-        },
-        None => {
-            if patch.title.as_ref().is_none_or(|t| t.trim().is_empty()) {
-                return Err(Error::Project(
-                    "a new project needs a `title`; an existing key can be patched field by field"
-                        .into(),
-                ));
-            }
-            Project {
-                key: key.clone(),
-                title: patch.title.clone().unwrap_or_default(),
-                goal: patch.goal.clone().unwrap_or_default(),
-                state: patch.state.clone().unwrap_or_default(),
-                status: patch.status.clone().unwrap_or_default(),
-                owner: patch.owner.clone().unwrap_or_default(),
-                tags: patch.tags.clone().unwrap_or_default(),
-                start_date: patch.start_date.clone().unwrap_or_default(),
-                ..Default::default()
-            }
-        }
+    let merged = merged_with(existing.as_ref(), &key, patch)?;
+    let (status, end_date) = settle_status(patch, existing.as_ref(), &merged)?;
+    let merged = Project {
+        status,
+        end_date,
+        ..merged
     };
 
+    let key = upsert(conn, &merged, patch.preload.as_deref())?;
+    Ok(MergeOutcome { key, created })
+}
+
+fn validate_patch(patch: &Patch) -> Result<()> {
+    if patch.status.as_ref().is_some_and(|s| s.trim().is_empty()) {
+        return Err(Error::Project(
+            "`status` cannot be empty; omit it to leave the stored status alone".into(),
+        ));
+    }
+    if patch.title.as_ref().is_some_and(|t| t.trim().is_empty()) {
+        return Err(Error::Project(
+            "`title` cannot be empty; omit it to leave the stored title alone".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn merged_with(existing: Option<&Project>, key: &str, patch: &Patch) -> Result<Project> {
+    let Some(old) = existing else {
+        if patch.title.as_ref().is_none_or(|t| t.trim().is_empty()) {
+            return Err(Error::Project(
+                "a new project needs a `title`; an existing key can be patched field by field"
+                    .into(),
+            ));
+        }
+        return Ok(Project {
+            key: key.to_string(),
+            title: patch.title.clone().unwrap_or_default(),
+            goal: patch.goal.clone().unwrap_or_default(),
+            state: patch.state.clone().unwrap_or_default(),
+            status: patch.status.clone().unwrap_or_default(),
+            owner: patch.owner.clone().unwrap_or_default(),
+            tags: patch.tags.clone().unwrap_or_default(),
+            start_date: patch.start_date.clone().unwrap_or_default(),
+            ..Default::default()
+        });
+    };
+    Ok(Project {
+        key: key.to_string(),
+        title: patch.title.clone().unwrap_or_else(|| old.title.clone()),
+        goal: patch.goal.clone().unwrap_or_else(|| old.goal.clone()),
+        state: patch.state.clone().unwrap_or_else(|| old.state.clone()),
+        status: patch.status.clone().unwrap_or_else(|| old.status.clone()),
+        owner: patch.owner.clone().unwrap_or_else(|| old.owner.clone()),
+        tags: patch.tags.clone().unwrap_or_else(|| old.tags.clone()),
+        start_date: patch
+            .start_date
+            .clone()
+            .unwrap_or_else(|| old.start_date.clone()),
+        ..Default::default()
+    })
+}
+
+fn settle_status(
+    patch: &Patch,
+    existing: Option<&Project>,
+    merged: &Project,
+) -> Result<(String, String)> {
     let status = choice(&merged.status, STATUSES, "todo", "status")?;
     let ended = ENDED_STATUSES.contains(&status.as_str());
     let stated_end = patch.end_date.clone().filter(|d| !d.trim().is_empty());
@@ -387,7 +409,6 @@ pub fn merge(conn: &Connection, patch: &Patch) -> Result<MergeOutcome> {
         stated_end
             .or_else(|| {
                 existing
-                    .as_ref()
                     .map(|old| old.end_date.clone())
                     .filter(|d| !d.is_empty())
             })
@@ -395,14 +416,7 @@ pub fn merge(conn: &Connection, patch: &Patch) -> Result<MergeOutcome> {
     } else {
         String::new()
     };
-    let merged = Project {
-        status,
-        end_date,
-        ..merged
-    };
-
-    let key = upsert(conn, &merged, patch.preload.as_deref())?;
-    Ok(MergeOutcome { key, created })
+    Ok((status, end_date))
 }
 
 const PROJECT_COLUMNS: &str =

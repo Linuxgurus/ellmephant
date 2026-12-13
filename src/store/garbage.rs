@@ -177,48 +177,10 @@ pub fn find_seen(conn: &Connection, reader: &Reader, args: &Args) -> Result<Repo
     })?;
 
     let limit = args.limit.clamp(1, MAX_LIMIT);
-    let mut candidates: Vec<Row> = Vec::new();
-    for raw in rows {
-        if !args.include_protected && (raw.in_preload || raw.votes >= 5 || raw.in_links >= 3) {
-            continue;
-        }
-        if raw.votes > args.max_votes || raw.in_links > args.max_in_links {
-            continue;
-        }
-        if args.max_out_links.is_some_and(|max| raw.out_links > max) {
-            continue;
-        }
-        let Some((score, components, text_class)) = score(&raw, args) else {
-            continue;
-        };
-        if score < args.min_score {
-            continue;
-        }
-        let degree = raw.in_links + raw.out_links;
-        let class = class_of(&raw, text_class.is_some());
-        let reason = reason(&raw, text_class);
-        let likely_verb = verb_of(&raw, text_class.is_some(), degree);
-        let evidence = args.include_evidence.then_some(Evidence {
-            in_links: raw.in_links,
-            out_links: raw.out_links,
-            votes: raw.votes,
-            visits: raw.visits,
-            versions: raw.versions,
-            age_days: raw.age_days,
-            in_preload: raw.in_preload,
-            degree,
-        });
-        candidates.push(Row {
-            class,
-            key: raw.key,
-            title: raw.title,
-            score: (score * 10.0).round() / 10.0,
-            components,
-            reason,
-            likely_verb,
-            evidence,
-        });
-    }
+    let mut candidates: Vec<Row> = rows
+        .into_iter()
+        .filter_map(|raw| nominated(raw, args))
+        .collect();
     candidates.sort_by(|a, b| {
         b.score
             .partial_cmp(&a.score)
@@ -237,6 +199,47 @@ pub fn find_seen(conn: &Connection, reader: &Reader, args: &Args) -> Result<Repo
         include_protected: args.include_protected,
         include_text_classes: args.include_text_classes,
         rows: candidates,
+    })
+}
+
+/// The row, or `None` when the caller's filters or the score exclude it.
+fn nominated(raw: Raw, args: &Args) -> Option<Row> {
+    if !args.include_protected && (raw.in_preload || raw.votes >= 5 || raw.in_links >= 3) {
+        return None;
+    }
+    if raw.votes > args.max_votes || raw.in_links > args.max_in_links {
+        return None;
+    }
+    if args.max_out_links.is_some_and(|max| raw.out_links > max) {
+        return None;
+    }
+    let (score, components, text_class) = score(&raw, args)?;
+    if score < args.min_score {
+        return None;
+    }
+    let degree = raw.in_links + raw.out_links;
+    let evidence = args.include_evidence.then_some(Evidence {
+        in_links: raw.in_links,
+        out_links: raw.out_links,
+        votes: raw.votes,
+        visits: raw.visits,
+        versions: raw.versions,
+        age_days: raw.age_days,
+        in_preload: raw.in_preload,
+        degree,
+    });
+    let class = class_of(&raw, text_class.is_some());
+    let reason = reason(&raw, text_class);
+    let likely_verb = verb_of(&raw, text_class.is_some(), degree);
+    Some(Row {
+        class,
+        key: raw.key,
+        title: raw.title,
+        score: (score * 10.0).round() / 10.0,
+        components,
+        reason,
+        likely_verb,
+        evidence,
     })
 }
 

@@ -172,78 +172,21 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
 
     pub(crate) async fn run_search(
         &self,
-        p: SearchParams,
+        mut p: SearchParams,
         reader: crate::store::audience::Reader,
     ) -> crate::error::Result<String> {
-        let query = p.query;
-        let pattern = p.pattern;
-        let mode = p.mode.map(MatchModeParam::to_mode).unwrap_or_default();
-        let k = p.k;
-        let max_distance = p.max_distance;
-        let expand = p.expand.unwrap_or(0);
-        let tags = p.tags;
-        let semantic_only = p.semantic_only;
-        let min_chars = p.min_chars;
-        let max_chars = p.max_chars;
-        let created_after = p.created_after;
-        let created_before = p.created_before;
-        let updated_after = p.updated_after;
-        let updated_before = p.updated_before;
-        let key = p.key;
-        let key_prefix = p.key_prefix.unwrap_or(false);
-        let orphans = p.orphans.unwrap_or(false);
-        let untagged = p.untagged.unwrap_or(false);
-        let never_voted = p.never_voted.unwrap_or(false);
-        let never_edited = p.never_edited.unwrap_or(false);
-        let min_votes = p.min_votes;
-        let max_votes = p.max_votes;
-        let min_in_links = p.min_in_links;
-        let max_in_links = p.max_in_links;
-        let min_out_links = p.min_out_links;
-        let max_out_links = p.max_out_links;
-        let in_preload = p.in_preload.unwrap_or(false);
-        let min_age_days = p.min_age_days;
-        let title = p.title;
-        let status = p.status;
-        let fields = Fields::selection(p.fields.into_iter().map(FieldParam::to_field));
+        let fields = Fields::selection(
+            std::mem::take(&mut p.fields)
+                .into_iter()
+                .map(FieldParam::to_field),
+        );
         let wants_usage = fields.wants_usage();
-        let log_query = query.clone();
+        let log_query = p.query.clone();
+        let expand = p.expand.unwrap_or(0);
         let started = std::time::Instant::now();
         let bundle = self
             .with_read("memory_search", reader.clone(), move |s| {
-                let q = Query {
-                    text: query,
-                    pattern,
-                    mode,
-                    k: k.unwrap_or_else(|| s.default_k()),
-                    max_distance: max_distance.or_else(|| s.default_max_distance()),
-                    semantic_only: semantic_only.unwrap_or(false),
-                    expand,
-                    tags,
-                    min_chars,
-                    max_chars,
-                    created_after,
-                    created_before,
-                    updated_after,
-                    updated_before,
-                    key,
-                    key_prefix,
-                    orphans,
-                    untagged,
-                    never_voted,
-                    never_edited,
-                    min_votes,
-                    max_votes,
-                    min_in_links,
-                    max_in_links,
-                    min_out_links,
-                    max_out_links,
-                    in_preload,
-                    min_age_days,
-                    title,
-                    status,
-                    usage: wants_usage,
-                };
+                let q = query_from(p, s.default_k(), s.default_max_distance(), wants_usage);
                 s.search(&q)
             })
             .await?;
@@ -689,5 +632,41 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
             "rows": report.rows,
             "edges": report.edges,
         })))
+    }
+}
+
+fn query_from(p: SearchParams, k: usize, max_distance: Option<f32>, wants_usage: bool) -> Query {
+    Query {
+        text: p.query,
+        pattern: p.pattern,
+        mode: p.mode.map(MatchModeParam::to_mode).unwrap_or_default(),
+        k,
+        max_distance: p.max_distance.or(max_distance),
+        semantic_only: p.semantic_only.unwrap_or(false),
+        expand: p.expand.unwrap_or(0),
+        tags: p.tags,
+        min_chars: p.min_chars,
+        max_chars: p.max_chars,
+        created_after: p.created_after,
+        created_before: p.created_before,
+        updated_after: p.updated_after,
+        updated_before: p.updated_before,
+        key: p.key,
+        key_prefix: p.key_prefix.unwrap_or(false),
+        orphans: p.orphans.unwrap_or(false),
+        untagged: p.untagged.unwrap_or(false),
+        never_voted: p.never_voted.unwrap_or(false),
+        never_edited: p.never_edited.unwrap_or(false),
+        min_votes: p.min_votes,
+        max_votes: p.max_votes,
+        min_in_links: p.min_in_links,
+        max_in_links: p.max_in_links,
+        min_out_links: p.min_out_links,
+        max_out_links: p.max_out_links,
+        in_preload: p.in_preload.unwrap_or(false),
+        min_age_days: p.min_age_days,
+        title: p.title,
+        status: p.status,
+        usage: wants_usage,
     }
 }

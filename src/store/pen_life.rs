@@ -460,6 +460,30 @@ pub fn retire(
     history: History,
 ) -> Result<RetirePreview> {
     let preview = retire_preview(conn, pen)?;
+    let (id, parent_id) = authorize_retire(conn, pen, caller)?;
+    let parent = matches!(rows, Rows::Inherit).then_some(parent_id);
+
+    for key in rows_owned_by(conn, id)? {
+        dispose_row(conn, id, &key, rows, parent, history)?;
+    }
+    drop_authority(conn, id)?;
+
+    log_pen_event(
+        conn,
+        "",
+        "retire",
+        Some(id),
+        Some(id),
+        parent,
+        Some(&format!(
+            "rows: {:?} ({} rows, {} private), history: {:?}",
+            rows, preview.rows, preview.private_rows, history
+        )),
+    )?;
+    Ok(preview)
+}
+
+fn authorize_retire(conn: &Connection, pen: &str, caller: &str) -> Result<(i64, i64)> {
     let caller_id =
         pen::id(conn, caller)?.ok_or_else(|| Error::Invalid(format!("no pen named {caller}")))?;
     let pen::Row {
@@ -481,85 +505,94 @@ pub fn retire(
             "{caller} may not retire {pen}: only an ancestor may"
         )));
     }
-    let parent = match rows {
-        Rows::Inherit => Some(parent_id),
-        _ => None,
-    };
+    Ok((id, parent_id))
+}
 
-    let keys: Vec<String> = {
-        let mut stmt = conn.prepare("SELECT key FROM memory WHERE owner = ?1 ORDER BY key")?;
+fn rows_owned_by(conn: &Connection, id: i64) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT key FROM memory WHERE owner = ?1 ORDER BY key")?;
+    Ok(stmt
+        .query_map(params![id], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
 
-        stmt.query_map(params![id], |r| r.get(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-    };
-
-    for key in &keys {
-        match rows {
-            Rows::Inherit => {
-                let to = parent.expect("checked above");
-                conn.execute(
-                    "UPDATE memory SET owner = ?2 WHERE key = ?1",
-                    params![key, to],
-                )?;
-                log_pen_event(
-                    conn,
-                    key,
-                    "transfer",
-                    Some(id),
-                    Some(id),
-                    Some(to),
-                    Some("inherited on retirement"),
-                )?;
-            }
-            Rows::Disclaim => {
-                let was_private: bool = conn
-                    .query_row(
-                        "SELECT audience FROM memory WHERE key = ?1",
-                        params![key],
-                        |r| r.get::<_, String>(0),
-                    )
-                    .optional()?
-                    .map(|a| a != audience::PUBLIC)
-                    .unwrap_or(false);
-                conn.execute(
-                    "UPDATE memory SET owner = NULL, audience = ?2 WHERE key = ?1",
-                    params![key, audience::PUBLIC],
-                )?;
-                log_pen_event(
-                    conn,
-                    key,
-                    "disclaim",
-                    Some(id),
-                    Some(id),
-                    None,
-                    Some(if was_private {
-                        "disclaimed on retirement: private dropped, a disclaimed row is public"
-                    } else {
-                        "disclaimed on retirement"
-                    }),
-                )?;
-            }
-            Rows::Delete => {
-                log_pen_event(
-                    conn,
-                    key,
-                    "delete",
-                    Some(id),
-                    Some(id),
-                    None,
-                    Some("deleted on retirement"),
-                )?;
-                delete_impl(conn, key, None, false)?;
-            }
-        }
-        match history {
-            History::Memorialize => {}
-            History::Forget | History::Purge => {
-                version::erase(conn, key)?;
-            }
-        }
+fn dispose_row(
+    conn: &Connection,
+    id: i64,
+    key: &str,
+    rows: Rows,
+    parent: Option<i64>,
+    history: History,
+) -> Result<()> {
+    match rows {
+        Rows::Inherit => inherit_row(conn, id, key, parent.expect("checked above"))?,
+        Rows::Disclaim => disclaim_row(conn, id, key)?,
+        Rows::Delete => delete_row(conn, id, key)?,
     }
+    if !matches!(history, History::Memorialize) {
+        version::erase(conn, key)?;
+    }
+    Ok(())
+}
 
+fn inherit_row(conn: &Connection, id: i64, key: &str, to: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE memory SET owner = ?2 WHERE key = ?1",
+        params![key, to],
+    )?;
+    log_pen_event(
+        conn,
+        key,
+        "transfer",
+        Some(id),
+        Some(id),
+        Some(to),
+        Some("inherited on retirement"),
+    )
+}
+
+fn disclaim_row(conn: &Connection, id: i64, key: &str) -> Result<()> {
+    let was_private: bool = conn
+        .query_row(
+            "SELECT audience FROM memory WHERE key = ?1",
+            params![key],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .map(|a| a != audience::PUBLIC)
+        .unwrap_or(false);
+    conn.execute(
+        "UPDATE memory SET owner = NULL, audience = ?2 WHERE key = ?1",
+        params![key, audience::PUBLIC],
+    )?;
+    log_pen_event(
+        conn,
+        key,
+        "disclaim",
+        Some(id),
+        Some(id),
+        None,
+        Some(if was_private {
+            "disclaimed on retirement: private dropped, a disclaimed row is public"
+        } else {
+            "disclaimed on retirement"
+        }),
+    )
+}
+
+fn delete_row(conn: &Connection, id: i64, key: &str) -> Result<()> {
+    log_pen_event(
+        conn,
+        key,
+        "delete",
+        Some(id),
+        Some(id),
+        None,
+        Some("deleted on retirement"),
+    )?;
+    delete_impl(conn, key, None, false).map(|_| ())
+}
+
+fn drop_authority(conn: &Connection, id: i64) -> Result<()> {
     conn.execute(
         "WITH RECURSIVE chain(id) AS (
              SELECT id FROM active_sudo WHERE powerful = ?1 OR weak = ?1
@@ -578,19 +611,7 @@ pub fn retire(
         params![id],
     )?;
     conn.execute("DELETE FROM pen_credential WHERE pen_id = ?1", params![id])?;
-    log_pen_event(
-        conn,
-        "",
-        "retire",
-        Some(id),
-        Some(id),
-        parent,
-        Some(&format!(
-            "rows: {:?} ({} rows, {} private), history: {:?}",
-            rows, preview.rows, preview.private_rows, history
-        )),
-    )?;
-    Ok(preview)
+    Ok(())
 }
 
 pub fn pen_events(conn: &Connection, key: &str) -> Result<Vec<PenEvent>> {

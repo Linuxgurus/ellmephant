@@ -73,6 +73,10 @@ fn the_finder_names_only_the_rows_over_threshold_and_never_identity() {
         report.rows.iter().map(|r| &r.key).collect::<Vec<_>>()
     );
     assert_eq!(report.returned, 1);
+    assert_eq!(
+        report.skipped_identity, 1,
+        "the identity exemption is visible, not inferred"
+    );
 }
 
 #[test]

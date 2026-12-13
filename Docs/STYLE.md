@@ -17,7 +17,7 @@ A body is nominated when **any** rule fires. Nothing else nominates it.
 | --- | --- | --- |
 | `glue` | stopword tokens ÷ all tokens **> 0.30**, judged only from **40 tokens** up | the "small words out" claim, measured |
 | `filler` | **2 or more** hedge phrases: `in order to`, `it is important`, `note that`, `the fact that`, `very`, `really`, `quite`, `simply`, `just` | padding that carries no fact |
-| `markup` | a line starting `#`, or `**` in the body | the body is facts, not a document. Bold is soft evidence; a header is hard |
+| `markup` | a markdown ATX header (`#` to `######`, then a space — a bare `#318` issue reference is not one), or `**` in the body | the body is facts, not a document. Bold is soft evidence; a header is hard |
 
 Precise counting:
 
@@ -30,7 +30,8 @@ Precise counting:
   around them. Counting articles would nominate the doctrine rows themselves.
 - glue is judged only once a body carries 40 tokens. A shorter body is a label, not prose, and its
   ratio is noise.
-- `glue` is rounded to three places in the reply so the number is stable.
+- `glue` is rounded to three places before it is compared *and* reported, so the number in the
+  reply can never read `0.3` while firing at `> 0.30`.
 
 The threshold was calibrated on 2026-12-13 against the store's own doctrine rows, measured with
 this exact ruler: `memory-writing-doctrine` 0.075, `home-rule` 0.186, `hygiene-links` 0.218,
@@ -43,7 +44,9 @@ negative controls live in `tests/style.rs` as synthetic bodies: tests never read
 - **Blockquoted lines** (`>` at line start) are dropped: quoted speech is not the author's glue.
 - **`[[links]]`** are stripped as prose and counted as evidence tokens.
 - **Identity rows** are prose by design and are never nominated: `self:*` (stored as `self-<pen>`,
-  because keys are slugified), `self-<pen>`, and `agent-bootstrap`.
+  because keys are slugified), `self-<pen>`, and `agent-bootstrap`. The prefix is wider than one
+  pen — it also exempts a row a writer keys `self-audit-notes` — so the report states the count in
+  `skipped_identity`; the exemption is visible, not inferred.
 
 ## Deliberately not rules
 
@@ -66,6 +69,11 @@ The finder `memory_style` runs the same function over visible rows, ranked by sc
 the true count before `limit`. It is the same ruler as the hint, so the write path and the sweep can
 never disagree. Like `memory_garbage`, a row there is a **nomination for an edit**, never a delete:
 style is authored, not administered. It uses no encoder and writes nothing.
+
+`memory_fold` is the third writer of prose and does **not** carry the hint in this change. Fold
+grows a keeper a line at a time and is the path that most reliably turns a clean row into glue, so
+it is the next caller to adopt this ruler — deliberately named here so it does not read as
+overlooked.
 
 ## Where the number lives
 

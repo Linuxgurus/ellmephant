@@ -11,12 +11,14 @@ pub fn to_wire_json(report: &Report) -> Result<String> {
         .collect();
     Ok(format!(
         "{{\"scope\":\"{}\",\"scope_note\":{},\"total\":{},\"returned\":{},\"limit\":{},\
+         \"skipped_identity\":{},\
          \"cols\":[\"key\",\"title\",\"score\",\"reasons\",\"metrics\"],\"rows\":{}}}",
         report.scope,
         serde_json::to_string(report.scope_note)?,
         report.total,
         report.returned,
         report.limit,
+        report.skipped_identity,
         crate::wire::rows_array(&rows)
     ))
 }

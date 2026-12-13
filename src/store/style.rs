@@ -81,6 +81,11 @@ static FILLER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"(?i)\b(?:{})\b", FILLERS.join("|"))).expect("filler regex")
 });
 
+/// A markdown ATX header: up to three spaces, one to six `#`, then a space or end of line.
+/// A bare `#318` is an issue reference, not a header, and this corpus is full of them.
+static HEADER_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^ {0,3}#{1,6}(?:\s|$)").expect("header regex"));
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct StyleMetrics {
     /// Every token in the body outside blockquotes — code spans and `[[links]]` included, so
@@ -140,9 +145,7 @@ fn count_filler(text: &str) -> usize {
 }
 
 fn count_headers(body: &str) -> usize {
-    body.lines()
-        .filter(|line| line.trim_start().starts_with('#'))
-        .count()
+    HEADER_RE.find_iter(body).count()
 }
 
 /// The one ruler. `None` means the body is under every threshold.
@@ -158,7 +161,9 @@ pub fn style_hint(body: &str) -> Option<StyleHint> {
     let glue = if tokens == 0 {
         0.0
     } else {
-        stopwords as f64 / tokens as f64
+        // Compare the rounded value we report: 0.3004 must not emit `glue: 0.3` and fire.
+        let raw = stopwords as f64 / tokens as f64;
+        (raw * 1000.0).round() / 1000.0
     };
     let filler = count_filler(&prose);
     let bold = body.matches("**").count();
@@ -193,7 +198,7 @@ pub fn style_hint(body: &str) -> Option<StyleHint> {
             tokens,
             prose: prose_tokens.len(),
             stopwords,
-            glue: (glue * 1000.0).round() / 1000.0,
+            glue,
             filler,
             bold,
             headers,
@@ -204,8 +209,8 @@ pub fn style_hint(body: &str) -> Option<StyleHint> {
 pub const SCOPE: &str = "visible";
 
 pub const SCOPE_NOTE: &str = "Rows are filtered through the caller's own Reader. Identity rows \
-(`self:*`, `agent-bootstrap`) are prose by design and are never nominated; code spans, blockquotes \
-and `[[links]]` are stripped before counting.";
+(`self:*`, `agent-bootstrap`) are prose by design and are never nominated; `skipped_identity` \
+states how many were skipped. Code spans, blockquotes and `[[links]]` are stripped before counting.";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Row {
@@ -223,6 +228,9 @@ pub struct Report {
     pub total: usize,
     pub returned: usize,
     pub limit: usize,
+    /// Visible rows skipped because they are identity prose. Named so the exemption is visible,
+    /// not inferred: the `self-` prefix is wider than one pen.
+    pub skipped_identity: usize,
     pub rows: Vec<Row>,
 }
 
@@ -240,8 +248,10 @@ pub fn find_seen(conn: &Connection, reader: &Reader, limit: usize) -> Result<Rep
 
     let limit = limit.clamp(1, MAX_LIMIT);
     let mut rows: Vec<Row> = Vec::new();
+    let mut skipped_identity = 0;
     for (key, title, body) in raw {
         if is_identity(&key) {
+            skipped_identity += 1;
             continue;
         }
         let Some(hint) = style_hint(&body) else {
@@ -265,6 +275,7 @@ pub fn find_seen(conn: &Connection, reader: &Reader, limit: usize) -> Result<Rep
         total,
         returned: rows.len(),
         limit,
+        skipped_identity,
         rows,
     })
 }
@@ -336,6 +347,18 @@ mod tests {
         assert!(hint.reasons.contains(&"headers"));
         assert_eq!(hint.metrics.bold, 2);
         assert_eq!(hint.metrics.headers, 1);
+    }
+
+    #[test]
+    fn an_issue_reference_is_not_a_header() {
+        // The corpus starts lines with `#NNN` constantly; markdown ATX needs `#` then a space.
+        let body = "#318 merged on a red gate\n#274 landed the style ruler\nplain prose follows.";
+        let hint = style_hint(body);
+        assert!(
+            hint.as_ref()
+                .is_none_or(|h| !h.reasons.contains(&"headers")),
+            "an issue reference is not a document header: {hint:?}"
+        );
     }
 
     #[test]

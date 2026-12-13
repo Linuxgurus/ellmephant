@@ -51,12 +51,21 @@ impl MemoryServer {
                 "current_version": current,
             })));
         }
-        Ok(json_ok(serde_json::json!({
+        let mut reply = serde_json::json!({
             "status": if outcome.created { "created" } else { "updated" },
             "key": outcome.key,
             "queued": outcome.queued,
-            "style": outcome.style,
-        })))
+        });
+        // A `null` is not the same claim as an absent key: the doc says the hint is omitted
+        // when no rule fires, so insert it only when it fired.
+        if let Some(style) = outcome.style {
+            let style = serde_json::to_value(style).map_err(|e| e.to_string())?;
+            reply
+                .as_object_mut()
+                .expect("the reply is an object")
+                .insert("style".to_string(), style);
+        }
+        Ok(json_ok(reply))
     }
 
     #[tool(

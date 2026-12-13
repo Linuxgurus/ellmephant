@@ -123,6 +123,12 @@ fn the_same_row_twice_is_a_duplicate_and_the_plan_names_the_keeper() {
         "bbb-spine-boundary",
         body,
     );
+    // A verbatim duplicate is the one case with no currency signal at all, so the two writes must
+    // share an `updated` for the assertion to be about the duplicate class rather than about
+    // whether the pair straddled a one-second boundary. When they did, `keeper` preferred the
+    // later `updated` and named bbb; the same race `e18a84e` and #322 pinned elsewhere.
+    stamp(&conn, "aaa-spine-boundary", "2026-01-01 00:00:00");
+    stamp(&conn, "bbb-spine-boundary", "2026-01-01 00:00:00");
 
     let pairs = dupes::find(&conn, 0.05, 50).unwrap();
     assert_eq!(pairs[0].class, dupes::Class::Duplicate);

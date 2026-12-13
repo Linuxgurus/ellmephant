@@ -251,6 +251,71 @@ fn merge_into_repoints_every_reference_and_deletes_the_source() {
 }
 
 #[test]
+fn merge_rewrites_prose_but_not_a_token_inside_a_code_span() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    let _spec = VecSpec::of(&embedder);
+
+    seed(&conn, &embedder, "old", "deleted facts");
+    seed(&conn, &embedder, "new", "survivor");
+    seed(
+        &conn,
+        &embedder,
+        "mixed",
+        "prose [[old]] and code `[[old]]`",
+    );
+    seed(&conn, &embedder, "code-only", "code `[[old]]` only");
+
+    let out = links::merge_into(&conn, "old", "new", None).expect("merge");
+    assert_eq!(out.bodies, 1, "only the body with a prose token changed");
+
+    let mixed = store::get(&conn, "mixed").unwrap().unwrap().body;
+    assert_eq!(mixed, "prose [[new]] and code `[[old]]`");
+    let code_only = store::get(&conn, "code-only").unwrap().unwrap().body;
+    assert_eq!(
+        code_only, "code `[[old]]` only",
+        "a code-span token is inert prose, not an edge"
+    );
+
+    let to: Vec<String> = conn
+        .prepare("SELECT to_key FROM memory_link ORDER BY to_key")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(to, vec!["new"], "the link table follows only the edge");
+    assert!(links::dangling(&conn).unwrap().is_empty());
+}
+
+#[test]
+fn rename_rewrites_prose_but_not_a_token_inside_a_code_span() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    let _spec = VecSpec::of(&embedder);
+
+    seed(&conn, &embedder, "old", "the body");
+    seed(
+        &conn,
+        &embedder,
+        "mixed",
+        "prose [[old]] and code `[[old]]`",
+    );
+    seed(&conn, &embedder, "code-only", "code `[[old]]` only");
+
+    let outcome = links::rename(&conn, "old", "new").expect("rename");
+    assert_eq!(outcome.bodies, 1, "only the prose token was rewritten");
+
+    let mixed = store::get(&conn, "mixed").unwrap().unwrap().body;
+    assert_eq!(mixed, "prose [[new]] and code `[[old]]`");
+    let code_only = store::get(&conn, "code-only").unwrap().unwrap().body;
+    assert_eq!(code_only, "code `[[old]]` only");
+    assert_eq!(outcome.edges, 1);
+}
+
+#[test]
 fn merge_into_repoints_a_preload_but_not_a_project_link() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");

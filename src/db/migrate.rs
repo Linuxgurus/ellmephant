@@ -235,6 +235,91 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
     ),
 ];
 
+/// The SQL a new store will run is checked in twice: once as the file `include_str!` reads, and
+/// once as a digest in this manifest. `verify_manifest` compares them, so an edit to an
+/// already-applied migration is a red test rather than a silent change to every fresh store.
+pub const MANIFEST: &str = include_str!("../../migrations/MANIFEST.sha256");
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Declared {
+    pub version: i32,
+    pub file: &'static str,
+    pub sha256: &'static str,
+}
+
+pub fn digest(sql: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(sql.as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
+/// The manifest, in file order. The version is positional: entry N is migration N, which is
+/// also asserted, so a row cannot drift away from the file it names.
+pub fn declared() -> Result<Vec<Declared>> {
+    let mut rows = Vec::new();
+    for (i, line) in MANIFEST.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((sha256, file)) = line.split_once("  ") else {
+            return Err(crate::error::Error::Config(format!(
+                "migrations/MANIFEST.sha256 line {} is not `<sha256>  <file>`: {line:?}",
+                i + 1
+            )));
+        };
+        rows.push(Declared {
+            version: rows.len() as i32 + 1,
+            file: file.trim(),
+            sha256: sha256.trim(),
+        });
+    }
+    Ok(rows)
+}
+
+/// Fail when the compiled SQL and the checked-in manifest disagree. This is the guard the
+/// `PRAGMA user_version`-only ledger never had: it cannot tell a comment edit from a semantic
+/// one, and it does not notice either.
+pub fn verify_manifest() -> Result<()> {
+    let rows = declared()?;
+    if rows.len() != MIGRATIONS.len() {
+        return Err(crate::error::Error::Config(format!(
+            "migrations/MANIFEST.sha256 declares {} migration(s), this binary carries {}. Add the \
+             new migration's digest in the same change that adds the file.",
+            rows.len(),
+            MIGRATIONS.len()
+        )));
+    }
+    for (row, (version, sql, _label)) in rows.iter().zip(MIGRATIONS) {
+        if row.version != *version {
+            return Err(crate::error::Error::Config(format!(
+                "the migration list is not contiguous from v1: position {} is v{version}, and the \
+                 manifest is positional. A version may not be skipped or reordered.",
+                row.version
+            )));
+        }
+        let prefix = format!("{version:04}_");
+        if !row.file.starts_with(&prefix) || !row.file.ends_with(".sql") {
+            return Err(crate::error::Error::Config(format!(
+                "migrations/MANIFEST.sha256 entry for v{version} names {:?}, which is not \
+                 `{prefix}*.sql`",
+                row.file
+            )));
+        }
+        let got = digest(sql);
+        if got != row.sha256 {
+            return Err(crate::error::Error::Config(format!(
+                "migration v{version} ({}) changed after it was applied: manifest says {}, the SQL \
+                 this binary carries hashes to {got}. A migration is immutable once it can merge; \
+                 if this edit is deliberate it needs a NEW migration and a manifest row.",
+                row.file, row.sha256
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub fn version(conn: &Connection) -> Result<i32> {
     Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
 }
@@ -257,6 +342,7 @@ pub fn run(conn: &Connection) -> Result<()> {
 }
 
 pub fn run_with(conn: &Connection, allow_ahead: bool) -> Result<()> {
+    verify_manifest()?;
     let mut current = version(conn)?;
     check_version(current, &versions(), allow_ahead)?;
     for (version, sql, _label) in MIGRATIONS {

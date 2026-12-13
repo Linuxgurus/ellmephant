@@ -735,6 +735,7 @@ fn the_orphan_predicate_lists_what_the_stat_counts_and_retires_a_row_that_gains_
     );
 
     let patch = ellmephant::store::Patch {
+        keep_until: None,
         key: Some("lonely".into()),
         body: Some("now I name [[leaf]]".into()),
         ..Default::default()
@@ -767,6 +768,7 @@ fn the_untagged_predicate_intersects_and_agrees_with_the_stat() {
     assert_eq!(hit_keys(&conn, &q), ["bare"], "the predicates intersect");
 
     let patch = ellmephant::store::Patch {
+        keep_until: None,
         key: Some("bare".into()),
         tags: Some(vec!["x".into()]),
         ..Default::default()
@@ -1079,6 +1081,7 @@ fn total_counts_only_the_rows_the_reader_can_see() {
         &conn,
         &embedder,
         &ellmephant::store::Patch {
+            keep_until: None,
             key: Some("their-secret".into()),
             title: Some("their secret".into()),
             body: Some("no tag, no edge".into()),

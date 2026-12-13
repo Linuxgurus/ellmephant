@@ -60,6 +60,7 @@ impl Embedder for Gate {
 
 fn patch(key: &str, body: &str) -> Patch {
     Patch {
+        keep_until: None,
         key: Some(key.to_string()),
         title: Some(key.to_string()),
         body: Some(body.to_string()),

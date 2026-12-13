@@ -16,6 +16,7 @@ fn row(conn: &rusqlite::Connection, key: &str, pen: &str, audience: &str) {
     store::merge(
         conn,
         &Patch {
+            keep_until: None,
             key: Some(key.into()),
             title: Some(key.into()),
             body: Some("the facts".into()),

@@ -47,6 +47,7 @@ fn authority_is_checked_before_the_protected_guard() {
     let refused = write(
         &paths,
         Patch {
+            keep_until: None,
             key: Some("owned".into()),
             tags: Some(vec!["protected".into()]),
             acted_by: Some("observer".into()),
@@ -71,6 +72,7 @@ fn the_authority_refusal_does_not_change_with_the_row_state() {
     let (_dir, paths, _embedder) = fixture();
 
     let patch = Patch {
+        keep_until: None,
         key: Some("owned".into()),
         body: Some("an observer's words".into()),
         acted_by: Some("observer".into()),
@@ -102,6 +104,7 @@ fn a_patch_only_refusal_is_identical_for_an_existing_and_a_missing_key() {
     let (_dir, paths, _embedder) = fixture();
 
     let contradicting = |key: &str| Patch {
+        keep_until: None,
         key: Some(key.into()),
         title: Some("T".into()),
         body: Some("B".into()),

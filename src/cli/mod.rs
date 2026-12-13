@@ -72,6 +72,9 @@ pub enum Command {
     },
     /// Rebuild the `[[link]]` graph from every body. No model, no queue — milliseconds.
     Reparse,
+    /// Purge every memory past its `keep_until`: no version, no tombstone. The read
+    /// filter already hides them; this reclaims the space.
+    Expire,
     /// The PROVISIONING door: attach | mint | tree. Standing, on purpose.
     Pen {
         #[command(subcommand)]
@@ -240,6 +243,12 @@ pub fn run(cli: Cli) -> Result<()> {
     match command {
         Command::Doctor { verify } => doctor::run(&paths, &cfg, &spec, verify),
         Command::Reparse => doctor::reparse(&paths, &cfg),
+        Command::Expire => {
+            let conn = crate::db::open(&paths)?;
+            let removed = crate::store::expire::sweep(&conn)?;
+            println!("expired {removed} memory(ies)");
+            Ok(())
+        }
         Command::Pen { command } => match command {
             PenCommand::Attach { edges } => pen::attach(&paths, &cfg, &edges),
             PenCommand::Mint { name, parent, kind } => {

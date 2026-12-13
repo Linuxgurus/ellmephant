@@ -74,8 +74,9 @@ already carry is appended to `into` VERBATIM — nothing is lost, nothing is par
 naming it) and `from` is deleted. `into` SURVIVES: name the keeper as `into`, because you are judging \
 which of the two is the stronger memory. Lines `into` already carries are not appended, so a merge \
 REMOVES redundancy — that is what it is for, and a merge that only ever appends is the thing this \
-replaces. Fold the prose yourself first (an ordinary upsert) when you want the survivor to read as \
-one thing rather than as an append: nothing is then missing, `integrated` comes back empty, and the \
+replaces. The survivor takes the EARLIER `keep_until` of the two — absorbing an expiring body into a \
+permanent one would launder the promise its author made. Fold the prose yourself first (an ordinary \
+upsert) when you want the survivor to read as one thing rather than as an append: nothing is then missing, `integrated` comes back empty, and the \
 call has nothing to integrate. Returns `integrated` — the lines it appended on your behalf — so the fold it \
 made for you is visible. Both keys must exist: a merge into a typo would destroy the source. To \
 discard prose on purpose use `memory_delete`: a merge integrates, a delete discards. `[[prj:from]]` \
@@ -87,8 +88,9 @@ authority on the keeper. This is the cross-pen maintenance verb: `memory_merge` 
 needs the survivor's write authority, and two sibling pens can never tidy each other's rows with \
 it. A fold can only APPEND — it cannot change the keeper's title, audience, tags, or any line it \
 already carries — so it takes only the READ gate on both rows, plus the keeper's lease if it is \
-PROTECTED. It records `edited_by` (the pen that folded) and the absorbed key, and it names both in \
-its report. It never deletes `from`, never repoints `[[links]]`, and never touches a project \
+PROTECTED. The keeper takes the EARLIER `keep_until` of the two — a fold must not launder an expiring \
+body into a longer life. It records `edited_by` (the pen that folded) and the absorbed key, and it \
+names both in its report. It never deletes `from`, never repoints `[[links]]`, and never touches a project \
 preload: removing the absorbed row is the act of the pen that answers for it, and this verb \
 deliberately cannot do it. It requires a PROVEN pen: an append nobody is named for is \
 indistinguishable from a mistake, so an unproven caller is refused rather than recorded with no \
@@ -222,6 +224,11 @@ pub struct UpsertParams {
     pub audience: Option<String>,
     #[serde(default)]
     #[schemars(
+        description = "`keep_until` is a promise the store keeps: after that instant the row is gone from the live store — no read returns it, no version survives it, no tombstone remembers its key, and the queue cannot re-embed it. It is not gone from the world: the consistent snapshot holds it for up to 6 hours and the daily off-cluster backup for up to 7 days (168h TTL), and this store promises nothing beyond that window. A UTC timestamp `YYYY-MM-DD HH:MM:SS`; a bare date is refused. Set it at write time; extend by upserting again with a later stamp, or clear it with an empty string."
+    )]
+    pub keep_until: Option<String>,
+    #[serde(default)]
+    #[schemars(
         description = "Why THIS change — recorded beside the version this write creates, so a later reader (`memory_history`) learns the intent instead of reconstructing it. Only a change to `title`/`body` creates a version; a note alone does not."
     )]
     pub version_note: Option<String>,
@@ -250,6 +257,7 @@ impl UpsertParams {
             tags: self.tags,
             private: self.private,
             audience: self.audience,
+            keep_until: self.keep_until,
             version_note: self.version_note,
             expected_version: self.expected_version,
             force: self.force.unwrap_or(false),
@@ -662,7 +670,7 @@ Continue a subject with ONE line — the cheap verb, and the one to reach for mi
 no title, no tags, no body resent: one call appends the line to the existing memory and returns the \
 version it superseded. It NEVER creates (a missing key is refused and names `memory_upsert`, because \
 a subject that does not exist yet needs a title) and it never changes the title, audience, tags or \
-an existing line. A line the body already carries is a no-op, so a retry is safe. Use this instead \
+an existing line, and it KEEPS the stored `keep_until` (use `memory_upsert` to extend or clear a deadline). A line the body already carries is a no-op, so a retry is safe. Use this instead \
 of writing a second memory about the same thing: a subject split across rows is a trail nobody can \
 read, and 24 rows for one review is what that looks like.";
 
@@ -1020,7 +1028,7 @@ pub struct MailSearchParams {
 #[serde(deny_unknown_fields)]
 pub struct MailPruneParams {
     #[schemars(
-        description = "Delete letters older than this many days. ★ Letters expire because they are kept for a reader, not for the truth; memories have no such path."
+        description = "Delete letters older than this many days. ★ Letters expire because they are kept for a reader, not for the truth. A memory never ends from being UNREAD — only at a deadline its writer declared (`keep_until`), and then it is purged, not snapshotted."
     )]
     pub keep_days: i64,
 }

@@ -51,6 +51,10 @@ fn drop_sent_under(conn: &Connection) {
         let _ = conn.execute("ALTER TABLE mail DROP COLUMN sent_under", []);
         let _ = conn.execute("ALTER TABLE mail DROP COLUMN read", []);
     }
+    // 0048 adds `keep_until` and its index; a fixture pretending to be older
+    // must undo both, or the replay hits a duplicate column.
+    let _ = conn.execute("DROP INDEX IF EXISTS idx_memory_keep_until", []);
+    let _ = conn.execute("ALTER TABLE memory DROP COLUMN keep_until", []);
 }
 
 #[test]

@@ -4,11 +4,13 @@ pub mod audit;
 pub mod banner;
 pub mod channel;
 pub mod claim;
+pub mod clock;
 pub mod codec;
 pub mod config;
 pub mod credential;
 pub mod dupes;
 pub mod encode;
+pub mod expire;
 pub mod garbage;
 pub mod health;
 pub mod links;
@@ -72,6 +74,10 @@ pub struct Memory {
         skip_serializing_if = "is_public"
     )]
     pub audience: String,
+    /// A writer-declared deadline (`YYYY-MM-DD HH:MM:SS`, UTC). Past it the row is
+    /// gone to every reader and the sweep purges it: no version, no tombstone.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub keep_until: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
@@ -102,6 +108,9 @@ pub struct Patch {
     pub tags: Option<Vec<String>>,
     pub private: Option<bool>,
     pub audience: Option<String>,
+    /// The writer-declared deadline (`YYYY-MM-DD HH:MM:SS`, UTC). `None` keeps the
+    /// stored one; an empty string clears it. Extending is re-asserting.
+    pub keep_until: Option<String>,
     pub force: bool,
     pub version_note: Option<String>,
     pub expected_version: Option<i64>,

@@ -238,6 +238,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0047_mail_fts.sql"),
         "the word index over mail, and the read flag in the box index: `mail_search` and `mail_next` (#285)",
     ),
+    (
+        48,
+        include_str!("../../migrations/0048_memory_keep_until.sql"),
+        "`keep_until`: a writer-declared deadline the read filter honours and the sweep purges (#320/#324)",
+    ),
 ];
 
 /// The SQL a new store will run is checked in twice: once as the file `include_str!` reads, and

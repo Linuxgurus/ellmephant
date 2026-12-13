@@ -358,6 +358,9 @@ without asking**. The rule therefore has three tiers, and every kind must sit in
 - `memory` → **tombstone, reachable by an explicit deleted search**: its content may be wanted as
   history, the store already refuses to lose what it deletes (versions, snapshots), and recovery being
   one search away is what makes deleting it a responsible act rather than an irreversible one.
+- `memory` with a deadline (`keep_until`) → **purge**: a document written to be forgotten has not
+  earned a tombstone. This is the per-document override of the tier above, and it purges the vector,
+  the versions, the queue row and the FTS row — no tombstone, no history.
 - `mail` → **purge** (vector, queue row, log line): a letter's deletion is a promise to the person,
   not a filing decision.
 - `project` → undeclared until it has a delete path; the default until then is **purge**, because a

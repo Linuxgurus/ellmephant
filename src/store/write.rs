@@ -176,9 +176,30 @@ fn add_impl(
     credited: Option<&str>,
 ) -> Result<(i64, String, bool, Option<i64>)> {
     check_body(&mem.body)?;
-    let prepared = prepare(conn, mem, note)?;
-    let queued = prepared.changes_document(mem);
+    if let Some(stamp) = &mem.keep_until {
+        crate::store::clock::canonical(conn, stamp)?;
+    }
+    let key = resolve_key(conn, mem)?;
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    // Once the deadline passes the key is FREE: an expired-but-unswept row is
+    // erased before this write, so the new row starts with no history rather than
+    // resurrecting the old one through a version snapshot.
+    let expired: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM memory
+              WHERE key = ?1 AND keep_until IS NOT NULL AND keep_until <= datetime('now')",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(id) = expired {
+        version::erase(&tx, &key)?;
+        tx.execute("DELETE FROM memory WHERE id = ?1", params![id])?;
+        index::vec::purge(&tx, id)?;
+        encode::forget(&tx, &crate::store::links::Kind::Memory.keyslug(&key))?;
+    }
+    let prepared = prepare(&tx, mem, note)?;
+    let queued = prepared.changes_document(mem);
     may_write(&tx, &prepared.key, actor)?;
     if let Some(current) = check_expected_version(&tx, &prepared.key, expected)? {
         return Ok((0, prepared.key, false, Some(current)));
@@ -469,7 +490,11 @@ pub fn merge(conn: &Connection, patch: &Patch) -> Result<MergeOutcome> {
         ..Default::default()
     };
     let key = resolve_key(conn, &probe)?;
-    let existing = get(conn, &key)?;
+    let now = crate::store::clock::now(conn)?;
+    // A row past its deadline is already gone to every reader; a write behaves as
+    // if the key were free, so `add_impl` starts a new row with no history.
+    let existing =
+        get(conn, &key)?.filter(|m| crate::store::clock::live(m.keep_until.as_deref(), &now));
     let was_tags = existing
         .as_ref()
         .map(|m| m.tags.clone())
@@ -562,6 +587,11 @@ fn document(ctx: &rules::WriteCtx<'_>) -> Result<(Memory, bool)> {
             )?,
         },
     };
+    let keep_until = match &patch.keep_until {
+        Some(stamp) if stamp.trim().is_empty() => None,
+        Some(stamp) => Some(crate::store::clock::canonical(ctx.conn, stamp)?),
+        None => old.and_then(|o| o.keep_until.clone()),
+    };
     Ok((
         Memory {
             key: ctx.key.to_string(),
@@ -573,6 +603,7 @@ fn document(ctx: &rules::WriteCtx<'_>) -> Result<(Memory, bool)> {
             edited_by,
             origin,
             audience,
+            keep_until,
             ..Default::default()
         },
         old.is_none(),
@@ -581,7 +612,7 @@ fn document(ctx: &rules::WriteCtx<'_>) -> Result<(Memory, bool)> {
 
 pub(in crate::store) struct Prepared {
     pub(in crate::store) key: String,
-    existing: Option<(i64, String, String)>,
+    existing: Option<(i64, String, String, Option<String>)>,
     note: Option<String>,
 }
 
@@ -589,7 +620,9 @@ impl Prepared {
     pub(in crate::store) fn changes_document(&self, mem: &Memory) -> bool {
         match &self.existing {
             None => true,
-            Some((_, title, body)) => title != &mem.title || body != &mem.body,
+            Some((_, title, body, keep_until)) => {
+                title != &mem.title || body != &mem.body || keep_until != &mem.keep_until
+            }
         }
     }
 }
@@ -600,11 +633,11 @@ pub(in crate::store) fn prepare(
     note: Option<&str>,
 ) -> Result<Prepared> {
     let key = resolve_key(conn, mem)?;
-    let existing: Option<(i64, String, String)> = conn
+    let existing: Option<(i64, String, String, Option<String>)> = conn
         .query_row(
-            "SELECT id, title, body FROM memory WHERE key = ?1",
+            "SELECT id, title, body, keep_until FROM memory WHERE key = ?1",
             params![key],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
     Ok(Prepared {
@@ -618,7 +651,7 @@ pub(in crate::store) fn apply(tx: &Connection, mem: &Memory, prepared: &Prepared
     let pending = prepared.changes_document(mem);
     let checked_audience = audience::validated(tx, audience::effective(&mem.audience))?;
     let id = match prepared.existing {
-        Some((id, _, _)) => {
+        Some((id, _, _, _)) => {
             if pending {
                 version::snapshot(tx, id, &prepared.key, prepared.note.as_deref())?;
             }
@@ -660,7 +693,8 @@ fn update_row(tx: &Connection, id: i64, mem: &Memory, audience: &str) -> Result<
                 origin = COALESCE(?8, origin),
                 audience = ?9,
                 edited_by = COALESCE(?10, ?7, edited_by),
-                updated = COALESCE(NULLIF(?6, ''), datetime('now'))
+                updated = COALESCE(NULLIF(?6, ''), datetime('now')),
+                keep_until = ?11
           WHERE id = ?1",
         params![
             id,
@@ -672,7 +706,8 @@ fn update_row(tx: &Connection, id: i64, mem: &Memory, audience: &str) -> Result<
             mem.asserted_by,
             mem.origin,
             audience,
-            mem.edited_by
+            mem.edited_by,
+            mem.keep_until
         ],
     )?;
     Ok(())
@@ -681,12 +716,12 @@ fn update_row(tx: &Connection, id: i64, mem: &Memory, audience: &str) -> Result<
 fn insert_row(tx: &Connection, key: &str, mem: &Memory, audience: &str) -> Result<i64> {
     tx.execute(
         "INSERT INTO memory (key, title, body, tags, source, created, updated, asserted_by, origin, audience,
-                            edited_by, owner)
+                            edited_by, owner, keep_until)
          VALUES (?1, ?2, ?3, ?4, ?5,
                  COALESCE(NULLIF(?6, ''), datetime('now')),
                  COALESCE(NULLIF(?7, ''), datetime('now')),
                  COALESCE(?8, 'anonymous'), ?9, ?10,
-                 COALESCE(?11, ?8, 'anonymous'), ?12)",
+                 COALESCE(?11, ?8, 'anonymous'), ?12, ?13)",
         params![
             key,
             mem.title,
@@ -702,7 +737,8 @@ fn insert_row(tx: &Connection, key: &str, mem: &Memory, audience: &str) -> Resul
             match mem.asserted_by.as_deref() {
                 Some(name) => Some(ensure_pen(tx, name)?),
                 None => None,
-            }
+            },
+            mem.keep_until
         ],
     )?;
     Ok(tx.last_insert_rowid())
@@ -738,16 +774,24 @@ pub(in crate::store) fn delete_rows(
         may_write(tx, key, acted_by)?;
     }
     encode::forget(tx, &crate::store::links::Kind::Memory.keyslug(key))?;
-    let row: Option<(i64, String, Option<i64>)> = tx
+    let row: Option<(i64, String, Option<i64>, Option<String>)> = tx
         .query_row(
-            "SELECT id, audience, owner FROM memory WHERE key = ?1",
+            "SELECT id, audience, owner, keep_until FROM memory WHERE key = ?1",
             params![key],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
     let existed = row.is_some();
-    if let Some((id, audience, owner)) = row {
-        version::snapshot(tx, id, key, None)?;
+    if let Some((id, audience, owner, keep_until)) = row {
+        let now = crate::store::clock::now(tx)?;
+        let live = crate::store::clock::live(keep_until.as_deref(), &now);
+        if live {
+            version::snapshot(tx, id, key, None)?;
+        } else {
+            // The row was already gone to readers and owed no history: deleting it
+            // must not manufacture the version the deadline promised not to keep.
+            version::erase(tx, key)?;
+        }
         tx.execute("DELETE FROM memory WHERE id = ?1", params![id])?;
         if log {
             let actor = match acted_by {
@@ -756,7 +800,9 @@ pub(in crate::store) fn delete_rows(
             };
             log_pen_event(tx, key, "delete", actor, owner, None, None)?;
         }
-        if audience == audience::PUBLIC || audience.is_empty() {
+        if !live {
+            index::vec::purge(tx, id)?;
+        } else if audience == audience::PUBLIC || audience.is_empty() {
             index::vec::delete(tx, id)?;
         } else {
             index::vec::purge(tx, id)?;

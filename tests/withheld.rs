@@ -22,6 +22,7 @@ fn seeded(dir: &std::path::Path) -> rusqlite::Connection {
         store::merge(
             &conn,
             &store::Patch {
+                keep_until: None,
                 key: Some(key.into()),
                 title: Some(key.into()),
                 body: Some(body.into()),

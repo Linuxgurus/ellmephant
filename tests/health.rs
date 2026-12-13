@@ -211,6 +211,7 @@ fn a_second_pens_private_row_does_not_move_the_callers_numbers() {
     store::merge(
         &conn,
         &store::Patch {
+            keep_until: None,
             key: Some("james-private".into()),
             title: Some("james only".into()),
             body: Some(
@@ -255,6 +256,7 @@ fn a_visible_row_linking_to_a_private_target_is_not_woven() {
     store::merge(
         &conn,
         &store::Patch {
+            keep_until: None,
             key: Some("james-private".into()),
             title: Some("james only".into()),
             body: Some("private target body".into()),
@@ -295,6 +297,7 @@ fn a_visible_row_linking_to_a_private_target_is_not_woven() {
     store::merge(
         &conn,
         &store::Patch {
+            keep_until: None,
             key: Some("james-private".into()),
             title: Some("james only, rewritten".into()),
             body: Some("a different private target body".into()),

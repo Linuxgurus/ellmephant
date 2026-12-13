@@ -29,6 +29,7 @@ fn seeded(key: &str) -> (tempfile::TempDir, Connection, HashEmbedder) {
 
 fn patch(key: &str, body: &str, asserted_by: Option<&str>) -> store::Patch {
     store::Patch {
+        keep_until: None,
         key: Some(key.to_string()),
         acted_by: asserted_by.map(str::to_string),
         body: Some(body.to_string()),

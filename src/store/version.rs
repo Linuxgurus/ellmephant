@@ -16,7 +16,7 @@ pub struct Version {
 }
 
 pub(crate) fn snapshot(tx: &Connection, id: i64, key: &str, note: Option<&str>) -> Result<i64> {
-    let (k, title, body, tags, source, created, updated, audience): (
+    let (k, title, body, tags, source, created, updated, audience, keep_until): (
         String,
         String,
         String,
@@ -25,8 +25,9 @@ pub(crate) fn snapshot(tx: &Connection, id: i64, key: &str, note: Option<&str>) 
         String,
         String,
         String,
+        Option<String>,
     ) = tx.query_row(
-        "SELECT key, title, body, tags, source, created, updated, audience FROM memory WHERE id = ?1",
+        "SELECT key, title, body, tags, source, created, updated, audience, keep_until FROM memory WHERE id = ?1",
         params![id],
         |r| {
             Ok((
@@ -38,6 +39,7 @@ pub(crate) fn snapshot(tx: &Connection, id: i64, key: &str, note: Option<&str>) 
                 r.get(5)?,
                 r.get(6)?,
                 r.get(7)?,
+                r.get(8)?,
             ))
         },
     )?;
@@ -51,6 +53,7 @@ pub(crate) fn snapshot(tx: &Connection, id: i64, key: &str, note: Option<&str>) 
         "created": created,
         "updated": updated,
         "audience": audience,
+        "keep_until": keep_until,
     })
     .to_string();
 

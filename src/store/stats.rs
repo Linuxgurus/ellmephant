@@ -54,6 +54,10 @@ pub struct Stats {
     pub versions: i64,
     pub version_bytes: i64,
     pub version_orphans: i64,
+    /// Live rows whose deadline is inside the next seven days.
+    pub expiring_7d: i64,
+    /// Rows physically present past their deadline — the sweep is behind.
+    pub expired_unswept: i64,
 }
 
 impl Stats {
@@ -171,6 +175,13 @@ pub fn compute_seen(conn: &Connection, reader: &crate::store::audience::Reader) 
     let queue = encode::counts(conn)?;
     let versions = version_summary(conn, &scope, visible_keys.as_ref())?;
     let db_bytes = conn.path().map(|p| disk_bytes(Path::new(p))).unwrap_or(0);
+    let expiring_7d = scope.count(
+        conn,
+        "memory",
+        "keep_until IS NOT NULL AND keep_until > datetime('now') \
+         AND keep_until <= datetime('now', '+7 days')",
+    )?;
+    let expired_unswept = crate::store::expire::expired_unswept(conn)?;
 
     Ok(Stats {
         memories: t.memories,
@@ -207,6 +218,8 @@ pub fn compute_seen(conn: &Connection, reader: &crate::store::audience::Reader) 
         versions: versions.count,
         version_bytes: versions.bytes,
         version_orphans: versions.orphans,
+        expiring_7d,
+        expired_unswept,
         commons,
         unattributed,
     })
@@ -440,6 +453,8 @@ mod tests {
             versions: 0,
             version_bytes: 0,
             version_orphans: 0,
+            expiring_7d: 0,
+            expired_unswept: 0,
             commons: 0,
             unattributed: 0,
         }

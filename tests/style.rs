@@ -117,6 +117,7 @@ fn the_hint_is_advisory_on_write_and_the_row_still_lands() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             key: Some("written-padded".to_string()),
             title: Some("written-padded".to_string()),
             body: Some(PADDED.to_string()),
@@ -146,6 +147,7 @@ fn a_terse_write_carries_no_style_key() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             key: Some("written-terse".to_string()),
             title: Some("written-terse".to_string()),
             body: Some(TERSE.to_string()),

@@ -441,7 +441,7 @@ impl MemoryServer {
 
     #[tool(
         name = "mail_prune",
-        description = "Delete letters older than `keep_days`, returning how many went. ★ THIS IS WHAT MAKES A MAILBOX NOT A MEMORY STORE: a memory is kept because it is TRUE, a letter is kept because NOBODY HAS READ IT YET — so once nobody plausibly will, it should go. Memories have no such path. Run it from a bell; there is no automatic expiry.",
+        description = "Delete letters older than `keep_days`, returning how many went. ★ THIS IS WHAT MAKES A MAILBOX NOT A MEMORY STORE: a letter is kept because NOBODY HAS READ IT YET — so once nobody plausibly will, it should go. A memory is kept because it is TRUE and never ends from being unread; but a writer may declare that a truth has a shelf life (`keep_until`), and then the memory is purged — no version, no tombstone. Run mail pruning from a bell; there is no automatic expiry for letters.",
         annotations(
             title = "Prune mail",
             read_only_hint = false,

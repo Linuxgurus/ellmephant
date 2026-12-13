@@ -520,12 +520,13 @@ fn hits_from(
     cap: usize,
     labels: &Labels,
 ) -> Result<Vec<Hit>> {
+    let now = store::clock::now(conn)?;
     let mut out = Vec::with_capacity(ids.len().min(cap));
     for (id, distance) in ids.iter().take(cap) {
         let Some(mem) = store::get_by_id(conn, *id)? else {
             continue;
         };
-        if !reader.sees(&mem.audience) {
+        if !reader.sees_live(&mem.audience, mem.keep_until.as_deref(), &now) {
             continue;
         }
         let chars = embedded_len(&mem);

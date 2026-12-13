@@ -460,6 +460,19 @@ fn settle(dir: &std::path::Path) {
     while ellmephant::store::encode::drain(&conn, &embedder, 64).expect("drain") > 0 {}
 }
 
+// A fixed `updated` stamp, so a keeper assertion states the currency rule it wants instead of
+// racing the wall clock: two writes in one test usually share a second, but when they straddle a
+// boundary the later row wins and the expected keeper flips. `tests/dupes.rs` and `tests/mcp.rs`
+// were pinned for this; this is the HTTP door's copy of the same artefact.
+fn stamp(dir: &std::path::Path, key: &str, updated: &str) {
+    let conn = ellmephant::db::open(&Paths::from_root(dir)).expect("open");
+    conn.execute(
+        "UPDATE memory SET updated = ?1 WHERE key = ?2",
+        rusqlite::params![updated, key],
+    )
+    .expect("stamp updated");
+}
+
 async fn seed(app: &axum::Router, token: &str, key: &str, title: &str, body: &str) {
     let front = format!("Key: {key}\nTitle: {title}\n---\n{body}\n");
     let (status, response, _) = request(
@@ -568,6 +581,10 @@ async fn the_dupes_plan_flag_is_a_door() {
     seed(&app, "tok", "aaa-plan", "Same thing twice", body).await;
     seed(&app, "tok", "bbb-plan", "Same thing twice", body).await;
     settle(dir.path());
+    // A verbatim duplicate has no currency signal, so the two rows must share an `updated` for the
+    // keeper to be the tiebreak rather than whichever write crossed the second.
+    stamp(dir.path(), "aaa-plan", "2026-01-01 00:00:00");
+    stamp(dir.path(), "bbb-plan", "2026-01-01 00:00:00");
 
     let (status, body, _) = get(&app, "/dupes?plan=1&max_distance=1&format=json").await;
     assert_eq!(status, StatusCode::OK, "{body}");

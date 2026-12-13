@@ -114,6 +114,17 @@ pub fn strip_links(s: &str) -> String {
         .join("`")
 }
 
+/// Drop backticked code spans, keeping the prose around them. Used by readers that measure the
+/// author's words: a code span is evidence, never glue.
+pub fn strip_code_spans(s: &str) -> String {
+    spans(s)
+        .into_iter()
+        .filter(|(is_code, _)| !is_code)
+        .map(|(_, segment)| segment)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Rewrite prose `[[from]]` tokens to `[[to]]`, leaving code spans, other links and every
 /// unparseable shape byte-for-byte alone. Returns the body and whether anything changed.
 ///

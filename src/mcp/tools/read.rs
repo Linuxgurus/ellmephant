@@ -535,6 +535,36 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
     }
 
     #[tool(
+        name = "memory_style",
+        description = "Find rows whose BODY is not in the written smart-caveman style — one ruler, shared with the advisory `style` on writes. Read-only, no encoder, no writes. ★ Three rules, each a stated threshold: `glue` (droppable stopwords above 30% of all tokens, judged from 40 tokens up), `filler` (2+ hedge phrases), `markup` (bold `**`, or a line starting `#`). Code spans, blockquotes, quoted speech and `[[links]]` count as evidence, not glue; identity rows (`self:*`, `self-<pen>`, `agent-bootstrap`) are prose by design and are never returned. ★ A row here is a nomination for an EDIT, never a delete: style is authored, not administered. Every row carries a 0-100 `score`, its `reasons` and the `metrics` that produced them, so the number can be argued with. VISIBLE-scoped; `total` is the true count before `limit`.",
+        annotations(
+            title = "Style drift (ranked)",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn memory_style(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<StyleParams>,
+    ) -> std::result::Result<String, String> {
+        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
+        let limit = p.limit.unwrap_or(crate::store::style::DEFAULT_LIMIT);
+        let report = self
+            .with_read("memory_style", reader, move |s| s.style(limit))
+            .await?;
+        tracing::debug!(
+            tool = "memory_style",
+            total = report.total,
+            returned = report.returned,
+            "style drift ranked"
+        );
+        crate::wire::style::to_wire_json(&report).map_err(|e| e.to_string())
+    }
+
+    #[tool(
         name = "memory_dupes",
         description = DUPES_DESCRIPTION,
         annotations(

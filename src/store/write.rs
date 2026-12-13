@@ -473,11 +473,17 @@ pub fn merge(conn: &Connection, patch: &Patch) -> Result<MergeOutcome> {
         patch.acted_by.as_deref(),
         patch.asserted_by.as_deref(),
     )?;
+    let style = if conflict.is_none() && !crate::store::style::is_identity(&key) {
+        crate::store::style::style_hint(&mem.body)
+    } else {
+        None
+    };
     Ok(MergeOutcome {
         key,
         created: created && conflict.is_none(),
         queued,
         conflict,
+        style,
     })
 }
 

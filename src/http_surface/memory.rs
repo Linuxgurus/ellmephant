@@ -323,6 +323,30 @@ fn garbage_args(p: &Params) -> Result<crate::store::garbage::Args, String> {
     })
 }
 
+pub async fn style_drift(
+    server: Server,
+    caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+) -> ApiResult<Response> {
+    let reader = reader_from(&caller);
+    let params = Params::parse(raw.as_deref());
+    let json = params.json();
+    let limit = match params.parse_as::<usize>("limit") {
+        Ok(v) => v.unwrap_or(store::style::DEFAULT_LIMIT),
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    match server
+        .with_read("memory_style", reader, move |s| s.style(limit))
+        .await
+    {
+        Ok(report) => {
+            let wire = crate::wire::style::to_wire_json(&report).unwrap_or_default();
+            present(StatusCode::OK, json, &Table::new("style drift", wire))
+        }
+        Err(e) => Err(ApiError::store(json, e)),
+    }
+}
+
 pub async fn dupes(
     server: Server,
     caller: crate::identity::Caller,

@@ -12,6 +12,9 @@ pub struct Appended {
     pub line: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<i64>,
+    /// Advisory, never a refusal: `None` means the resulting body is under every threshold.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style: Option<crate::store::style::StyleHint>,
 }
 
 pub fn append(
@@ -64,6 +67,7 @@ pub fn append(
             appended: false,
             line: line.to_string(),
             version: None,
+            style: None,
         });
     }
     let next = format!("{}\n{line}", body.trim_end());
@@ -99,11 +103,15 @@ pub fn append(
     )?;
     tx.commit()?;
 
+    let style = (!crate::store::style::is_identity(&key))
+        .then(|| crate::store::style::style_hint(&next))
+        .flatten();
     Ok(Appended {
         key,
         appended: true,
         line: line.to_string(),
         version: Some(version),
+        style,
     })
 }
 

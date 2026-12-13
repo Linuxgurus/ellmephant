@@ -1280,6 +1280,16 @@ pub struct ChannelPruneParams {
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct StyleParams {
+    #[serde(default)]
+    #[schemars(
+        description = "Rows to return, after ranking by score. Default 50, max 200. The reply states the true total before the cut."
+    )]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct GarbageParams {
     #[serde(default)]
     #[schemars(

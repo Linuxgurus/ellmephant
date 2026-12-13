@@ -8,6 +8,7 @@ pub mod clock;
 pub mod codec;
 pub mod config;
 pub mod credential;
+mod delete;
 pub mod dupes;
 pub mod encode;
 pub mod expire;
@@ -38,6 +39,7 @@ mod write;
 
 use serde::{Deserialize, Serialize};
 
+pub use delete::delete;
 pub use fork::{Seeded, load_tree_at_boot, seed_parent, set_parent};
 pub use memory::{Summary, Unowned, all, get, get_by_id, keys, summaries, unowned};
 pub use pen_life::{
@@ -45,7 +47,7 @@ pub use pen_life::{
     ensure_name_uniqueness, may_act_as, mint, pen_events, retire, retire_preview, transfer, whois,
 };
 pub use telemetry::{UsefulSweep, record_useful, record_useful_many, record_visit};
-pub use write::{MAX_BODY_CHARS, PROTECTED, add, delete, live_version, merge};
+pub use write::{MAX_BODY_CHARS, PROTECTED, add, live_version, merge};
 
 pub(in crate::store) use write::{
     guard_audience, guard_protected, guard_protected_lease, may_read_audience, may_write,

@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::memory::get;
-use super::pen_life::{log_pen_event, may_act_as};
+use super::pen_life::may_act_as;
 use super::{Memory, MergeOutcome, Patch};
 use crate::error::{Error, Result};
 use crate::index;
@@ -742,71 +742,4 @@ fn insert_row(tx: &Connection, key: &str, mem: &Memory, audience: &str) -> Resul
         ],
     )?;
     Ok(tx.last_insert_rowid())
-}
-
-pub fn delete(conn: &Connection, key: &str, acted_by: Option<&str>) -> Result<bool> {
-    guard_protected_lease(conn, key, acted_by)?;
-    delete_impl(conn, key, acted_by, true)
-}
-
-pub(in crate::store) fn delete_impl(
-    conn: &Connection,
-    key: &str,
-    acted_by: Option<&str>,
-    log: bool,
-) -> Result<bool> {
-    let tx = conn.unchecked_transaction()?;
-    let existed = delete_rows(&tx, key, acted_by, log)?;
-    tx.commit()?;
-    Ok(existed)
-}
-
-/// The body of `delete_impl` with the caller's transaction already open. Retirement disposes of
-/// every row it owns under ONE commit, and SQLite refuses a `BEGIN` inside a `BEGIN`, so the two
-/// callers differ only in who owns the transaction.
-pub(in crate::store) fn delete_rows(
-    tx: &rusqlite::Transaction<'_>,
-    key: &str,
-    acted_by: Option<&str>,
-    log: bool,
-) -> Result<bool> {
-    if log {
-        may_write(tx, key, acted_by)?;
-    }
-    encode::forget(tx, &crate::store::links::Kind::Memory.keyslug(key))?;
-    let row: Option<(i64, String, Option<i64>, Option<String>)> = tx
-        .query_row(
-            "SELECT id, audience, owner, keep_until FROM memory WHERE key = ?1",
-            params![key],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .optional()?;
-    let existed = row.is_some();
-    if let Some((id, audience, owner, keep_until)) = row {
-        let now = crate::store::clock::now(tx)?;
-        let live = crate::store::clock::live(keep_until.as_deref(), &now);
-        if live {
-            version::snapshot(tx, id, key, None)?;
-        } else {
-            // The row was already gone to readers and owed no history: deleting it
-            // must not manufacture the version the deadline promised not to keep.
-            version::erase(tx, key)?;
-        }
-        tx.execute("DELETE FROM memory WHERE id = ?1", params![id])?;
-        if log {
-            let actor = match acted_by {
-                Some(name) => pen::id(tx, name)?,
-                None => None,
-            };
-            log_pen_event(tx, key, "delete", actor, owner, None, None)?;
-        }
-        if !live {
-            index::vec::purge(tx, id)?;
-        } else if audience == audience::PUBLIC || audience.is_empty() {
-            index::vec::delete(tx, id)?;
-        } else {
-            index::vec::purge(tx, id)?;
-        }
-    }
-    Ok(existed)
 }

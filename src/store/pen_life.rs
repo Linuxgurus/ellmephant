@@ -1,7 +1,8 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 
-use super::write::{delete_rows, may_read_audience};
+use super::delete::delete_rows;
+use super::write::may_read_audience;
 use crate::error::{Error, Result};
 use crate::store::{audience, pen, relation, sudo, version};
 

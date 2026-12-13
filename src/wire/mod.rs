@@ -3,6 +3,7 @@ pub mod garbage;
 pub mod links;
 pub mod project;
 pub mod search;
+pub mod style;
 
 pub fn wire_distance(d: f32) -> f64 {
     ((d as f64) * 10_000.0).round() / 10_000.0

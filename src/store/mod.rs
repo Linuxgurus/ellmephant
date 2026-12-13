@@ -23,6 +23,7 @@ pub mod shape;
 pub mod slug;
 pub mod snapshot;
 pub mod stats;
+pub mod style;
 pub mod sudo;
 pub mod tags;
 pub mod version;
@@ -106,10 +107,12 @@ pub struct Patch {
     pub expected_version: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MergeOutcome {
     pub key: String,
     pub created: bool,
     pub queued: bool,
     pub conflict: Option<i64>,
+    /// Advisory, never a refusal: `None` means the body is under every style threshold.
+    pub style: Option<style::StyleHint>,
 }

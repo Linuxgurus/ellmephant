@@ -538,6 +538,10 @@ impl Session {
         store::garbage::find_seen(&self.conn, &self.reader, args)
     }
 
+    pub fn style(&self, limit: usize) -> Result<store::style::Report> {
+        store::style::find_seen(&self.conn, &self.reader, limit)
+    }
+
     pub fn reembed(&self) -> Result<maintain::Report> {
         maintain::reembed(&self.conn, &self.vec_spec(), &self.cfg.instruction)
     }

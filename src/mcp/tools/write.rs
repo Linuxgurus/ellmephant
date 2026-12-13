@@ -55,6 +55,7 @@ impl MemoryServer {
             "status": if outcome.created { "created" } else { "updated" },
             "key": outcome.key,
             "queued": outcome.queued,
+            "style": outcome.style,
         })))
     }
 

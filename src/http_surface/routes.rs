@@ -151,6 +151,11 @@ pub const ROUTES: &[Route] = &[
         tool: "memory_garbage",
     },
     Route {
+        method: "GET",
+        path: "/style",
+        tool: "memory_style",
+    },
+    Route {
         method: "POST",
         path: "/reembed",
         tool: "memory_reembed",

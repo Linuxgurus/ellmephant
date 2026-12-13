@@ -43,8 +43,17 @@ pub fn merge_now(
     Ok(out)
 }
 
-pub struct Server(std::process::Child);
+/// The vector index's write functions take a caller-owned transaction, so
+/// "called outside one" is a compile error. Tests still own the transaction;
+/// this runs a block inside one and commits it.
+pub fn in_tx<T>(conn: &Connection, f: impl FnOnce(&rusqlite::Transaction) -> T) -> T {
+    let tx = conn.unchecked_transaction().expect("open vec transaction");
+    let out = f(&tx);
+    tx.commit().expect("commit vec transaction");
+    out
+}
 
+pub struct Server(std::process::Child);
 impl Server {
     pub fn start(home: &std::path::Path, weights: &str, port: u16) -> Server {
         let child = std::process::Command::new(env!("CARGO_BIN_EXE_ellmephant"))

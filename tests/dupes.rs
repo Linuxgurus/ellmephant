@@ -25,9 +25,11 @@ fn finds_only_the_pair_inside_the_ceiling() {
     let (b, _) = common::add_now(&conn, &embedder, &memory("beta", "B", "body b")).unwrap();
     let (c, _) = common::add_now(&conn, &embedder, &memory("gamma", "C", "body c")).unwrap();
 
-    vec::upsert(&conn, a, "memory", "ka", &[1.0, 0.0, 0.0, 0.0]).unwrap();
-    vec::upsert(&conn, b, "memory", "kb", &[0.9998, 0.02, 0.0, 0.0]).unwrap();
-    vec::upsert(&conn, c, "memory", "kc", &[0.0, 1.0, 0.0, 0.0]).unwrap();
+    common::in_tx(&conn, |tx| {
+        vec::upsert(tx, a, "memory", "ka", &[1.0, 0.0, 0.0, 0.0]).unwrap();
+        vec::upsert(tx, b, "memory", "kb", &[0.9998, 0.02, 0.0, 0.0]).unwrap();
+        vec::upsert(tx, c, "memory", "kc", &[0.0, 1.0, 0.0, 0.0]).unwrap();
+    });
 
     let pairs = dupes::find(&conn, 0.05, 50).unwrap();
     assert_eq!(pairs.len(), 1, "{pairs:?}");
@@ -47,8 +49,10 @@ fn a_pair_is_emitted_once_not_twice() {
     let embedder = HashEmbedder::new(4);
     let (a, _) = common::add_now(&conn, &embedder, &memory("one", "One", "x")).unwrap();
     let (b, _) = common::add_now(&conn, &embedder, &memory("two", "Two", "y")).unwrap();
-    vec::upsert(&conn, a, "memory", "ka", &[1.0, 0.0, 0.0, 0.0]).unwrap();
-    vec::upsert(&conn, b, "memory", "kb", &[1.0, 0.0, 0.0, 0.0]).unwrap();
+    common::in_tx(&conn, |tx| {
+        vec::upsert(tx, a, "memory", "ka", &[1.0, 0.0, 0.0, 0.0]).unwrap();
+        vec::upsert(tx, b, "memory", "kb", &[1.0, 0.0, 0.0, 0.0]).unwrap();
+    });
 
     let pairs = dupes::find(&conn, 0.05, 50).unwrap();
     assert_eq!(pairs.len(), 1, "one pair, not two: {pairs:?}");
@@ -76,8 +80,10 @@ fn pair(
 ) {
     let (a, _) = common::add_now(conn, embedder, &memory(key_a, key_a, body_a)).unwrap();
     let (b, _) = common::add_now(conn, embedder, &memory(key_b, key_b, body_b)).unwrap();
-    vec::upsert(conn, a, "memory", key_a, &[1.0, 0.0, 0.0, 0.0]).unwrap();
-    vec::upsert(conn, b, "memory", key_b, &[1.0, 0.0, 0.0, 0.0]).unwrap();
+    common::in_tx(conn, |tx| {
+        vec::upsert(tx, a, "memory", key_a, &[1.0, 0.0, 0.0, 0.0]).unwrap();
+        vec::upsert(tx, b, "memory", key_b, &[1.0, 0.0, 0.0, 0.0]).unwrap();
+    });
 }
 
 #[test]
@@ -167,7 +173,9 @@ fn a_cluster_of_three_gets_one_keeper_and_executable_steps() {
     let body = "the turn boundary is offered once per wake, and a miss is not a failure.";
     for key in ["aaa-cluster", "bbb-cluster", "ccc-cluster"] {
         let (id, _) = common::add_now(&conn, &embedder, &memory(key, key, body)).unwrap();
-        vec::upsert(&conn, id, "memory", key, &[1.0, 0.0, 0.0, 0.0]).unwrap();
+        common::in_tx(&conn, |tx| {
+            vec::upsert(tx, id, "memory", key, &[1.0, 0.0, 0.0, 0.0]).unwrap()
+        });
     }
 
     // Currency rule: pin distinct `updated` values so the keeper is the LATEST row and not an
@@ -253,7 +261,7 @@ fn a_three_row_cluster_plan_is_executable() {
     ];
     for (key, vector) in rows_in {
         let (id, _) = common::add_now(&conn, &embedder, &memory(key, key, body)).unwrap();
-        vec::upsert(&conn, id, "memory", key, &vector).unwrap();
+        common::in_tx(&conn, |tx| vec::upsert(tx, id, "memory", key, &vector)).unwrap();
     }
 
     let pairs = dupes::find(&conn, 0.05, 50).unwrap();

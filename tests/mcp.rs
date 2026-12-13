@@ -1019,7 +1019,9 @@ async fn dupes_and_reembed_round_trip_over_the_transport() {
                 r.get(0)
             })
             .expect("row id");
-        ellmephant::index::vec::delete(&conn, id).expect("tear the index");
+        let tx = conn.unchecked_transaction().expect("tx");
+        ellmephant::index::vec::delete(&tx, id).expect("tear the index");
+        tx.commit().expect("commit");
     }
 
     let re = call(&client, "memory_reembed", serde_json::json!({})).await;

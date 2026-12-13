@@ -87,7 +87,7 @@ fn reembed_same_dim_repairs_missing_vectors_and_is_stable() {
     let a = add(&conn, &embedder, "a", "alpha", &[]);
     add(&conn, &embedder, "b", "beta", &[]);
 
-    vec::delete(&conn, a).unwrap();
+    common::in_tx(&conn, |tx| vec::delete(tx, a)).unwrap();
     assert_eq!(vec::count(&conn).unwrap(), 1);
 
     let spec = VecSpec::of(&embedder);
@@ -450,14 +450,15 @@ fn a_half_deleted_row_can_be_deleted_again() {
     common::settle(&conn, &embedder);
 
     let vector = vec::get(&conn, id).expect("get").expect("indexed");
-    vec::delete(&conn, id).expect("first half: tombstone");
+    common::in_tx(&conn, |tx| vec::delete(tx, id)).expect("first half: tombstone");
     conn.execute(
         "INSERT INTO document_vec(vector_id, embedding, type, key) VALUES (?1, ?2, 'memory', 'tomb')",
         rusqlite::params![id, vec::to_blob(&vector)],
     )
     .expect("put the live vector back, as an interrupted delete leaves it");
 
-    vec::delete(&conn, id).expect("a half-deleted row must still be deletable");
+    common::in_tx(&conn, |tx| vec::delete(tx, id))
+        .expect("a half-deleted row must still be deletable");
     assert!(
         vec::get(&conn, id).expect("get").is_none(),
         "and it is gone now"

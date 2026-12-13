@@ -114,6 +114,60 @@ pub fn strip_links(s: &str) -> String {
         .join("`")
 }
 
+/// Rewrite prose `[[from]]` tokens to `[[to]]`, leaving code spans, other links and every
+/// unparseable shape byte-for-byte alone. Returns the body and whether anything changed.
+///
+/// This is the one rewrite a body may have: SQL `replace()` cannot see backticks, so a token
+/// inside a code span is inert prose and must survive a rename or merge untouched.
+pub fn rewrite_links(body: &str, from: &str, to: &str) -> (String, bool) {
+    let mut changed = false;
+    let rewritten = spans(body)
+        .into_iter()
+        .map(|(is_code, segment)| {
+            if is_code {
+                segment.to_string()
+            } else {
+                LINK_RE
+                    .replace_all(segment, |caps: &regex::Captures| {
+                        let (kind, key) = parse_target(&caps[1]);
+                        if kind == Kind::Memory && key == from {
+                            changed = true;
+                            format!("[[{to}]]")
+                        } else {
+                            caps[0].to_string()
+                        }
+                    })
+                    .into_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("`");
+    (rewritten, changed)
+}
+
+/// Update every stored body that carries `from` in prose. `skip` names the row the caller is
+/// about to delete, so a merge does not count work on a body nobody will read.
+fn rewrite_bodies(conn: &Connection, from: &str, to: &str, skip: Option<i64>) -> Result<usize> {
+    let mut stmt = conn.prepare("SELECT id, body FROM memory")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+    let mut bodies = 0;
+    for row in rows {
+        let (id, body) = row?;
+        if Some(id) == skip {
+            continue;
+        }
+        let (next, changed) = rewrite_links(&body, from, to);
+        if changed {
+            conn.execute(
+                "UPDATE memory SET body = ?2, updated = datetime('now') WHERE id = ?1",
+                params![id, next],
+            )?;
+            bodies += 1;
+        }
+    }
+    Ok(bodies)
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Dangling {
     pub to_key: String,
@@ -357,15 +411,7 @@ pub fn merge_into(
             crate::store::encode::PRIORITY_LIVE,
         )?;
     }
-    let bodies = tx.execute(
-        "UPDATE memory SET body = replace(body, ?1, ?2), updated = datetime('now')
-          WHERE body LIKE ?3",
-        params![
-            format!("[[{from}]]"),
-            format!("[[{into}]]"),
-            format!("%[[{from}]]%")
-        ],
-    )?;
+    let bodies = rewrite_bodies(&tx, &from, &into, Some(from_id))?;
     tx.execute(
         "UPDATE OR REPLACE memory_link SET to_key = ?2
           WHERE to_key = ?1 AND to_type = 'memory'",
@@ -539,15 +585,7 @@ pub fn rename(conn: &Connection, old: &str, new: &str) -> Result<RenameOutcome> 
         "UPDATE memory SET key = ?2, updated = datetime('now') WHERE id = ?1",
         params![id, new],
     )?;
-    let bodies = tx.execute(
-        "UPDATE memory SET body = replace(body, ?1, ?2), updated = datetime('now')
-          WHERE body LIKE ?3",
-        params![
-            format!("[[{old}]]"),
-            format!("[[{new}]]"),
-            format!("%[[{old}]]%")
-        ],
-    )?;
+    let bodies = rewrite_bodies(&tx, &old, &new, None)?;
     let edges = tx.execute(
         "UPDATE OR REPLACE memory_link SET to_key = ?2
           WHERE to_key = ?1 AND to_type = 'memory'",
@@ -612,6 +650,28 @@ pub fn backlinks_seen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rewrite_links_touches_prose_and_leaves_inert_shapes_alone() {
+        let (out, changed) = rewrite_links("see [[from]] and `[[from]]`", "from", "to");
+        assert!(changed);
+        assert_eq!(out, "see [[to]] and `[[from]]`");
+
+        let (out, changed) = rewrite_links("only `[[from]]` here", "from", "to");
+        assert!(!changed, "a code-span token is not an edge");
+        assert_eq!(out, "only `[[from]]` here");
+
+        let (out, changed) = rewrite_links("[[other]] and [[from|alias]]", "from", "to");
+        assert!(
+            !changed,
+            "a different key and an unparseable shape stay verbatim"
+        );
+        assert_eq!(out, "[[other]] and [[from|alias]]");
+
+        let (out, changed) = rewrite_links("a `code` b", "from", "to");
+        assert!(!changed);
+        assert_eq!(out, "a `code` b", "backticks are re-emitted exactly");
+    }
 
     #[test]
     fn finds_and_dedupes_in_order() {

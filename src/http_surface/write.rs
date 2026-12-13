@@ -12,27 +12,17 @@ pub async fn upsert(
     let json = params.json();
     let wait = matches!(params.get("wait"), Some("true") | Some("1"));
     let scope = authorize(&state, &headers, json)?;
-    let bytes = match body_bytes(body).await {
-        Ok(b) => b,
-        Err(e) => return Err(ApiError::bad(json, e)),
-    };
-    let patch = if is_json_content(&headers) {
-        memory_patch_json(&bytes)
-    } else {
-        memory_patch_text(&String::from_utf8_lossy(&bytes))
-    };
-    let (patch, as_pen) = match patch {
-        Ok(p) => p,
-        Err(e) => return Err(ApiError::bad(json, e)),
-    };
+    let bytes = body_bytes(body).await.map_err(|e| ApiError::bad(json, e))?;
+    let (patch, as_pen) = parse_patch(&headers, &bytes).map_err(|e| ApiError::bad(json, e))?;
     let caller = caller
         .pen()
         .map_err(|r| refusal_response(json, r, StatusCode::UNAUTHORIZED))?
         .clone();
-    let credit = match as_pen.as_deref().map(crate::names::Pen::new).transpose() {
-        Ok(credit) => credit,
-        Err(e) => return Err(ApiError::bad(json, e)),
-    };
+    let credit = as_pen
+        .as_deref()
+        .map(crate::names::Pen::new)
+        .transpose()
+        .map_err(|e| ApiError::bad(json, e))?;
     let cmd = crate::ops::Upsert { patch, credit };
     match server
         .with_store("memory_upsert", move |s| {
@@ -40,69 +30,87 @@ pub async fn upsert(
         })
         .await
     {
-        Ok(out) => {
-            if let Some(current) = out.conflict {
-                let key = out.key;
-                tracing::info!(
-                    area = scope.area,
-                    key = %key,
-                    version = current,
-                    "compare-and-swap write refused over http"
-                );
-                return present(
-                    StatusCode::CONFLICT,
-                    json,
-                    &report(
-                        (key, current),
-                        |(key, current)| {
-                            json_ok(serde_json::json!({
-                                "status": "conflict",
-                                "key": key,
-                                "current_version": current,
-                            }))
-                        },
-                        |(key, current)| {
-                            format!("conflict: {key} is at version {current}; nothing written")
-                        },
-                    ),
-                );
-            }
-            let key = out.key.clone();
-            let mut result = serde_json::json!({
-                "status": if out.created { "created" } else { "updated" },
-                "key": key.clone(),
-                "queued": out.queued,
-            });
-            let mut indexed: Option<bool> = None;
-            if wait {
-                indexed = Some(match server.encode_now(&out.key).await {
-                    Ok(indexed) => indexed,
-                    Err(err) => {
-                        tracing::warn!(key = %out.key, error = %err, "?wait=true could not index");
-                        result["encode_error"] = serde_json::json!(err.to_string());
-                        false
-                    }
-                });
-                result["indexed"] = serde_json::json!(indexed);
-            }
-            tracing::info!(area = scope.area, key = %key, "memory stored over http");
-            present(
-                StatusCode::OK,
-                json,
-                &report(
-                    (result, key, out.queued, indexed),
-                    |(result, _, _, _)| json_ok(result.clone()),
-                    |(_, key, queued, indexed)| match indexed {
-                        Some(indexed) => {
-                            format!("stored {key} (queued={queued}, indexed={indexed})")
-                        }
-                        None => format!("stored {key} (queued={queued})"),
-                    },
-                ),
-            )
-        }
+        Ok(out) => match out.conflict {
+            Some(current) => conflict_response(json, scope, out.key, current),
+            None => stored_response(server, json, scope, wait, out).await,
+        },
         Err(e) => Err(ApiError::store(json, e)),
     }
+}
+
+fn parse_patch(
+    headers: &HeaderMap,
+    bytes: &[u8],
+) -> Result<(store::Patch, Option<String>), String> {
+    if is_json_content(headers) {
+        memory_patch_json(bytes)
+    } else {
+        memory_patch_text(&String::from_utf8_lossy(bytes))
+    }
+}
+
+fn conflict_response(json: bool, scope: Scope, key: String, current: i64) -> ApiResult<Response> {
+    tracing::info!(
+        area = scope.area,
+        key = %key,
+        version = current,
+        "compare-and-swap write refused over http"
+    );
+    present(
+        StatusCode::CONFLICT,
+        json,
+        &report(
+            (key, current),
+            |(key, current)| {
+                json_ok(serde_json::json!({
+                    "status": "conflict",
+                    "key": key,
+                    "current_version": current,
+                }))
+            },
+            |(key, current)| format!("conflict: {key} is at version {current}; nothing written"),
+        ),
+    )
+}
+
+async fn stored_response(
+    server: Server,
+    json: bool,
+    scope: Scope,
+    wait: bool,
+    out: store::MergeOutcome,
+) -> ApiResult<Response> {
+    let key = out.key.clone();
+    let mut result = serde_json::json!({
+        "status": if out.created { "created" } else { "updated" },
+        "key": key.clone(),
+        "queued": out.queued,
+    });
+    let mut indexed: Option<bool> = None;
+    if wait {
+        indexed = Some(match server.encode_now(&out.key).await {
+            Ok(indexed) => indexed,
+            Err(err) => {
+                tracing::warn!(key = %out.key, error = %err, "?wait=true could not index");
+                result["encode_error"] = serde_json::json!(err.to_string());
+                false
+            }
+        });
+        result["indexed"] = serde_json::json!(indexed);
+    }
+    tracing::info!(area = scope.area, key = %key, "memory stored over http");
+    present(
+        StatusCode::OK,
+        json,
+        &report(
+            (result, key, out.queued, indexed),
+            |(result, _, _, _)| json_ok(result.clone()),
+            |(_, key, queued, indexed)| match indexed {
+                Some(indexed) => format!("stored {key} (queued={queued}, indexed={indexed})"),
+                None => format!("stored {key} (queued={queued})"),
+            },
+        ),
+    )
 }
 
 pub async fn memory_delete(

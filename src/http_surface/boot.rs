@@ -157,6 +157,17 @@ pub async fn bootstrap(
 }
 
 pub(super) fn boot_text(view: &BootView, tools: Option<&[BootTool]>) -> String {
+    let mut out = boot_header(view);
+    out.push_str(HOW_TO_GET_AT_IT);
+    out.push_str(&resident_section(view));
+    out.push_str(&self_set_section(view));
+    out.push_str(&open_work_section(view));
+    out.push_str(STYLE_SECTION);
+    out.push_str(&tools_section(tools));
+    out
+}
+
+fn boot_header(view: &BootView) -> String {
     let mut out = String::from("# ellmephant — your memory, over plain HTTP\n");
     match &view.state {
         Some(state) => out.push_str(&format!("# {state}\n")),
@@ -165,82 +176,90 @@ pub(super) fn boot_text(view: &BootView, tools: Option<&[BootTool]>) -> String {
             view.unreadable.as_deref().unwrap_or("unknown error")
         )),
     }
+    out
+}
 
-    out.push_str(
-        "\nHOW TO GET AT IT — this endpoint is the door, not a handshake. Four calls reach everything:\n\
-         \x20 GET /stats?format=json                 the whole store in one object (counts, tags, queue, top)\n\
-         \x20 GET /memory/{key}?format=json          one memory whole, by key\n\
-         \x20 GET /search?q=…&format=json            hunt by meaning; &tags=todo for what I meant to do next\n\
-         \x20 POST /memory                          write: a JSON body of `memory_upsert`'s args (see ?tools=true)\n\
-         \x20 Every GET takes ?format=json. Reads are open. If a write 401s, it wants a bearer — ask me.\n",
-    );
+const HOW_TO_GET_AT_IT: &str = "\nHOW TO GET AT IT — this endpoint is the door, not a handshake. Four calls reach everything:\n\
+     \x20 GET /stats?format=json                 the whole store in one object (counts, tags, queue, top)\n\
+     \x20 GET /memory/{key}?format=json          one memory whole, by key\n\
+     \x20 GET /search?q=…&format=json            hunt by meaning; &tags=todo for what I meant to do next\n\
+     \x20 POST /memory                          write: a JSON body of `memory_upsert`'s args (see ?tools=true)\n\
+     \x20 Every GET takes ?format=json. Reads are open. If a write 401s, it wants a bearer — ask me.\n";
 
-    out.push_str(&format!(
+fn resident_section(view: &BootView) -> String {
+    let mut out = format!(
         "\n## 1. YOU — resident, in full (memory `{}`)\n",
         view.note
             .as_ref()
             .map_or(BOOT_FLOOR, |(key, _, _)| key.as_str())
-    ));
+    );
     match &view.note {
         Some((_, _, body)) => out.push_str(&format!("{}\n", indent_block(body, "  "))),
         None => out.push_str("  (no resident note in this store)\n"),
     }
+    out
+}
 
-    if view.tag.is_empty() {
-        out.push_str(
+fn self_set_section(view: &BootView) -> String {
+    let mut out = if view.tag.is_empty() {
+        String::from(
             "\n## 2. THE REST OF YOU — no self set: this caller proved no pen\n\
              \x20 (a proved pen gets `self:<pen>` indexed here; anonymous callers get the floor only)\n",
-        );
+        )
     } else {
-        out.push_str(&format!(
+        format!(
             "\n## 2. THE REST OF YOU — tag `{}`, {} keys; a body is GET /memory/{{key}}\n",
             view.tag,
             view.self_set.len()
-        ));
-    }
+        )
+    };
     for (key, title) in &view.self_set {
         out.push_str(&format!("  {key:<34} {}\n", clip(title, INDEX_TITLE_CHARS)));
     }
+    out
+}
 
-    out.push_str(&format!(
+fn open_work_section(view: &BootView) -> String {
+    let mut out = format!(
         "\n## 3. OPEN WORK — {} projects still running; state, goal and `preload`: GET /project/{{key}}\n",
         view.projects.len()
-    ));
+    );
     for (key, status, goal) in &view.projects {
         out.push_str(&format!(
             "  {status:<7} {key:<20} {}\n",
             clip(goal, PROJECT_GOAL_CHARS)
         ));
     }
+    out
+}
 
-    out.push_str(
-        "\n## 4. STYLE — how to work here (the full standing text rides ?tools=true)\n\
-         \x20 smart-caveman: big words in, small words out. Upvote any memory that shaped your task.\n\
-         \x20 A project is an activity over time; a memory JOINS one by carrying the `prj:<key>` tag and\n\
-         \x20 POINTS at one with `[[prj:key]]`. Keys are plain names, and the tool descriptions are the spec.\n",
-    );
+const STYLE_SECTION: &str = "\n## 4. STYLE — how to work here (the full standing text rides ?tools=true)\n\
+     \x20 smart-caveman: big words in, small words out. Upvote any memory that shaped your task.\n\
+     \x20 A project is an activity over time; a memory JOINS one by carrying the `prj:<key>` tag and\n\
+     \x20 POINTS at one with `[[prj:key]]`. Keys are plain names, and the tool descriptions are the spec.\n";
 
+fn tools_section(tools: Option<&[BootTool]>) -> String {
     match tools {
         Some(tools) => {
-            out.push_str(&format!(
+            let mut out = format!(
                 "\n## 5. TOOLS — {}; HTTP verbs in place of MCP verbs, arguments and descriptions unchanged\n",
                 tools.len()
-            ));
+            );
             out.push_str(&catalogue_text(tools));
+            out
         }
         None => {
             let catalogue = catalogue_text(&boot_tools());
-            out.push_str(&format!(
+            format!(
                 "\n## 5. THE FULL CATALOGUE — all {} tools with every argument: GET /bootstrap?tools=true\n\
                  \x20 That document is {} KB of schemas — several times this one — and some fetching clients\n\
                  \x20 truncate a response that size, so it is opt-in. Everything above is the common case;\n\
                  \x20 that is the reference. Nothing in it is needed to fetch a memory.\n",
                 boot_tools().len(),
                 catalogue.len() / 1024
-            ));
+            )
         }
     }
-    out
 }
 
 pub(super) fn catalogue_text(tools: &[BootTool]) -> String {

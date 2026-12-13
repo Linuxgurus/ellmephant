@@ -611,141 +611,202 @@ fn hydrate_usage(conn: &Connection, hits: &mut [Hit]) -> Result<()> {
     Ok(())
 }
 
+type Predicate = (&'static str, HashSet<i64>);
+
 fn predicate_set(
     conn: &Connection,
     q: &Query,
     applied: &mut Vec<String>,
 ) -> Result<Option<HashSet<i64>>> {
-    let mut sets: Vec<HashSet<i64>> = Vec::new();
-    if let Some(key) = q.key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        if q.key_prefix {
-            let mut st = conn.prepare("SELECT id FROM memory WHERE key LIKE ?1 || '%'")?;
-            let ids = st
-                .query_map(rusqlite::params![key], |r| r.get::<_, i64>(0))?
-                .collect::<rusqlite::Result<HashSet<i64>>>()?;
-            applied.push("key_prefix".into());
-            sets.push(ids);
-        } else {
-            let mut st = conn.prepare("SELECT id FROM memory WHERE key = ?1")?;
-            let ids = st
-                .query_map(rusqlite::params![key], |r| r.get::<_, i64>(0))?
-                .collect::<rusqlite::Result<HashSet<i64>>>()?;
-            applied.push("key".into());
-            sets.push(ids);
-        }
-    }
-    if let Some(title) = q.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let term = title.replace('%', "\\%").replace('_', "\\_");
-        let mut st =
-            conn.prepare("SELECT id FROM memory WHERE title LIKE '%' || ?1 || '%' ESCAPE '\\'")?;
-        let ids = st
-            .query_map(rusqlite::params![term], |r| r.get::<_, i64>(0))?
-            .collect::<rusqlite::Result<HashSet<i64>>>()?;
-        applied.push("title".into());
+    let found = [
+        key_predicate(conn, q)?,
+        title_predicate(conn, q)?,
+        orphans_predicate(conn, q)?,
+        untagged_predicate(conn, q)?,
+        never_voted_predicate(conn, q)?,
+        never_edited_predicate(conn, q)?,
+        min_votes_predicate(conn, q)?,
+        max_votes_predicate(conn, q)?,
+        min_in_links_predicate(conn, q)?,
+        max_in_links_predicate(conn, q)?,
+        min_out_links_predicate(conn, q)?,
+        max_out_links_predicate(conn, q)?,
+        preload_predicate(conn, q)?,
+        age_predicate(conn, q)?,
+    ];
+    let mut sets = Vec::new();
+    for (name, ids) in found.into_iter().flatten() {
+        applied.push(name.to_string());
         sets.push(ids);
     }
-    if q.orphans {
-        let mut st = conn.prepare(
-            "SELECT m.id FROM memory m
-              WHERE m.id NOT IN (SELECT from_id FROM memory_link)
-                AND m.key NOT IN (SELECT to_key FROM memory_link WHERE to_type = 'memory')",
-        )?;
-        let ids = st
-            .query_map([], |r| r.get::<_, i64>(0))?
-            .collect::<rusqlite::Result<HashSet<i64>>>()?;
-        applied.push("orphans".into());
-        sets.push(ids);
+    Ok(intersect(sets))
+}
+
+fn intersect(mut sets: Vec<HashSet<i64>>) -> Option<HashSet<i64>> {
+    let mut out = sets.pop()?;
+    for set in sets {
+        out.retain(|id| set.contains(id));
     }
-    if q.untagged {
-        let mut st = conn.prepare("SELECT id FROM memory WHERE tags = ''")?;
-        let ids = st
-            .query_map([], |r| r.get::<_, i64>(0))?
-            .collect::<rusqlite::Result<HashSet<i64>>>()?;
-        applied.push("untagged".into());
-        sets.push(ids);
-    }
-    if q.never_voted {
-        let ids = sql_ids(conn, "SELECT id FROM memory WHERE times_useful = 0", &[])?;
-        applied.push("never_voted".into());
-        sets.push(ids);
-    }
-    if q.never_edited {
+    Some(out)
+}
+
+fn text_term(value: &Option<String>) -> Option<&str> {
+    value.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn key_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    let Some(key) = text_term(&q.key) else {
+        return Ok(None);
+    };
+    if q.key_prefix {
         let ids = sql_ids(
             conn,
-            "SELECT m.id FROM memory m
-              WHERE NOT EXISTS (SELECT 1 FROM memory_version v
-                                 WHERE v.type = 'memory' AND v.key = m.key)",
-            &[],
+            "SELECT id FROM memory WHERE key LIKE ?1 || '%'",
+            &[key.to_string().into()],
         )?;
-        applied.push("never_edited".into());
-        sets.push(ids);
+        return Ok(Some(("key_prefix", ids)));
     }
-    if let Some(min) = q.min_votes {
-        let ids = sql_ids(
-            conn,
-            "SELECT id FROM memory WHERE times_useful >= ?1",
-            &[min.into()],
-        )?;
-        applied.push("min_votes".into());
-        sets.push(ids);
-    }
-    if let Some(max) = q.max_votes {
-        let ids = sql_ids(
-            conn,
-            "SELECT id FROM memory WHERE times_useful <= ?1",
-            &[max.into()],
-        )?;
-        applied.push("max_votes".into());
-        sets.push(ids);
-    }
-    if let Some(min) = q.min_in_links {
-        let ids = in_link_ids(conn, ">=", min)?;
-        applied.push("min_in_links".into());
-        sets.push(ids);
-    }
-    if let Some(max) = q.max_in_links {
-        let ids = in_link_ids(conn, "<=", max)?;
-        applied.push("max_in_links".into());
-        sets.push(ids);
-    }
-    if let Some(min) = q.min_out_links {
-        let ids = out_link_ids(conn, ">=", min)?;
-        applied.push("min_out_links".into());
-        sets.push(ids);
-    }
-    if let Some(max) = q.max_out_links {
-        let ids = out_link_ids(conn, "<=", max)?;
-        applied.push("max_out_links".into());
-        sets.push(ids);
-    }
-    if q.in_preload {
-        let ids = sql_ids(
-            conn,
-            "SELECT m.id FROM memory m WHERE EXISTS(
-                 SELECT 1 FROM project p
-                  WHERE (',' || p.mem_preload || ',') LIKE '%,' || m.key || ',%')",
-            &[],
-        )?;
-        applied.push("in_preload".into());
-        sets.push(ids);
-    }
-    if let Some(days) = q.min_age_days {
-        let ids = sql_ids(
-            conn,
-            "SELECT id FROM memory WHERE julianday('now') - julianday(created) >= ?1",
-            &[i64::from(days).into()],
-        )?;
-        applied.push("min_age_days".into());
-        sets.push(ids);
-    }
-    if sets.is_empty() {
+    let ids = sql_ids(
+        conn,
+        "SELECT id FROM memory WHERE key = ?1",
+        &[key.to_string().into()],
+    )?;
+    Ok(Some(("key", ids)))
+}
+
+fn title_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    let Some(title) = text_term(&q.title) else {
+        return Ok(None);
+    };
+    let term = title.replace('%', "\\%").replace('_', "\\_");
+    let ids = sql_ids(
+        conn,
+        "SELECT id FROM memory WHERE title LIKE '%' || ?1 || '%' ESCAPE '\\'",
+        &[term.into()],
+    )?;
+    Ok(Some(("title", ids)))
+}
+
+fn orphans_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    if !q.orphans {
         return Ok(None);
     }
-    let mut out = sets.remove(0);
-    for s in sets {
-        out.retain(|id| s.contains(id));
+    let ids = sql_ids(
+        conn,
+        "SELECT m.id FROM memory m
+          WHERE m.id NOT IN (SELECT from_id FROM memory_link)
+            AND m.key NOT IN (SELECT to_key FROM memory_link WHERE to_type = 'memory')",
+        &[],
+    )?;
+    Ok(Some(("orphans", ids)))
+}
+
+fn untagged_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    if !q.untagged {
+        return Ok(None);
     }
-    Ok(Some(out))
+    let ids = sql_ids(conn, "SELECT id FROM memory WHERE tags = ''", &[])?;
+    Ok(Some(("untagged", ids)))
+}
+
+fn never_voted_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    if !q.never_voted {
+        return Ok(None);
+    }
+    let ids = sql_ids(conn, "SELECT id FROM memory WHERE times_useful = 0", &[])?;
+    Ok(Some(("never_voted", ids)))
+}
+
+fn never_edited_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    if !q.never_edited {
+        return Ok(None);
+    }
+    let ids = sql_ids(
+        conn,
+        "SELECT m.id FROM memory m
+          WHERE NOT EXISTS (SELECT 1 FROM memory_version v
+                             WHERE v.type = 'memory' AND v.key = m.key)",
+        &[],
+    )?;
+    Ok(Some(("never_edited", ids)))
+}
+
+fn min_votes_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    let Some(min) = q.min_votes else {
+        return Ok(None);
+    };
+    let ids = sql_ids(
+        conn,
+        "SELECT id FROM memory WHERE times_useful >= ?1",
+        &[min.into()],
+    )?;
+    Ok(Some(("min_votes", ids)))
+}
+
+fn max_votes_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    let Some(max) = q.max_votes else {
+        return Ok(None);
+    };
+    let ids = sql_ids(
+        conn,
+        "SELECT id FROM memory WHERE times_useful <= ?1",
+        &[max.into()],
+    )?;
+    Ok(Some(("max_votes", ids)))
+}
+
+fn min_in_links_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    let Some(min) = q.min_in_links else {
+        return Ok(None);
+    };
+    Ok(Some(("min_in_links", in_link_ids(conn, ">=", min)?)))
+}
+
+fn max_in_links_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    let Some(max) = q.max_in_links else {
+        return Ok(None);
+    };
+    Ok(Some(("max_in_links", in_link_ids(conn, "<=", max)?)))
+}
+
+fn min_out_links_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    let Some(min) = q.min_out_links else {
+        return Ok(None);
+    };
+    Ok(Some(("min_out_links", out_link_ids(conn, ">=", min)?)))
+}
+
+fn max_out_links_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    let Some(max) = q.max_out_links else {
+        return Ok(None);
+    };
+    Ok(Some(("max_out_links", out_link_ids(conn, "<=", max)?)))
+}
+
+fn preload_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    if !q.in_preload {
+        return Ok(None);
+    }
+    let ids = sql_ids(
+        conn,
+        "SELECT m.id FROM memory m WHERE EXISTS(
+             SELECT 1 FROM project p
+              WHERE (',' || p.mem_preload || ',') LIKE '%,' || m.key || ',%')",
+        &[],
+    )?;
+    Ok(Some(("in_preload", ids)))
+}
+
+fn age_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    let Some(days) = q.min_age_days else {
+        return Ok(None);
+    };
+    let ids = sql_ids(
+        conn,
+        "SELECT id FROM memory WHERE julianday('now') - julianday(created) >= ?1",
+        &[i64::from(days).into()],
+    )?;
+    Ok(Some(("min_age_days", ids)))
 }
 
 fn sql_ids(conn: &Connection, sql: &str, binds: &[rusqlite::types::Value]) -> Result<HashSet<i64>> {

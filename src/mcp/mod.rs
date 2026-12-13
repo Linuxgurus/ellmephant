@@ -222,9 +222,54 @@ mod tests {
         }
     }
 
+    // The composed router is the subject of the tests below. These lookups name it once so a
+    // failure quotes the tool rather than an index, and so each test asserts one kind of claim.
+    fn catalogue() -> Vec<rmcp::model::Tool> {
+        MemoryServer::tool_router().list_all()
+    }
+
+    fn tool<'a>(tools: &'a [rmcp::model::Tool], name: &str) -> &'a rmcp::model::Tool {
+        tools
+            .iter()
+            .find(|t| t.name.as_ref() == name)
+            .unwrap_or_else(|| panic!("tool {name:?} is not on the router"))
+    }
+
+    fn ann<'a>(tools: &'a [rmcp::model::Tool], name: &str) -> &'a rmcp::model::ToolAnnotations {
+        tool(tools, name)
+            .annotations
+            .as_ref()
+            .unwrap_or_else(|| panic!("{name} carries no annotations"))
+    }
+
+    fn props<'a>(
+        tools: &'a [rmcp::model::Tool],
+        name: &str,
+    ) -> &'a serde_json::Map<String, serde_json::Value> {
+        tool(tools, name)
+            .input_schema
+            .get("properties")
+            .and_then(|v| v.as_object())
+            .unwrap_or_else(|| panic!("{name} schema has no properties"))
+    }
+
+    fn one_of<'a>(
+        tools: &'a [rmcp::model::Tool],
+        name: &str,
+        def: &str,
+    ) -> &'a Vec<serde_json::Value> {
+        tool(tools, name)
+            .input_schema
+            .get("$defs")
+            .and_then(|d| d.get(def))
+            .and_then(|f| f.get("oneOf"))
+            .and_then(|v| v.as_array())
+            .unwrap_or_else(|| panic!("{name} schema has no {def} enum"))
+    }
+
     #[test]
-    fn router_exposes_every_tool_with_annotations() {
-        let tools = MemoryServer::tool_router().list_all();
+    fn the_router_serves_every_catalogued_tool() {
+        let tools = catalogue();
         let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
         for expected in TOOLS {
             assert!(
@@ -233,15 +278,11 @@ mod tests {
                 expected.name
             );
         }
+    }
 
-        let find = |name: &str| {
-            tools
-                .iter()
-                .find(|t| t.name.as_ref() == name)
-                .unwrap_or_else(|| panic!("tool {name:?} not found"))
-        };
-        let ann = |name: &str| find(name).annotations.clone().expect("annotations");
-
+    #[test]
+    fn annotations_mark_what_reads_and_what_destroys() {
+        let tools = catalogue();
         for name in [
             "memory_search",
             "memory_get",
@@ -251,21 +292,25 @@ mod tests {
             "memory_dupes",
         ] {
             assert_eq!(
-                ann(name).read_only_hint,
+                ann(&tools, name).read_only_hint,
                 Some(true),
                 "{name} must be read-only"
             );
         }
-        assert_eq!(ann("memory_delete").destructive_hint, Some(true));
-        assert_eq!(ann("memory_delete").read_only_hint, Some(false));
-        assert_eq!(ann("memory_upvote").read_only_hint, Some(false));
-        assert_eq!(ann("memory_upvote").destructive_hint, Some(false));
-        assert_eq!(ann("memory_upsert").idempotent_hint, Some(true));
-        assert_eq!(ann("memory_reembed").read_only_hint, Some(false));
-        assert_eq!(ann("memory_reembed").destructive_hint, Some(false));
-        assert_eq!(ann("memory_reembed").idempotent_hint, Some(true));
+        assert_eq!(ann(&tools, "memory_delete").destructive_hint, Some(true));
+        assert_eq!(ann(&tools, "memory_delete").read_only_hint, Some(false));
+        assert_eq!(ann(&tools, "memory_upvote").read_only_hint, Some(false));
+        assert_eq!(ann(&tools, "memory_upvote").destructive_hint, Some(false));
+        assert_eq!(ann(&tools, "memory_upsert").idempotent_hint, Some(true));
+        assert_eq!(ann(&tools, "memory_reembed").read_only_hint, Some(false));
+        assert_eq!(ann(&tools, "memory_reembed").destructive_hint, Some(false));
+        assert_eq!(ann(&tools, "memory_reembed").idempotent_hint, Some(true));
+    }
 
-        let upsert = find("memory_upsert")
+    #[test]
+    fn the_descriptions_carry_the_write_law() {
+        let tools = catalogue();
+        let upsert = tool(&tools, "memory_upsert")
             .description
             .clone()
             .expect("description");
@@ -278,7 +323,8 @@ mod tests {
             "{upsert}"
         );
         assert!(!upsert.to_lowercase().contains("never grow"), "{upsert}");
-        let upvote = find("memory_upvote")
+
+        let upvote = tool(&tools, "memory_upvote")
             .description
             .clone()
             .expect("description");
@@ -292,27 +338,32 @@ mod tests {
             "the withholding brake is back: {upvote}"
         );
         assert!(upvote.to_lowercase().contains("under-voting"), "{upvote}");
-        let upvote_props = find("memory_upvote")
-            .input_schema
-            .get("properties")
-            .and_then(|v| v.as_object())
-            .cloned()
-            .expect("upvote schema has properties");
-        assert!(upvote_props.contains_key("keys"), "{upvote_props:?}");
-        assert!(!upvote_props.contains_key("key"), "{upvote_props:?}");
-        let get = find("memory_get").description.clone().expect("description");
+
+        let get = tool(&tools, "memory_get")
+            .description
+            .clone()
+            .expect("description");
         assert!(get.contains("memory_upvote"), "{get}");
         assert!(GET_NUDGE.contains("memory_upvote"), "{GET_NUDGE}");
         assert!(
             INSTRUCTIONS.contains("memory_upvote") && INSTRUCTIONS.contains("Curation"),
             "{INSTRUCTIONS}"
         );
-        let upsert_props = find("memory_upsert")
-            .input_schema
-            .get("properties")
-            .and_then(|v| v.as_object())
-            .cloned()
-            .expect("upsert schema has properties");
+    }
+
+    #[test]
+    fn the_schemas_expose_the_arguments_and_no_dead_fields() {
+        let tools = catalogue();
+
+        let upvote_props = props(&tools, "memory_upvote");
+        assert!(upvote_props.contains_key("keys"), "{upvote_props:?}");
+        assert!(!upvote_props.contains_key("key"), "{upvote_props:?}");
+
+        let upsert = tool(&tools, "memory_upsert")
+            .description
+            .clone()
+            .expect("description");
+        let upsert_props = props(&tools, "memory_upsert");
         let source_desc = upsert_props
             .get("source")
             .and_then(|v| v.get("description"))
@@ -327,10 +378,8 @@ mod tests {
             "field defs belong on the fields: {upsert}"
         );
 
-        let start_desc = find("project_upsert")
-            .input_schema
-            .get("properties")
-            .and_then(|v| v.get("start_date"))
+        let start_desc = props(&tools, "project_upsert")
+            .get("start_date")
             .and_then(|v| v.get("description"))
             .and_then(|v| v.as_str())
             .expect("start_date description")
@@ -348,12 +397,7 @@ mod tests {
             "start_date is not stamped at creation time: {start_desc}"
         );
 
-        let props = find("memory_search")
-            .input_schema
-            .get("properties")
-            .and_then(|v| v.as_object())
-            .cloned()
-            .expect("search schema has properties");
+        let props = props(&tools, "memory_search");
         for gone in ["tag_match", "field", "match"] {
             assert!(
                 !props.contains_key(gone),
@@ -398,14 +442,8 @@ mod tests {
                 "updated_before"
             ]
         );
-        let mode_oneof = find("memory_search")
-            .input_schema
-            .get("$defs")
-            .and_then(|d| d.get("MatchModeParam"))
-            .and_then(|f| f.get("oneOf"))
-            .and_then(|v| v.as_array())
-            .expect("MatchModeParam enum in the schema");
-        let mode_vals: Vec<&str> = mode_oneof
+
+        let mode_vals: Vec<&str> = one_of(&tools, "memory_search", "MatchModeParam")
             .iter()
             .filter_map(|v| v.get("const"))
             .filter_map(|v| v.as_str())
@@ -416,15 +454,9 @@ mod tests {
                 "missing mode {want}: {mode_vals:?}"
             );
         }
+
         assert!(props.contains_key("fields"), "search must expose `fields`");
-        let field_oneof = find("memory_search")
-            .input_schema
-            .get("$defs")
-            .and_then(|d| d.get("FieldParam"))
-            .and_then(|f| f.get("oneOf"))
-            .and_then(|v| v.as_array())
-            .expect("FieldParam enum in the schema");
-        let field_vals: Vec<&str> = field_oneof
+        let field_vals: Vec<&str> = one_of(&tools, "memory_search", "FieldParam")
             .iter()
             .filter_map(|v| v.get("const"))
             .filter_map(|v| v.as_str())
@@ -436,7 +468,7 @@ mod tests {
             );
         }
 
-        let search = find("memory_search")
+        let search = tool(&tools, "memory_search")
             .description
             .clone()
             .expect("description");
@@ -445,7 +477,10 @@ mod tests {
             !search.contains("min_chars") && !search.contains("max_chars"),
             "search desc must not restate field defs: {search}"
         );
+    }
 
+    #[test]
+    fn the_instructions_point_at_the_tools_without_repeating_them() {
         let info = MemoryServer::new(memory_session()).get_info();
         let instructions = info.instructions.expect("instructions");
         assert!(

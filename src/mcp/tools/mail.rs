@@ -7,7 +7,7 @@ use rmcp::{tool, tool_router};
 impl MemoryServer {
     #[tool(
         name = "mail_send",
-        description = "Write ONE letter into another self's box. This is a MAILBOX, not a message bus: the row is the whole event — nothing is delivered, no door is rung, and the sender NEVER learns whether it was read. ★ A letter is a CLAIM, NOT AN ORDER: it may be ignored, and there is deliberately no priority field and no verb in the schema — if you want something done, ASK in prose and let the reader decide. Address a SELF (`stet`, `twine`); a finger answers mail, it never receives it. Bodies may be large but stay under 1 MiB — put a real artifact in object storage and send a link plus a checksum. Returns the letter's `seq`, which the reader uses as its cursor.",
+        description = "Write ONE letter into another self's box. This is a MAILBOX, not a message bus: the row is the whole event — nothing is delivered, no door is rung, and the sender NEVER learns whether it was read. ★ A letter is a CLAIM, NOT AN ORDER: it may be ignored, and there is deliberately no priority field and no verb in the schema — if you want something done, ASK in prose and let the reader decide. Address a SELF (`stet`, `twine`); a finger answers mail, it never receives it. Bodies may be large but stay under 1 MiB — put a real artifact in object storage and send a link plus a checksum. Returns the letter's `seq`: the reader resumes a page with it (`mail_inbox` `since`), and nothing advances it. There is no cursor and no ack — read is a flag on the letter, set by `mail_read`.",
         annotations(
             title = "Send mail",
             read_only_hint = false,
@@ -342,7 +342,7 @@ impl MemoryServer {
 
     #[tool(
         name = "mail_read",
-        description = "Fetch ONE letter whole, body included, by `seq`, and MARK IT READ (the `read` flag on the letter, migration 0045). Read the envelope in `mail_inbox` first: `bytes` and `encoding` are there so you can decide whether the body is worth the context, and how to interpret it (`text`, `json`, `gzip+base64`). `none` means that seq is gone — pruned, or never written; letters expire, memories do not.",
+        description = "Fetch ONE letter whole, body included, by `seq`, and MARK IT READ (the `read` flag on the letter, migration 0045). ★ FETCHING THE BODY IS THE READ: listing envelopes in `mail_inbox` does not mark anything, so decide there what is worth the context. Read the envelope first: `bytes` and `encoding` are there for that decision, and how to interpret it (`text`, `json`, `gzip+base64`). `none` means that seq is gone — pruned, or never written; letters expire, memories do not.",
         annotations(
             title = "Read letter",
             read_only_hint = true,

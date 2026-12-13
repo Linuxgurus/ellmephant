@@ -179,6 +179,26 @@ mod tests {
         }
     }
 
+    /// #317: the catalogue must not name an instrument the binary no longer has. `mail_ack`
+    /// and a mail cursor were dropped with migration 0046 (#283); a description that still
+    /// promises them makes an agent report a consequence that cannot happen.
+    #[test]
+    fn a_removed_instrument_is_not_still_described() {
+        for tool in MemoryServer::tool_router().list_all() {
+            let desc = tool.description.as_deref().unwrap_or("");
+            assert!(
+                !desc.contains("mail_ack"),
+                "{} still advertises the removed `mail_ack`",
+                tool.name
+            );
+            assert!(
+                !desc.contains("as its cursor"),
+                "{} still calls `seq` a cursor",
+                tool.name
+            );
+        }
+    }
+
     #[test]
     fn every_tool_has_an_api_group() {
         let groups: std::collections::BTreeSet<&str> =

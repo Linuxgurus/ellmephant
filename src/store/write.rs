@@ -720,10 +720,24 @@ pub(in crate::store) fn delete_impl(
     log: bool,
 ) -> Result<bool> {
     let tx = conn.unchecked_transaction()?;
+    let existed = delete_rows(&tx, key, acted_by, log)?;
+    tx.commit()?;
+    Ok(existed)
+}
+
+/// The body of `delete_impl` with the caller's transaction already open. Retirement disposes of
+/// every row it owns under ONE commit, and SQLite refuses a `BEGIN` inside a `BEGIN`, so the two
+/// callers differ only in who owns the transaction.
+pub(in crate::store) fn delete_rows(
+    tx: &rusqlite::Transaction<'_>,
+    key: &str,
+    acted_by: Option<&str>,
+    log: bool,
+) -> Result<bool> {
     if log {
-        may_write(&tx, key, acted_by)?;
+        may_write(tx, key, acted_by)?;
     }
-    encode::forget(&tx, &crate::store::links::Kind::Memory.keyslug(key))?;
+    encode::forget(tx, &crate::store::links::Kind::Memory.keyslug(key))?;
     let row: Option<(i64, String, Option<i64>)> = tx
         .query_row(
             "SELECT id, audience, owner FROM memory WHERE key = ?1",
@@ -733,21 +747,20 @@ pub(in crate::store) fn delete_impl(
         .optional()?;
     let existed = row.is_some();
     if let Some((id, audience, owner)) = row {
-        version::snapshot(&tx, id, key, None)?;
+        version::snapshot(tx, id, key, None)?;
         tx.execute("DELETE FROM memory WHERE id = ?1", params![id])?;
         if log {
             let actor = match acted_by {
-                Some(name) => pen::id(&tx, name)?,
+                Some(name) => pen::id(tx, name)?,
                 None => None,
             };
-            log_pen_event(&tx, key, "delete", actor, owner, None, None)?;
+            log_pen_event(tx, key, "delete", actor, owner, None, None)?;
         }
         if audience == audience::PUBLIC || audience.is_empty() {
-            index::vec::delete(&tx, id)?;
+            index::vec::delete(tx, id)?;
         } else {
-            index::vec::purge(&tx, id)?;
+            index::vec::purge(tx, id)?;
         }
     }
-    tx.commit()?;
     Ok(existed)
 }

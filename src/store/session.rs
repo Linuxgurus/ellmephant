@@ -592,8 +592,8 @@ impl Session {
         links::backlinks_seen(&self.conn, &mem.key, &self.reader)
     }
 
-    pub fn dangling(&self) -> Result<Vec<links::DanglingEdge>> {
-        links::dangling_edges(&self.conn)
+    pub fn dangling(&self) -> Result<links::Audit> {
+        links::audit_seen(&self.conn, &self.reader)
     }
 
     pub fn note_rebuild_finished(&self) -> Result<()> {

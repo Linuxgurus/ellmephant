@@ -140,8 +140,8 @@ pub async fn dangling(
         .with_read("memory_dangling", reader, |s| s.dangling())
         .await
     {
-        Ok(rows) => {
-            let wire = dangling_to_wire_json(&rows);
+        Ok(audit) => {
+            let wire = dangling_to_wire_json(&audit);
             present(StatusCode::OK, json, &Table::new("dangling", wire))
         }
         Err(e) => Err(ApiError::store(json, e)),

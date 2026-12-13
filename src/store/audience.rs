@@ -260,6 +260,13 @@ impl Reader {
         self.root
     }
 
+    /// The maintenance reader: the owner's forensic view (`root`) or the store's own rebuild
+    /// readers (`all`). The only reader shown the `withheld` class of the link audit; every other
+    /// reader sees those edges as absent, exactly as it sees the rows themselves.
+    pub fn is_maintenance(&self) -> bool {
+        self.all || self.root
+    }
+
     pub fn anonymous() -> Self {
         Reader::default()
     }

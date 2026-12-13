@@ -421,7 +421,7 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
 
     #[tool(
         name = "memory_dangling",
-        description = "List every BROKEN `[[…]]` edge as a row: the referrer (`from`), the target that resolves to nothing (`to`), and the table it was expected in (`to_type`). ★ `memory_stats.dangling` counts DISTINCT MISSING TARGETS, not edges — two bodies pointing at one missing key are `dangling: 1` and TWO rows here, so the count can never tell you which body to repair. Repair by deleting the token, renaming the target, or writing the missing memory; an empty list is the only proof the count is honestly 0.",
+        description = "List every BROKEN `[[…]]` edge as a row: the referrer (`from`), the target that resolves to nothing (`to`), and the table it was expected in (`to_type`). ★ Read through the caller's own Reader: an edge is only listed when its REFERRER is visible to you, so a private note's broken links are not reported to anyone else. A target that exists but whose audience excludes you is neither dangling nor healthy — it is absent from this list, and a maintenance reader sees it in `withheld` instead. ★ `memory_stats.dangling` counts DISTINCT MISSING TARGETS, not edges — two bodies pointing at one missing key are `dangling: 1` and TWO rows here, so the count can never tell you which body to repair. Repair by deleting the token, renaming the target, or writing the missing memory; an empty list is the only proof the count is honestly 0.",
         annotations(
             title = "Dangling links",
             read_only_hint = true,
@@ -435,16 +435,17 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
         ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> std::result::Result<String, String> {
         let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
-        let edges = self
+        let audit = self
             .with_read("memory_dangling", reader, |s| s.dangling())
             .await?;
         tracing::debug!(
             tool = "memory_dangling",
-            edges = edges.len(),
-            targets = crate::store::links::dangling_targets(&edges),
+            edges = audit.dangling.len(),
+            targets = audit.targets(),
+            withheld = audit.withheld.as_ref().map(|w| w.len()).unwrap_or_default(),
             "dangling edges"
         );
-        Ok(crate::wire::links::dangling_to_wire_json(&edges))
+        Ok(crate::wire::links::dangling_to_wire_json(&audit))
     }
 
     #[tool(

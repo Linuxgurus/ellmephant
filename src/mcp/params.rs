@@ -15,7 +15,12 @@ embeds the documents one at a time, so a rebuild is no longer an hour-long write
 dimension change still blocks, and only for the table's drop and recreate.";
 
 pub(super) const UPSERT_DESCRIPTION: &str = "\
-Upsert one memory. WRITE in smart-caveman. One topic per memory — closely clustered facts, one \
+Upsert one memory. A MEMORY IS A DURABLE CLAIM — a decision, lesson, rule, or fact a cold reader \
+should still need and find by meaning later. It is NOT an occurrence: if you are recording that \
+something happened, ran, or was checked once, write it to the record shelf instead (`record \
+append source=… kind=… summary=…`). If you cannot name the durable claim in one sentence, do not \
+write. Keys are UNDATED addresses — put dates in `body` or `source`; a date in a NEW key is \
+refused. WRITE in smart-caveman. One topic per memory — closely clustered facts, one \
 per line; never a misc/gotchas bucket. Before saving, check: body hold ≥2 distinct topics? Split — \
 one call each, each atom stands alone (≥2-3 facts). Trim junk on edit — deepen the topic, never add \
 a second. Merge redundant memories by hand: weaker is folded into stronger and `memory_delete` \
@@ -227,7 +232,7 @@ pub struct UpsertParams {
     pub version_note: Option<String>,
     #[serde(default)]
     #[schemars(
-        description = "Bypass the run-shape gate. `memory_upsert` REFUSES a body that looks like a play-by-play (three timestamps, or one plus two run markers) and names `record append` on the brain instead, because a memory is a claim and an occurrence belongs on the shelf. Pass `force: true` when you read that refusal and still mean it."
+        description = "Bypass the write gates: the run-shape gate (`memory_upsert` REFUSES a body that looks like a play-by-play — three timestamps, or one plus two run markers — and names `record append` on the brain instead, because a memory is a claim and an occurrence belongs on the shelf) and the dated-key gate (a NEW key carrying an ISO date is refused, naming an undated key or `record append`). Pass `force: true` when you read that refusal and still mean it."
     )]
     pub force: Option<bool>,
     #[serde(default)]

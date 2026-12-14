@@ -453,6 +453,88 @@ fn a_run_shape_is_refused_and_force_writes_it() {
     assert!(lesson.is_ok(), "one date is a citation: {:?}", lesson.err());
 }
 
+/// #340. A dated key is an occurrence wearing a memory's address: refused on CREATE, with the
+/// undated key, the record shelf, and `memory_merge` named; an existing legacy dated row stays
+/// patchable and `force: true` still writes.
+#[test]
+fn a_dated_key_is_refused_on_create_and_force_writes_it() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("store");
+    let embedder = HashEmbedder::new(DIM);
+    let dated = "hygiene-2026-12-15-tag-inflection";
+
+    let refused = common::merge_now(
+        &conn,
+        &embedder,
+        &store::Patch {
+            acted_by: Some("stet".into()),
+            asserted_by: Some("stet".into()),
+            key: Some(dated.into()),
+            title: Some("a pass".into()),
+            body: Some("A durable claim about tags.".into()),
+            ..Default::default()
+        },
+    );
+    let err = format!("{}", refused.unwrap_err());
+    assert!(err.contains("carries the date"), "{err}");
+    assert!(err.contains("record append"), "{err}");
+    assert!(err.contains("memory_merge"), "{err}");
+    assert!(err.contains("force: true"), "{err}");
+    assert!(
+        store::get(&conn, dated).expect("read").is_none(),
+        "a refused write creates nothing"
+    );
+
+    let forced = common::merge_now(
+        &conn,
+        &embedder,
+        &store::Patch {
+            acted_by: Some("stet".into()),
+            asserted_by: Some("stet".into()),
+            key: Some(dated.into()),
+            title: Some("a legacy dated claim".into()),
+            body: Some("A durable claim about tags.".into()),
+            force: true,
+            ..Default::default()
+        },
+    );
+    assert!(forced.is_ok(), "force must override: {:?}", forced.err());
+
+    let patched = common::merge_now(
+        &conn,
+        &embedder,
+        &store::Patch {
+            acted_by: Some("stet".into()),
+            key: Some(dated.into()),
+            body: Some("A durable claim about tags, corrected.".into()),
+            ..Default::default()
+        },
+    );
+    assert!(
+        patched.is_ok(),
+        "an existing dated row stays patchable without force: {:?}",
+        patched.err()
+    );
+
+    let undated = common::merge_now(
+        &conn,
+        &embedder,
+        &store::Patch {
+            acted_by: Some("stet".into()),
+            asserted_by: Some("stet".into()),
+            key: Some("a-lesson".into()),
+            title: Some("a lesson".into()),
+            body: Some("Measured 2026-12-15: a date in the body is a citation.".into()),
+            ..Default::default()
+        },
+    );
+    assert!(
+        undated.is_ok(),
+        "the date in body is fine: {:?}",
+        undated.err()
+    );
+}
+
 /// #257. A banner is an annotated wrong answer: search quotes an excerpt, so the one line that
 /// says "this is dead" is the one line no reader ever sees.
 #[test]

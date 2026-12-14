@@ -11,6 +11,7 @@ pub mod dupes;
 pub mod encode;
 pub mod garbage;
 pub mod health;
+pub mod key;
 pub mod links;
 pub mod mail;
 pub mod maintain;

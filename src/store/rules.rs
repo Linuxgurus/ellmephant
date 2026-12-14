@@ -1,5 +1,5 @@
-use super::shape;
 use super::{Memory, Patch, guard_audience, guard_protected};
+use super::{key, shape};
 use crate::error::{Error, Result};
 use rusqlite::Connection;
 
@@ -31,6 +31,14 @@ pub(crate) static RULES_PRE: &[Rule] = &[
               and the refusal names the verb and arguments it inferred. `force: true` writes it \
               anyway: an agent that read the refusal may still be right.",
         run: shape_gate,
+    },
+    Rule {
+        name: "dated-key",
+        why: "★ A KEY IS A STABLE ADDRESS, AND A DATED KEY IS AN OCCURRENCE WEARING A MEMORY'S \
+              ADDRESS (#340). Refuse an ISO date in a NEW key, naming the undated key + date in \
+              body/source, `record append` for an occurrence, and `memory_merge` for an existing \
+              dated claim. Create-only: an existing legacy dated row can still be patched.",
+        run: dated_key_gate,
     },
     Rule {
         name: "banner",
@@ -112,6 +120,16 @@ fn shape_gate(ctx: &WriteCtx<'_>) -> Result<()> {
         .and_then(|body| shape::record_hint(body, ctx.key))
     {
         return Err(Error::Invalid(shape::refusal(&hint, ctx.key)));
+    }
+    Ok(())
+}
+
+fn dated_key_gate(ctx: &WriteCtx<'_>) -> Result<()> {
+    if ctx.patch.force || ctx.existing.is_some() {
+        return Ok(());
+    }
+    if let Some(date) = key::date_in_key(ctx.key) {
+        return Err(Error::Invalid(key::refusal(ctx.key, date)));
     }
     Ok(())
 }
@@ -227,7 +245,13 @@ mod tests {
     fn the_lists_are_in_the_documented_order() {
         assert_eq!(
             names(RULES_PRE),
-            vec!["shape", "banner", "contradiction", "actor-not-credit"]
+            vec![
+                "shape",
+                "dated-key",
+                "banner",
+                "contradiction",
+                "actor-not-credit"
+            ]
         );
         assert_eq!(names(RULES_POST), vec!["protected", "audience", "field"]);
     }

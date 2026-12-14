@@ -36,7 +36,7 @@ pub(crate) static RULES_PRE: &[Rule] = &[
         name: "dated-key",
         why: "★ A KEY IS A STABLE ADDRESS, AND A DATED KEY IS AN OCCURRENCE WEARING A MEMORY'S \
               ADDRESS (#340). Refuse an ISO date in a NEW key, naming the undated key + date in \
-              body/source, `record append` for an occurrence, and `memory_merge` for an existing \
+              body/source, `record_append` for an occurrence, and `memory_merge` for an existing \
               dated claim. Create-only: an existing legacy dated row can still be patched.",
         run: dated_key_gate,
     },

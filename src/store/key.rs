@@ -20,7 +20,7 @@ pub fn refusal(key: &str, date: &str) -> String {
 occurrence, and its key is a stable address — a dated key fragments one subject into many rows. \
 Drop the date (`{date}` belongs in `body` or `source`). If you are recording that something \
 happened, that is an occurrence and belongs on the record shelf:\n\
-\n    record append source=<source> kind=<kind> summary=\"…\"\n\
+\n    record_append(source=\"<source>\", kind=\"<kind>\", summary=\"…\")\n\
 \nIf this is an existing dated claim, rename it in one transaction with `memory_merge \
 from={key} into=<undated-key>`. If this really is a memory, pass `force: true` and it will be \
 written unchanged.\n\
@@ -47,7 +47,7 @@ mod tests {
     #[test]
     fn the_refusal_names_the_undated_way_out() {
         let msg = refusal("hygiene-2026-12-15-tag-inflection", "2026-12-15");
-        assert!(msg.contains("record append"), "{msg}");
+        assert!(msg.contains("record_append("), "{msg}");
         assert!(msg.contains("memory_merge"), "{msg}");
         assert!(msg.contains("force: true"), "{msg}");
         assert!(msg.contains("body") && msg.contains("source"), "{msg}");

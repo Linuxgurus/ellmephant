@@ -76,6 +76,7 @@ impl MemoryServer {
         router.merge(Self::pen_tool_router());
         router.merge(Self::project_tool_router());
         router.merge(Self::read_tool_router());
+        router.merge(Self::record_tool_router());
         router.merge(Self::write_tool_router());
         router
     }
@@ -206,7 +207,7 @@ mod tests {
         assert_eq!(
             groups,
             [
-                "channel", "claim", "config", "core", "hygiene", "identity", "mail"
+                "channel", "claim", "config", "core", "hygiene", "identity", "mail", "record"
             ]
             .into_iter()
             .collect(),

@@ -243,6 +243,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0048_memory_keep_until.sql"),
         "`keep_until`: a writer-declared deadline the read filter honours and the sweep purges (#320/#324)",
     ),
+    (
+        49,
+        include_str!("../../migrations/0049_record.sql"),
+        "the occurrence shelf on the same door: record table, FTS, observations with keep_until, drainable digest/prune (#342)",
+    ),
 ];
 
 /// The SQL a new store will run is checked in twice: once as the file `include_str!` reads, and

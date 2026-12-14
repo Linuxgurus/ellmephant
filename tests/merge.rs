@@ -435,7 +435,7 @@ fn a_run_shape_is_refused_and_force_writes_it() {
     let err = format!("{}", refused.unwrap_err());
     assert!(err.contains("RUN RECORD"), "{err}");
     assert!(
-        err.contains("record append source=pr-watch"),
+        err.contains("record_append(source=\"pr-watch\""),
         "the fix is a paste: {err}"
     );
     assert!(err.contains("force: true"), "the override is named: {err}");
@@ -496,7 +496,7 @@ fn a_dated_key_is_refused_on_create_and_force_writes_it() {
     );
     let err = format!("{}", refused.unwrap_err());
     assert!(err.contains("carries the date"), "{err}");
-    assert!(err.contains("record append"), "{err}");
+    assert!(err.contains("record_append("), "{err}");
     assert!(err.contains("memory_merge"), "{err}");
     assert!(err.contains("force: true"), "{err}");
     assert!(

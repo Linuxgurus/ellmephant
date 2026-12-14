@@ -169,6 +169,22 @@ fn routes(
             axum::routing::post(surface::claim_release),
         )
         .route(
+            "/record",
+            axum::routing::get(surface::record_list).post(surface::record_append),
+        )
+        .route(
+            "/record/observe",
+            axum::routing::post(surface::record_observe),
+        )
+        .route("/record/close", axum::routing::post(surface::record_close))
+        .route("/record/search", axum::routing::get(surface::record_search))
+        .route("/record/latest", axum::routing::get(surface::record_latest))
+        .route(
+            "/record/digest",
+            axum::routing::post(surface::record_digest),
+        )
+        .route("/record/prune", axum::routing::post(surface::record_prune))
+        .route(
             "/mail",
             axum::routing::get(surface::mail_index).post(surface::mail_send),
         )

@@ -4,11 +4,14 @@ pub mod audit;
 pub mod banner;
 pub mod channel;
 pub mod claim;
+pub mod clock;
 pub mod codec;
 pub mod config;
 pub mod credential;
+mod delete;
 pub mod dupes;
 pub mod encode;
+pub mod expire;
 pub mod garbage;
 pub mod health;
 pub mod key;
@@ -37,6 +40,7 @@ mod write;
 
 use serde::{Deserialize, Serialize};
 
+pub use delete::delete;
 pub use fork::{Seeded, load_tree_at_boot, seed_parent, set_parent};
 pub use memory::{Summary, Unowned, all, get, get_by_id, keys, summaries, unowned};
 pub use pen_life::{
@@ -44,7 +48,7 @@ pub use pen_life::{
     ensure_name_uniqueness, may_act_as, mint, pen_events, retire, retire_preview, transfer, whois,
 };
 pub use telemetry::{UsefulSweep, record_useful, record_useful_many, record_visit};
-pub use write::{MAX_BODY_CHARS, PROTECTED, add, delete, live_version, merge};
+pub use write::{MAX_BODY_CHARS, PROTECTED, add, live_version, merge};
 
 pub(in crate::store) use write::{
     guard_audience, guard_protected, guard_protected_lease, may_read_audience, may_write,
@@ -73,6 +77,10 @@ pub struct Memory {
         skip_serializing_if = "is_public"
     )]
     pub audience: String,
+    /// A writer-declared deadline (`YYYY-MM-DD HH:MM:SS`, UTC). Past it the row is
+    /// gone to every reader and the sweep purges it: no version, no tombstone.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub keep_until: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
@@ -103,6 +111,9 @@ pub struct Patch {
     pub tags: Option<Vec<String>>,
     pub private: Option<bool>,
     pub audience: Option<String>,
+    /// The writer-declared deadline (`YYYY-MM-DD HH:MM:SS`, UTC). `None` keeps the
+    /// stored one; an empty string clears it. Extending is re-asserting.
+    pub keep_until: Option<String>,
     pub force: bool,
     pub version_note: Option<String>,
     pub expected_version: Option<i64>,

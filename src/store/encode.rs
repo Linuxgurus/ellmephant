@@ -189,7 +189,11 @@ pub fn drain(conn: &Connection, embedder: &dyn Embedder, limit: usize) -> Result
 
 pub fn missing(conn: &Connection) -> Result<Vec<(String, String)>> {
     let indexed: std::collections::HashSet<i64> = index::vec::ids(conn)?.into_iter().collect();
-    let mut stmt = conn.prepare("SELECT id, key, title, body FROM memory ORDER BY id")?;
+    let mut stmt = conn.prepare(
+        "SELECT id, key, title, body FROM memory
+          WHERE keep_until IS NULL OR keep_until > datetime('now')
+          ORDER BY id",
+    )?;
     let rows = stmt
         .query_map([], |r| {
             Ok((

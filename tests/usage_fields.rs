@@ -58,6 +58,7 @@ fn seed(conn: &Connection, embedder: &HashEmbedder) {
         .unwrap();
 
     let patch = Patch {
+        keep_until: None,
         key: Some("beta".into()),
         body: Some("the target of a link, rewritten".into()),
         acted_by: Some("tester".into()),

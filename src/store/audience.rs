@@ -330,6 +330,13 @@ impl Reader {
         self.permits(&targets)
     }
 
+    /// The row-level gate: the audience AND a deadline not yet reached. `now` is
+    /// the store's clock, fetched once by the caller so a listing compares every
+    /// row against the same instant.
+    pub fn sees_live(&self, audience: &str, keep_until: Option<&str>, now: &str) -> bool {
+        self.sees(audience) && crate::store::clock::live(keep_until, now)
+    }
+
     fn permits(&self, targets: &[Target]) -> bool {
         let Some(me) = &self.pen else {
             return false;
@@ -355,10 +362,10 @@ impl Reader {
 
     pub fn sql(&self) -> (String, Vec<String>) {
         if self.all || self.root {
-            return ("1 = 1".to_string(), Vec::new());
+            return (LIVE.to_string(), Vec::new());
         }
         let Some(me) = &self.pen else {
-            return ("audience = 'public'".to_string(), Vec::new());
+            return (format!("audience = 'public' AND {LIVE}"), Vec::new());
         };
         let mut tokens = vec![me.clone()];
         tokens.extend(self.extra.iter().cloned());
@@ -369,11 +376,18 @@ impl Reader {
             clauses.push("instr(',' || lower(audience) || ',', ?) > 0".to_string());
         }
         (
-            format!("(audience = 'public' OR {})", clauses.join(" OR ")),
+            format!(
+                "(audience = 'public' OR {}) AND {LIVE}",
+                clauses.join(" OR ")
+            ),
             binds,
         )
     }
 }
+
+/// The read filter, in the one place every scoped read passes through. A row past
+/// its deadline is absent at the instant, before the sweep has reclaimed it.
+const LIVE: &str = "(keep_until IS NULL OR keep_until > datetime('now'))";
 
 #[derive(Debug, Clone)]
 pub struct Scope {
@@ -506,9 +520,6 @@ impl Reader {
         conn: &rusqlite::Connection,
     ) -> crate::error::Result<Option<HashSet<i64>>> {
         let total: i64 = conn.query_row("SELECT count(*) FROM memory", [], |r| r.get(0))?;
-        if self.all {
-            return Ok(None);
-        }
         let scope = self.scope();
         if scope.count(conn, "memory", "")? == total {
             return Ok(None);
@@ -579,8 +590,17 @@ mod tests {
     #[test]
     fn the_sql_predicate_says_the_same_thing_as_sees() {
         let (sql, binds) = Reader::anonymous().sql();
-        assert_eq!(sql, "audience = 'public'");
+        assert_eq!(sql, format!("audience = 'public' AND {LIVE}"));
         assert!(binds.is_empty());
+        assert!(
+            LIVE.contains("keep_until"),
+            "every scoped read honours a deadline"
+        );
+        assert_eq!(
+            Reader::everything().sql().0,
+            LIVE,
+            "even the maintenance reader"
+        );
         let (sql, binds) = Reader::pen("stet").sql();
         assert!(sql.contains("instr"), "{sql}");
         assert_eq!(binds, vec![",pen:stet,".to_string()]);

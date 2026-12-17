@@ -53,6 +53,7 @@ fn a_tag_only_write_moves_the_writer_and_not_the_author() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             key: Some("handed-to-cline".into()),
             tags: Some(vec!["pen:cline".into()]),
             acted_by: Some("cline".into()),
@@ -93,6 +94,7 @@ fn a_body_write_by_another_pen_keeps_the_author_and_versions_itself() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             key: Some("edited-later".into()),
             body: Some("the facts, corrected by cline".into()),
             acted_by: Some("cline".into()),
@@ -127,6 +129,7 @@ fn the_same_pen_writing_again_is_not_a_change_of_either_fact() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             key: Some("james-again".into()),
             tags: Some(vec!["pen:james".into()]),
             acted_by: Some("james".into()),

@@ -182,6 +182,8 @@ pub(super) fn stats_text(s: &store::stats::Stats) -> String {
                 s.versions, s.version_bytes, s.version_orphans
             ),
         ),
+        ("expiring 7d", s.expiring_7d.to_string()),
+        ("expired", s.expired_unswept.to_string()),
         (
             "encode queue",
             match s.encode_oldest_s {
@@ -246,6 +248,7 @@ pub(super) fn health_text(h: &store::health::Health) -> String {
             },
         ),
         ("dangling", h.dangling.to_string()),
+        ("expired_unswept", h.expired_unswept.to_string()),
     ] {
         out.push_str(&format!("  {label:<18}{value}\n"));
     }

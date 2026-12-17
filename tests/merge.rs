@@ -22,6 +22,7 @@ fn seed(conn: &Connection, embedder: &HashEmbedder, key: &str, body: &str) -> (i
 
 fn bare(key: &str) -> store::Patch {
     store::Patch {
+        keep_until: None,
         key: Some(key.to_string()),
         ..Default::default()
     }
@@ -41,6 +42,7 @@ fn a_source_write_keeps_everything_and_touches_no_vector() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             acted_by: None,
             source: Some("cmd: prove /repo".into()),
             ..bare(&key)
@@ -78,6 +80,7 @@ fn a_title_write_re_embeds_the_document() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             acted_by: None,
             title: Some("a sharper line".into()),
             ..bare(&key)
@@ -102,6 +105,7 @@ fn a_tags_write_re_embeds_nothing() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             acted_by: None,
             tags: Some(vec!["prj:seaweedfs".into(), "Storage".into()]),
             ..bare(&key)
@@ -134,6 +138,7 @@ fn empty_clears_where_it_is_a_fact_and_is_refused_where_it_is_not() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             acted_by: None,
             source: Some("cmd".into()),
             ..bare(&key)
@@ -145,6 +150,7 @@ fn empty_clears_where_it_is_a_fact_and_is_refused_where_it_is_not() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             acted_by: None,
             source: Some(String::new()),
             ..bare(&key)
@@ -157,6 +163,7 @@ fn empty_clears_where_it_is_a_fact_and_is_refused_where_it_is_not() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             acted_by: None,
             tags: Some(vec![]),
             ..bare(&key)
@@ -169,6 +176,7 @@ fn empty_clears_where_it_is_a_fact_and_is_refused_where_it_is_not() {
         (
             "title",
             store::Patch {
+                keep_until: None,
                 acted_by: None,
                 title: Some(String::new()),
                 ..bare(&key)
@@ -177,6 +185,7 @@ fn empty_clears_where_it_is_a_fact_and_is_refused_where_it_is_not() {
         (
             "body",
             store::Patch {
+                keep_until: None,
                 acted_by: None,
                 body: Some(String::new()),
                 ..bare(&key)
@@ -206,6 +215,7 @@ fn a_body_write_moves_the_link_graph() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             acted_by: None,
             body: Some("now points at [[target]]".into()),
             ..bare(&key)
@@ -230,6 +240,7 @@ fn a_new_key_needs_a_title_and_a_body() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             key: Some("ghost".into()),
             source: Some("x".into()),
             ..Default::default()
@@ -249,6 +260,7 @@ fn a_new_key_needs_a_title_and_a_body() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             key: Some("ghost".into()),
             title: Some("Ghost".into()),
             body: Some("boo".into()),
@@ -271,6 +283,7 @@ fn key_is_an_address_not_a_field() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             acted_by: Some("James".into()),
             key: Some(key.clone()),
             title: Some("a new title".into()),
@@ -318,6 +331,7 @@ fn key_is_an_address_not_a_field() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             key: Some("other".into()),
             title: Some("a new title".into()),
             body: Some("new facts".into()),
@@ -346,6 +360,7 @@ fn a_patch_that_changes_nothing_re_embeds_nothing() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             acted_by: None,
             title: Some(before.title.clone()),
             body: Some(before.body.clone()),
@@ -376,6 +391,7 @@ fn private_and_an_explicit_audience_are_refused_together() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             private: Some(true),
             audience: Some("pen:james".into()),
             asserted_by: Some("cline".into()),
@@ -407,6 +423,7 @@ fn a_run_shape_is_refused_and_force_writes_it() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             acted_by: Some("stet".into()),
             asserted_by: Some("stet".into()),
             key: Some("pr-watch-run-2026-11-08".into()),
@@ -427,6 +444,7 @@ fn a_run_shape_is_refused_and_force_writes_it() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             acted_by: Some("stet".into()),
             asserted_by: Some("stet".into()),
             key: Some("pr-watch-run-2026-11-08".into()),
@@ -442,6 +460,7 @@ fn a_run_shape_is_refused_and_force_writes_it() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             acted_by: Some("stet".into()),
             asserted_by: Some("stet".into()),
             key: Some("a-lesson".into()),
@@ -549,6 +568,7 @@ wait for the green light.";
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             acted_by: Some("stet".into()),
             asserted_by: Some("stet".into()),
             key: Some("old-deploy-checklist".into()),
@@ -578,6 +598,7 @@ wait for the green light.";
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             acted_by: Some("stet".into()),
             asserted_by: Some("stet".into()),
             key: Some("old-deploy-checklist".into()),
@@ -604,6 +625,7 @@ fn a_banner_gate_does_not_fire_on_patches_or_on_prose() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             acted_by: Some("stet".into()),
             asserted_by: Some("stet".into()),
             body: Some(
@@ -622,6 +644,7 @@ fn a_banner_gate_does_not_fire_on_patches_or_on_prose() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             acted_by: Some("stet".into()),
             asserted_by: Some("stet".into()),
             key: Some("a-banner-word-mid-body".into()),
@@ -656,6 +679,7 @@ fn a_patch_that_introduces_a_banner_is_refused() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             acted_by: Some("stet".into()),
             asserted_by: Some("stet".into()),
             key: Some("evade".into()),
@@ -670,6 +694,7 @@ fn a_patch_that_introduces_a_banner_is_refused() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             acted_by: Some("stet".into()),
             asserted_by: Some("stet".into()),
             body: Some("SUPERSEDED by the new row.".into()),
@@ -696,6 +721,7 @@ fn a_patch_that_introduces_a_banner_is_refused() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             acted_by: Some("stet".into()),
             asserted_by: Some("stet".into()),
             body: Some("SUPERSEDED by the new row.".into()),
@@ -723,6 +749,7 @@ fn a_row_that_already_carries_a_banner_can_be_patched_clean() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             acted_by: Some("stet".into()),
             asserted_by: Some("stet".into()),
             key: Some("old-row".into()),
@@ -742,6 +769,7 @@ fn a_row_that_already_carries_a_banner_can_be_patched_clean() {
         &conn,
         &embedder,
         &store::Patch {
+            keep_until: None,
             acted_by: Some("stet".into()),
             asserted_by: Some("stet".into()),
             body: Some("What survives as a lesson, in one line.".into()),
@@ -785,6 +813,7 @@ fn a_dressed_banner_is_refused_like_a_bare_one() {
             &conn,
             &embedder,
             &store::Patch {
+                keep_until: None,
                 acted_by: Some("stet".into()),
                 asserted_by: Some("stet".into()),
                 key: Some(format!("dressed-{i}")),

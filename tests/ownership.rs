@@ -417,6 +417,7 @@ fn rewrite(
     author: &str,
 ) -> String {
     let patch = store::Patch {
+        keep_until: None,
         key: Some(key.to_string()),
         acted_by: Some(author.to_string()),
         title: Some(format!("rewritten by {author}")),
@@ -1005,6 +1006,7 @@ fn an_ancestor_writes_a_descendants_row_and_the_attribution_says_so() {
     row(&conn, &embedder, "stets-note", "stet");
 
     let rewrite = store::Patch {
+        keep_until: None,
         key: Some("stets-note".into()),
         acted_by: Some("james".into()),
         title: Some("rewritten by james".into()),
@@ -1425,6 +1427,7 @@ fn row_with_audience(
 
 fn merge_as(conn: &rusqlite::Connection, key: &str, actor: &str, audience: Option<&str>) -> String {
     let patch = store::Patch {
+        keep_until: None,
         key: Some(key.to_string()),
         acted_by: Some(actor.to_string()),
         body: Some(format!("changed by {actor}")),
@@ -1535,6 +1538,7 @@ fn a_write_credited_to_a_finger_needs_a_live_lend_and_records_the_hand_as_the_wr
     store::mint(&conn, "stet/hand", "stet/hand/finger-1", "finger").expect("mint");
 
     let patch = || store::Patch {
+        keep_until: None,
         key: Some("credited".into()),
         title: Some("credited".into()),
         body: Some("the finger's work".into()),
@@ -1572,6 +1576,7 @@ fn a_cas_compare_must_not_leak_a_version_to_a_pen_that_may_not_write() {
     row_with_audience(&conn, &embedder, "james-secret", "james", "pen:james");
 
     let patch = store::Patch {
+        keep_until: None,
         key: Some("james-secret".into()),
         body: Some("probe".into()),
         asserted_by: Some("cline".into()),
@@ -1597,6 +1602,7 @@ fn a_stranger_is_not_told_that_a_row_is_private() {
     row_with_audience(&conn, &embedder, "stets-private-2", "stet", "pen:stet");
 
     let patch = store::Patch {
+        keep_until: None,
         key: Some("stets-private-2".into()),
         audience: Some("public".into()),
         asserted_by: Some("cline".into()),
@@ -1622,6 +1628,7 @@ fn a_hand_may_reclassify_its_own_row_while_crediting_its_finger() {
     row_with_audience(&conn, &embedder, "hands-note", "stet/hand", "public");
 
     let patch = store::Patch {
+        keep_until: None,
         key: Some("hands-note".into()),
         audience: Some("pen:stet,pen:stet/hand".into()),
         asserted_by: Some("stet/hand/finger-1".into()),
@@ -1692,6 +1699,7 @@ fn a_protected_row_asks_the_pen_that_acts_for_the_lease() {
     store::claim::acquire(&conn, "protected-note", "stet/hand", Some(60)).expect("lease");
 
     let patch = store::Patch {
+        keep_until: None,
         key: Some("protected-note".into()),
         tags: Some(vec!["protected".into()]),
         asserted_by: Some("stet/hand/finger-1".into()),
@@ -1707,6 +1715,7 @@ fn a_live_lease_held_by_someone_else_is_not_permission_to_delete() {
     let embedder = HashEmbedder::new(DIM);
     row_with_audience(&conn, &embedder, "stets-protected", "stet", "public");
     let patch = store::Patch {
+        keep_until: None,
         key: Some("stets-protected".into()),
         tags: Some(vec!["protected".into()]),
         asserted_by: Some("stet".into()),
@@ -1737,6 +1746,7 @@ fn a_public_row_cannot_be_narrowed_into_the_trap_in_two_steps() {
     row_with_audience(&conn, &embedder, "two-step", "cline", "public");
 
     let patch = store::Patch {
+        keep_until: None,
         key: Some("two-step".into()),
         audience: Some("pen:james".into()),
         asserted_by: Some("cline".into()),
@@ -1772,6 +1782,7 @@ fn a_retired_authors_row_is_still_writable() {
     .expect("retire it");
 
     let patch = store::Patch {
+        keep_until: None,
         key: Some("ghosts-note".into()),
         tags: Some(vec!["after-death".into()]),
         asserted_by: Some("james".into()),
@@ -1788,6 +1799,7 @@ fn an_update_on_an_owned_row_must_name_the_pen_that_acts() {
     row_with_audience(&conn, &embedder, "owned-note", "james", "public");
 
     let patch = store::Patch {
+        keep_until: None,
         key: Some("owned-note".into()),
         body: Some("no actor named".into()),
         asserted_by: Some("cline".into()),
@@ -1830,6 +1842,7 @@ fn a_lend_grants_the_credit_and_not_the_owners_blind_write() {
     .expect("own it as the finger");
 
     let patch = store::Patch {
+        keep_until: None,
         key: Some("fingers-private".into()),
         body: Some("the hand writing as its finger".into()),
         asserted_by: Some("stet/hand/finger-1".into()),
@@ -1889,6 +1902,7 @@ fn a_legacy_row_with_no_author_can_still_be_written_but_a_new_one_cannot_claim_t
     .expect("make it look like a backfilled row");
 
     let patch = store::Patch {
+        keep_until: None,
         key: Some("legacy-orphan".into()),
         acted_by: Some("cline".into()),
         tags: Some(vec!["tidied".into()]),
@@ -1936,6 +1950,7 @@ fn private_names_the_pen_that_acts_not_the_pen_it_credits() {
     store::sudo::lend(&conn, "stet/hand", "stet/hand/finger-1", 60).expect("lend");
 
     let patch = store::Patch {
+        keep_until: None,
         key: Some("handed-note".into()),
         title: Some("handed note".into()),
         body: Some("the hand's own words".into()),
@@ -1951,6 +1966,7 @@ fn private_names_the_pen_that_acts_not_the_pen_it_credits() {
     );
 
     let alone = store::Patch {
+        keep_until: None,
         key: Some("handed-note".into()),
         title: Some("handed note".into()),
         body: Some("the hand's own words".into()),
@@ -1979,6 +1995,7 @@ fn a_write_to_an_already_trapped_row_says_it_was_already_trapped() {
     .expect("make the legacy trap");
 
     let patch = store::Patch {
+        keep_until: None,
         key: Some("old-trap".into()),
         acted_by: Some("cline".into()),
         tags: Some(vec!["tidied".into()]),
@@ -2007,6 +2024,7 @@ fn a_write_that_changes_a_trapped_rows_audience_says_the_new_one_still_excludes_
     .expect("legacy trap");
 
     let patch = store::Patch {
+        keep_until: None,
         key: Some("moving-trap".into()),
         acted_by: Some("cline".into()),
         audience: Some("pen:stet".into()),
@@ -2036,6 +2054,7 @@ fn a_legacy_anonymous_row_can_be_made_private_by_the_pen_that_answers_for_it() {
     .expect("make it like a backfilled row");
 
     let patch = store::Patch {
+        keep_until: None,
         key: Some("orphan".into()),
         acted_by: Some("cline".into()),
         private: Some(true),
@@ -2084,6 +2103,7 @@ fn a_reordered_audience_is_not_a_changed_audience() {
     .expect("legacy trap, two addressees");
 
     let patch = store::Patch {
+        keep_until: None,
         key: Some("reorder-trap".into()),
         acted_by: Some("cline".into()),
         audience: Some("pen:stet,pen:james".into()),
@@ -2104,6 +2124,7 @@ fn private_false_with_an_explicit_audience_is_not_a_contradiction() {
     row_with_audience(&conn, &embedder, "published-note", "cline", "public");
 
     let patch = store::Patch {
+        keep_until: None,
         key: Some("published-note".into()),
         private: Some(false),
         audience: Some("pen:james,pen:cline".into()),

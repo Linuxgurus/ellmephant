@@ -48,6 +48,7 @@ fn a_document_change_snapshots_the_state_it_replaces() -> Result<()> {
     );
 
     let patch = Patch {
+        keep_until: None,
         key: Some("v1".into()),
         tags: Some(vec!["filed".into()]),
         ..Default::default()
@@ -146,6 +147,7 @@ fn a_version_carries_why_the_change_was_made() -> Result<()> {
     common::add_now(&conn, &embedder, &memory("noted", "Noted", "first"))?;
     let why = "SPEC §7 changed: the old wording promised a guarantee the store does not make";
     let patch = Patch {
+        keep_until: None,
         key: Some("noted".into()),
         body: Some("second".into()),
         version_note: Some(why.into()),
@@ -158,6 +160,7 @@ fn a_version_carries_why_the_change_was_made() -> Result<()> {
     assert_eq!(hist[0].note.as_deref(), Some(why));
 
     let note_only = Patch {
+        keep_until: None,
         key: Some("noted".into()),
         version_note: Some("a note with nothing to version".into()),
         ..Default::default()

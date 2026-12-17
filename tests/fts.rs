@@ -62,6 +62,7 @@ fn an_update_is_found_by_its_new_text_and_not_its_old() {
     assert_eq!(fts::search(&conn, "blue", 10).expect("search").len(), 1);
 
     let patch = store::Patch {
+        keep_until: None,
         key: Some("colours".into()),
         body: Some("the archive is coloured green now".into()),
         ..Default::default()
@@ -105,6 +106,7 @@ fn a_title_edit_is_searchable_by_the_new_title() {
     store::add(&conn, &mem("t", "Old headline", "body")).expect("add");
     assert_eq!(fts::search(&conn, "headline", 10).expect("search").len(), 1);
     let patch = store::Patch {
+        keep_until: None,
         key: Some("t".into()),
         title: Some("Fresh headline".into()),
         ..Default::default()

@@ -151,6 +151,7 @@ struct FrontMatter {
     version_note: Option<String>,
     private: Option<bool>,
     audience: Option<String>,
+    keep_until: Option<String>,
     force: Option<bool>,
     body: String,
 }
@@ -193,6 +194,7 @@ fn front_matter(text: &str) -> Result<FrontMatter, String> {
                 })
             }
             "Audience" => out.audience = Some(value.to_string()),
+            "Keep-Until" => out.keep_until = Some(value.to_string()),
             "Force" => {
                 out.force = Some(match value.to_ascii_lowercase().as_str() {
                     "true" | "yes" | "1" => true,
@@ -233,6 +235,7 @@ fn memory_patch_text(text: &str) -> Result<(store::Patch, Option<String>), Strin
             tags: fm.tags,
             private: fm.private,
             audience: fm.audience,
+            keep_until: fm.keep_until,
             version_note: fm.version_note,
             expected_version: None,
             force: fm.force.unwrap_or(false),
@@ -254,6 +257,7 @@ struct MemoryJson {
     as_pen: Option<String>,
     private: Option<bool>,
     audience: Option<String>,
+    keep_until: Option<String>,
     expected_version: Option<i64>,
     force: Option<bool>,
 }
@@ -273,6 +277,7 @@ fn memory_patch_json(bytes: &[u8]) -> Result<(store::Patch, Option<String>), Str
             tags: m.tags,
             private: m.private,
             audience: m.audience,
+            keep_until: m.keep_until,
             version_note: m.version_note,
             expected_version: m.expected_version,
             force: m.force.unwrap_or(false),

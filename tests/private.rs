@@ -9,6 +9,7 @@ fn seeded(dir: &std::path::Path) -> rusqlite::Connection {
     store::merge(
         &conn,
         &store::Patch {
+            keep_until: None,
             key: Some("open-note".into()),
             title: Some("open note".into()),
             body: Some("public facts".into()),
@@ -21,6 +22,7 @@ fn seeded(dir: &std::path::Path) -> rusqlite::Connection {
     store::merge(
         &conn,
         &store::Patch {
+            keep_until: None,
             key: Some("stets-note".into()),
             title: Some("stet's own".into()),
             body: Some("private facts".into()),
@@ -34,6 +36,7 @@ fn seeded(dir: &std::path::Path) -> rusqlite::Connection {
     store::merge(
         &conn,
         &store::Patch {
+            keep_until: None,
             key: Some("points-at-it".into()),
             title: Some("points".into()),
             body: Some("see [[stets-note]]".into()),
@@ -68,6 +71,7 @@ fn a_private_write_needs_a_proven_pen() {
     let err = store::merge(
         &conn,
         &store::Patch {
+            keep_until: None,
             key: Some("nobody".into()),
             title: Some("t".into()),
             body: Some("b".into()),
@@ -139,6 +143,7 @@ fn a_tag_filter_does_not_answer_questions_about_hidden_rows() -> Result<()> {
     store::merge(
         &conn,
         &store::Patch {
+            keep_until: None,
             key: Some("stets-note".into()),
             acted_by: Some("stet".into()),
             tags: Some(vec!["private-topic".into()]),
@@ -200,6 +205,7 @@ fn backlinks_and_history_do_not_name_it() -> Result<()> {
     store::merge(
         &conn,
         &store::Patch {
+            keep_until: None,
             key: Some("stets-note".into()),
             acted_by: Some("stet".into()),
             body: Some("private facts, revised".into()),
@@ -235,6 +241,7 @@ fn another_pen_cannot_publish_what_it_cannot_read() -> Result<()> {
     let err = store::merge(
         &conn,
         &store::Patch {
+            keep_until: None,
             key: Some("stets-note".into()),
             private: Some(false),
             acted_by: Some("james".into()),

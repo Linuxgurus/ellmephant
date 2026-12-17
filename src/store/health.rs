@@ -78,6 +78,10 @@ pub struct Health {
     pub edges_per_row: Option<f64>,
     pub dangling: i64,
 
+    /// Rows physically present past their deadline: a sweep that is behind. A
+    /// stale row is a work queue, not a fault, so `recheck_by` would not be here.
+    pub expired_unswept: i64,
+
     pub suppressed: Vec<String>,
 }
 
@@ -121,6 +125,7 @@ pub fn compute_seen(conn: &Connection, reader: &Reader) -> Result<Health> {
         edges: s.edges,
         edges_per_row: rates.edges_per_row,
         dangling: s.dangling,
+        expired_unswept: s.expired_unswept,
         suppressed,
     })
 }

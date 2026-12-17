@@ -60,20 +60,23 @@ impl Encoder {
 }
 
 fn reader_allows(conn: &Connection, reader: &crate::store::audience::Reader, key: &str) -> bool {
-    let class = match store::get(conn, key) {
-        Ok(Some(mem)) => Some(mem.audience),
-        _ => store::version::read_latest(conn, key)
-            .ok()
-            .flatten()
-            .and_then(|snap| {
-                snap.get("audience")
-                    .and_then(|a| a.as_str())
-                    .map(str::to_string)
-            }),
+    let now = match store::clock::now(conn) {
+        Ok(now) => now,
+        Err(_) => return false,
     };
-    match class {
-        Some(a) => reader.sees(&a),
-        None => false,
+    match store::get(conn, key) {
+        Ok(Some(mem)) => reader.sees_live(&mem.audience, mem.keep_until.as_deref(), &now),
+        _ => match store::version::read_latest(conn, key) {
+            Ok(Some(snap)) => {
+                let audience = snap
+                    .get("audience")
+                    .and_then(|a| a.as_str())
+                    .unwrap_or_default();
+                let keep_until = snap.get("keep_until").and_then(|k| k.as_str());
+                reader.sees_live(audience, keep_until, &now)
+            }
+            _ => false,
+        },
     }
 }
 
@@ -163,20 +166,25 @@ impl Session {
     }
 
     pub(crate) fn show(&self, key: &str) -> Result<Memory> {
-        match store::get(&self.conn, key)? {
-            Some(mem) if self.reader.sees(&mem.audience) => {
-                if self.reader.crosses(&mem.audience) {
-                    let why = if self.reader.is_borrowed(&mem.audience) {
-                        store::audit::Why::Borrowed
-                    } else {
-                        store::audit::Why::Subtree
-                    };
-                    self.audit(Some(key), why, None);
-                }
-                Ok(mem)
-            }
-            _ => Err(Error::NotFound(key.to_string())),
+        let Some(mem) = store::get(&self.conn, key)? else {
+            return Err(Error::NotFound(key.to_string()));
+        };
+        let now = store::clock::now(&self.conn)?;
+        if !self
+            .reader
+            .sees_live(&mem.audience, mem.keep_until.as_deref(), &now)
+        {
+            return Err(Error::NotFound(key.to_string()));
         }
+        if self.reader.crosses(&mem.audience) {
+            let why = if self.reader.is_borrowed(&mem.audience) {
+                store::audit::Why::Borrowed
+            } else {
+                store::audit::Why::Subtree
+            };
+            self.audit(Some(key), why, None);
+        }
+        Ok(mem)
     }
 
     pub fn may_act_as(&self, proven: &str, claimed: &str) -> Result<()> {
@@ -314,17 +322,30 @@ impl Session {
     }
 
     fn version_guard(&self, key: &str) -> Result<()> {
-        let class: Option<String> = match store::get(&self.conn, key)? {
-            Some(mem) => Some(mem.audience),
-            None => store::version::read_latest(&self.conn, key)?.and_then(|snap| {
-                snap.get("audience")
-                    .and_then(|a| a.as_str())
-                    .map(str::to_string)
+        let now = store::clock::now(&self.conn)?;
+        let class: Option<(String, Option<String>)> = match store::get(&self.conn, key)? {
+            Some(mem) => Some((mem.audience, mem.keep_until)),
+            None => store::version::read_latest(&self.conn, key)?.map(|snap| {
+                (
+                    snap.get("audience")
+                        .and_then(|a| a.as_str())
+                        .unwrap_or_default()
+                        .to_string(),
+                    snap.get("keep_until")
+                        .and_then(|k| k.as_str())
+                        .map(str::to_string),
+                )
             }),
         };
         match class {
-            Some(audience) if !self.reader.sees(&audience) => Err(Error::NotFound(key.to_string())),
-            Some(audience) => {
+            Some((audience, keep_until))
+                if !self
+                    .reader
+                    .sees_live(&audience, keep_until.as_deref(), &now) =>
+            {
+                Err(Error::NotFound(key.to_string()))
+            }
+            Some((audience, _)) => {
                 if self.reader.crosses(&audience) {
                     self.audit(
                         Some(key),

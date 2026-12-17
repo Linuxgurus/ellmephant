@@ -239,6 +239,7 @@ fn scope_is_the_callers_reader() {
         &conn,
         &embedder,
         &ellmephant::store::Patch {
+            keep_until: None,
             key: Some("stets-note".into()),
             title: Some("hers".into()),
             body: Some("hers".into()),

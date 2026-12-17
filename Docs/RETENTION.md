@@ -1,7 +1,8 @@
 # Retention: what "forgotten" can honestly promise
 
-**Status:** decision record, 2026-12-13, issue #51. Nothing here is implemented; the sentence in
-§7 is the wording an implementation must copy, not a claim about the code as it stands.
+**Status:** decision record, 2026-12-13, issue #51. `keep_until` is implemented in migration 0048
+(#320): the read filter and the sweep are live, and §7's sentence is copied verbatim into
+`memory_upsert`'s `keep_until` parameter. `recheck_by` remains #116's field.
 
 **Decision in one line:** two new fields on `memory`, in one migration — `keep_until` (a hard
 deadline: purge with no version and no tombstone, a read-time filter, an honest backup window of
@@ -15,8 +16,9 @@ deadline: purge with no version and no tombstone, a read-time filter, an honest 
 > is kept because NOBODY HAS READ IT YET — so once nobody plausibly will, it should go. Memories
 > have no such path.
 
-The last sentence stops being true with this decision, and the description must be amended to say
-so. The reversal is deliberate, and it is narrower than it looks:
+The last sentence stopped being true with this decision. It was amended in the same change that
+shipped the field (#320): the description now says a memory never ends from being unread, only at a
+deadline its writer declared. The reversal is deliberate, and it is narrower than it looks:
 
 - a memory is still kept because it is **true** — expiry does not rank truth, and a deadline never
   makes a memory false;
@@ -176,7 +178,7 @@ sentence names the two tiers it can see and stops.
 
 ## 7. The guarantee, verbatim
 
-As it would appear in the `keep_until` parameter of `memory_upsert` (and in `memory_delete`'s
+As it appears in the `keep_until` parameter of `memory_upsert` (and in `memory_delete`'s
 description, as the contrast):
 
 > `keep_until` is a promise the store keeps: after that instant the row is gone from the live store

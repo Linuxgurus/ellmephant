@@ -99,7 +99,8 @@ fn checked_line(line: &str) -> Result<&str> {
 fn load_stored(tx: &Connection, key: &str) -> Result<Option<Stored>> {
     Ok(tx
         .query_row(
-            "SELECT id, title, body, tags FROM memory WHERE key = ?1",
+            "SELECT id, title, body, tags FROM memory
+              WHERE key = ?1 AND (keep_until IS NULL OR keep_until > datetime('now'))",
             params![key],
             |r| {
                 Ok(Stored {

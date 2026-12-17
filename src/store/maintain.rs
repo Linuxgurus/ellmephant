@@ -50,7 +50,11 @@ pub fn reindex(conn: &Connection, cfg: &crate::config::Config) -> Result<Rebuild
         return Ok(Rebuild::Current);
     }
     let rows: Vec<(String, String, String)> = {
-        let mut stmt = conn.prepare("SELECT key, title, body FROM memory ORDER BY id")?;
+        let mut stmt = conn.prepare(
+            "SELECT key, title, body FROM memory
+              WHERE keep_until IS NULL OR keep_until > datetime('now')
+              ORDER BY id",
+        )?;
         let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         mapped.collect::<rusqlite::Result<Vec<_>>>()?
     };
@@ -180,7 +184,11 @@ pub fn reembed(conn: &Connection, spec: &VecSpec, instruction: &str) -> Result<R
 
     let _was_stale = rebuilt || index::vec::projection_stale(conn)?;
     let rows: Vec<(String, String, String)> = {
-        let mut stmt = conn.prepare("SELECT key, title, body FROM memory ORDER BY id")?;
+        let mut stmt = conn.prepare(
+            "SELECT key, title, body FROM memory
+              WHERE keep_until IS NULL OR keep_until > datetime('now')
+              ORDER BY id",
+        )?;
         let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         mapped.collect::<rusqlite::Result<Vec<_>>>()?
     };

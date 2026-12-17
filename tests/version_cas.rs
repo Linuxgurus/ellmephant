@@ -20,6 +20,7 @@ fn memory(key: &str, title: &str, body: &str) -> Memory {
 
 fn patch(key: &str, body: &str, expected: Option<i64>) -> Patch {
     Patch {
+        keep_until: None,
         key: Some(key.into()),
         body: Some(body.into()),
         expected_version: expected,
@@ -29,6 +30,7 @@ fn patch(key: &str, body: &str, expected: Option<i64>) -> Patch {
 
 fn create(key: &str, body: &str, expected: Option<i64>) -> Patch {
     Patch {
+        keep_until: None,
         title: Some("Fresh".into()),
         ..patch(key, body, expected)
     }

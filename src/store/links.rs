@@ -386,32 +386,36 @@ pub fn merge_into(
         ));
     }
     let rowid = |key: &str| -> Result<i64> {
-        conn.query_row("SELECT id FROM memory WHERE key = ?1", params![key], |r| {
-            r.get(0)
-        })
+        conn.query_row(
+            "SELECT id FROM memory
+              WHERE key = ?1 AND (keep_until IS NULL OR keep_until > datetime('now'))",
+            params![key],
+            |r| r.get(0),
+        )
         .optional()?
         .ok_or_else(|| Error::NotFound(key.to_string()))
     };
     let from_id = rowid(&from)?;
     let into_id = rowid(&into)?;
-    let from_body: String = conn.query_row(
-        "SELECT body FROM memory WHERE id = ?1",
+    let (from_body, from_keep): (String, Option<String>) = conn.query_row(
+        "SELECT body, keep_until FROM memory WHERE id = ?1",
         params![from_id],
-        |r| r.get(0),
-    )?;
-    let (into_title, into_body): (String, String) = conn.query_row(
-        "SELECT title, body FROM memory WHERE id = ?1",
-        params![into_id],
         |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let (into_title, into_body, into_keep): (String, String, Option<String>) = conn.query_row(
+        "SELECT title, body, keep_until FROM memory WHERE id = ?1",
+        params![into_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let integrated = missing_lines(&from_body, &into_body);
 
     let tx = conn.unchecked_transaction()?;
     if !integrated.is_empty() {
         let body = format!("{}\n{}", into_body.trim_end(), integrated.join("\n"));
+        let keep_until = crate::store::clock::earlier(from_keep.as_deref(), into_keep.as_deref());
         tx.execute(
-            "UPDATE memory SET body = ?2, updated = datetime('now') WHERE id = ?1",
-            params![into_id, body],
+            "UPDATE memory SET body = ?2, keep_until = ?3, updated = datetime('now') WHERE id = ?1",
+            params![into_id, body, keep_until],
         )?;
         crate::store::write_links(&tx, into_id, &into, &body)?;
         let doc = projection::embed_document(&into, &into_title, &body);
@@ -480,26 +484,30 @@ pub fn fold_into(
 
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
 
-    let body_of = |key: &str| -> Result<(String, String)> {
+    let body_of = |key: &str| -> Result<(String, String, Option<String>)> {
         tx.query_row(
-            "SELECT body, audience FROM memory WHERE key = ?1",
+            "SELECT body, audience, keep_until FROM memory
+              WHERE key = ?1 AND (keep_until IS NULL OR keep_until > datetime('now'))",
             params![key],
-            |r| -> rusqlite::Result<(String, String)> { Ok((r.get(0)?, r.get(1)?)) },
+            |r| -> rusqlite::Result<(String, String, Option<String>)> {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            },
         )
         .optional()?
         .ok_or_else(|| Error::NotFound(key.to_string()))
     };
-    let (into_id, into_title, into_body, into_audience) = tx
+    let (into_id, into_title, into_body, into_audience, into_keep) = tx
         .query_row(
-            "SELECT id, title, body, audience FROM memory WHERE key = ?1",
+            "SELECT id, title, body, audience, keep_until FROM memory
+              WHERE key = ?1 AND (keep_until IS NULL OR keep_until > datetime('now'))",
             params![into],
-            |r| -> rusqlite::Result<(i64, String, String, String)> {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            |r| -> rusqlite::Result<(i64, String, String, String, Option<String>)> {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             },
         )
         .optional()?
         .ok_or_else(|| Error::NotFound(into.clone()))?;
-    let (from_body, from_audience) = body_of(&from)?;
+    let (from_body, from_audience, from_keep) = body_of(&from)?;
 
     if !crate::store::may_read_audience(&tx, actor, &from_audience)? {
         return Err(Error::Forbidden(format!(
@@ -527,9 +535,10 @@ pub fn fold_into(
 
     crate::store::version::snapshot(&tx, into_id, &into, Some(&format!("fold from {from}")))?;
     let body = format!("{}\n{}", into_body.trim_end(), integrated.join("\n"));
+    let keep_until = crate::store::clock::earlier(from_keep.as_deref(), into_keep.as_deref());
     tx.execute(
-        "UPDATE memory SET body = ?2, edited_by = ?3, updated = datetime('now') WHERE id = ?1",
-        params![into_id, body, acted_by],
+        "UPDATE memory SET body = ?2, edited_by = ?3, keep_until = ?4, updated = datetime('now') WHERE id = ?1",
+        params![into_id, body, acted_by, keep_until],
     )?;
     crate::store::write_links(&tx, into_id, &into, &body)?;
     let doc = projection::embed_document(&into, &into_title, &body);
@@ -632,14 +641,17 @@ pub fn backlinks_seen(
     key: &str,
     reader: &crate::store::audience::Reader,
 ) -> Result<Vec<Backlink>> {
-    let target: Option<String> = conn
+    let target: Option<(String, Option<String>)> = conn
         .query_row(
-            "SELECT audience FROM memory WHERE key = ?1",
+            "SELECT audience, keep_until FROM memory WHERE key = ?1",
             params![key],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    if target.is_some_and(|audience| !reader.sees(&audience)) {
+    let now = crate::store::clock::now(conn)?;
+    if target.is_some_and(|(audience, keep_until)| {
+        !reader.sees_live(&audience, keep_until.as_deref(), &now)
+    }) {
         return Ok(Vec::new());
     }
     let scope = reader.scope();

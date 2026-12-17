@@ -102,6 +102,7 @@ fn it_cannot_change_the_title_tags_or_audience() {
     store::merge(
         &conn,
         &store::Patch {
+            keep_until: None,
             key: Some("subject".into()),
             acted_by: Some("cline".into()),
             tags: Some(vec!["rules".into()]),

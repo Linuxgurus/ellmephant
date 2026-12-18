@@ -290,6 +290,100 @@ fn a_pen_cannot_be_retired_twice() {
 }
 
 #[test]
+fn only_an_ancestor_may_retire_a_pen() {
+    let (_dir, paths) = temp_store();
+    let conn = ellmephant::db::open(&paths).unwrap();
+    seed_pen(&conn, "stet", None);
+    seed_pen(&conn, "hand-of-stet", Some("stet"));
+    seed_pen(&conn, "stet/leaf", Some("hand-of-stet"));
+    seed_pen(&conn, "other-hand", Some("stet"));
+
+    for caller in ["stet/leaf", "other-hand"] {
+        let err = store::retire(
+            &conn,
+            "hand-of-stet",
+            caller,
+            store::Rows::Disclaim,
+            store::History::Memorialize,
+        )
+        .expect_err("only an ancestor may retire");
+        assert!(
+            format!("{err}").contains("only an ancestor may"),
+            "{caller}: {err}"
+        );
+    }
+    let ceased: Option<String> = conn
+        .query_row(
+            "SELECT ceased_at FROM pen WHERE name = 'hand-of-stet'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("ceased_at");
+    assert!(
+        ceased.is_none(),
+        "a refused retirement leaves the pen standing"
+    );
+}
+
+#[test]
+fn retirement_memorializes_or_forgets_versions_by_policy() {
+    let (_dir, paths) = temp_store();
+    let conn = ellmephant::db::open(&paths).unwrap();
+    let embedder = HashEmbedder::new(DIM);
+    seed_pen(&conn, "stet", None);
+    seed_pen(&conn, "remembered", Some("stet"));
+    seed_pen(&conn, "forgotten", Some("stet"));
+    row(&conn, &embedder, "kept-work", "remembered");
+    row(&conn, &embedder, "lost-work", "forgotten");
+    assert!(merge_as(&conn, "kept-work", "remembered", None).is_empty());
+    assert!(merge_as(&conn, "lost-work", "forgotten", None).is_empty());
+    let versions = |key: &str| -> i64 {
+        conn.query_row(
+            "SELECT count(*) FROM memory_version WHERE key = ?1",
+            rusqlite::params![key],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert!(versions("kept-work") > 0);
+    assert!(versions("lost-work") > 0);
+
+    store::retire(
+        &conn,
+        "remembered",
+        "stet",
+        store::Rows::Disclaim,
+        store::History::Memorialize,
+    )
+    .expect("retire and memorialize");
+    store::retire(
+        &conn,
+        "forgotten",
+        "stet",
+        store::Rows::Inherit,
+        store::History::Forget,
+    )
+    .expect("retire and forget");
+
+    assert!(
+        versions("kept-work") > 0,
+        "Memorialize keeps the version trail"
+    );
+    assert_eq!(owner(&conn, "kept-work"), None);
+    assert_eq!(versions("lost-work"), 0, "Forget erases the version trail");
+    assert_eq!(
+        owner(&conn, "lost-work").as_deref(),
+        Some("stet"),
+        "the row itself still inherits"
+    );
+    let retired = store::pen_events(&conn, "").unwrap();
+    let last = retired.last().expect("retire event recorded");
+    assert_eq!(last.1, "retire");
+    assert_eq!(last.2.as_deref(), Some("forgotten"));
+    assert_eq!(last.3.as_deref(), Some("stet"));
+}
+
+#[test]
 fn an_ancestor_may_disclaim_across_generations() {
     let (_dir, paths) = temp_store();
     let conn = ellmephant::db::open(&paths).unwrap();

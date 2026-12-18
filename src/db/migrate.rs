@@ -258,6 +258,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0051_memory_triage.sql"),
         "`memory_triage`: append-only READ verdicts keyed on hashes of both memory texts (#254)",
     ),
+    (
+        52,
+        include_str!("../../migrations/0052_from_record.sql"),
+        "`memory.from_record`: the promoter's stamp naming the record shelf row a memory came from (#258)",
+    ),
 ];
 
 /// The SQL a new store will run is checked in twice: once as the file `include_str!` reads, and

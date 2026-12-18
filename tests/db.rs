@@ -55,6 +55,9 @@ fn drop_sent_under(conn: &Connection) {
     // must undo both, or the replay hits a duplicate column.
     let _ = conn.execute("DROP INDEX IF EXISTS idx_memory_keep_until", []);
     let _ = conn.execute("ALTER TABLE memory DROP COLUMN keep_until", []);
+    // 0052 adds `from_record` and its index; older fixtures drop both.
+    let _ = conn.execute("DROP INDEX IF EXISTS memory_from_record", []);
+    let _ = conn.execute("ALTER TABLE memory DROP COLUMN from_record", []);
 }
 
 #[test]

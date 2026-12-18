@@ -71,7 +71,7 @@ const MEMORY_COLUMNS: &str = "id, key, title, body, tags, source, created, updat
        WHERE type = 'memory' AND key = memory.key) AS version, \
      asserted_by, origin, audience, edited_by, \
      (SELECT name FROM pen WHERE pen.id = memory.owner) AS owner, \
-     keep_until";
+     keep_until, from_record";
 
 fn row_to_memory(r: &rusqlite::Row<'_>) -> rusqlite::Result<Memory> {
     let tags: String = r.get(4)?;
@@ -93,6 +93,7 @@ fn row_to_memory(r: &rusqlite::Row<'_>) -> rusqlite::Result<Memory> {
         edited_by: r.get(14)?,
         owner: r.get(15)?,
         keep_until: r.get(16)?,
+        from_record: r.get(17)?,
     })
 }
 

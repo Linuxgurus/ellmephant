@@ -86,6 +86,9 @@ async fn stored_response(
         "key": key.clone(),
         "queued": out.queued,
     });
+    if let Some(id) = out.from_record {
+        result["from_record"] = serde_json::json!(id);
+    }
     let mut indexed: Option<bool> = None;
     if wait {
         indexed = Some(match server.encode_now(&out.key).await {

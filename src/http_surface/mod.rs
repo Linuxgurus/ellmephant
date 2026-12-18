@@ -153,6 +153,7 @@ struct FrontMatter {
     private: Option<bool>,
     audience: Option<String>,
     keep_until: Option<String>,
+    from_record: Option<i64>,
     force: Option<bool>,
     body: String,
 }
@@ -196,6 +197,12 @@ fn front_matter(text: &str) -> Result<FrontMatter, String> {
             }
             "Audience" => out.audience = Some(value.to_string()),
             "Keep-Until" => out.keep_until = Some(value.to_string()),
+            "From-Record" => {
+                out.from_record =
+                    Some(value.parse::<i64>().map_err(|_| {
+                        format!("`From-Record: {value}` is not a record id (integer)")
+                    })?)
+            }
             "Force" => {
                 out.force = Some(match value.to_ascii_lowercase().as_str() {
                     "true" | "yes" | "1" => true,
@@ -237,6 +244,7 @@ fn memory_patch_text(text: &str) -> Result<(store::Patch, Option<String>), Strin
             private: fm.private,
             audience: fm.audience,
             keep_until: fm.keep_until,
+            from_record: fm.from_record,
             version_note: fm.version_note,
             expected_version: None,
             force: fm.force.unwrap_or(false),
@@ -259,6 +267,7 @@ struct MemoryJson {
     private: Option<bool>,
     audience: Option<String>,
     keep_until: Option<String>,
+    from_record: Option<i64>,
     expected_version: Option<i64>,
     force: Option<bool>,
 }
@@ -279,6 +288,7 @@ fn memory_patch_json(bytes: &[u8]) -> Result<(store::Patch, Option<String>), Str
             private: m.private,
             audience: m.audience,
             keep_until: m.keep_until,
+            from_record: m.from_record,
             version_note: m.version_note,
             expected_version: m.expected_version,
             force: m.force.unwrap_or(false),

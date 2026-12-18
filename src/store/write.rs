@@ -521,6 +521,18 @@ pub fn merge(conn: &Connection, patch: &Patch) -> Result<MergeOutcome> {
         may_write(conn, &key, writer)?;
     }
     rules::run(rules::RULES_POST, &ctx)?;
+    if let Some(id) = patch.from_record {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM record WHERE id = ?1)",
+            params![id],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            return Err(Error::Invalid(format!(
+                "`from_record` names no record: {id} — cite an existing record id or omit it"
+            )));
+        }
+    }
 
     let (mem, created) = document(&ctx)?;
 
@@ -543,6 +555,7 @@ pub fn merge(conn: &Connection, patch: &Patch) -> Result<MergeOutcome> {
         queued,
         conflict,
         style,
+        from_record: mem.from_record,
     })
 }
 
@@ -612,6 +625,9 @@ fn document(ctx: &rules::WriteCtx<'_>) -> Result<(Memory, bool)> {
             origin,
             audience,
             keep_until,
+            from_record: patch
+                .from_record
+                .or_else(|| old.and_then(|o| o.from_record)),
             ..Default::default()
         },
         old.is_none(),
@@ -702,7 +718,8 @@ fn update_row(tx: &Connection, id: i64, mem: &Memory, audience: &str) -> Result<
                 audience = ?9,
                 edited_by = COALESCE(?10, ?7, edited_by),
                 updated = COALESCE(NULLIF(?6, ''), datetime('now')),
-                keep_until = ?11
+                keep_until = ?11,
+                from_record = ?12
           WHERE id = ?1",
         params![
             id,
@@ -715,7 +732,8 @@ fn update_row(tx: &Connection, id: i64, mem: &Memory, audience: &str) -> Result<
             mem.origin,
             audience,
             mem.edited_by,
-            mem.keep_until
+            mem.keep_until,
+            mem.from_record
         ],
     )?;
     Ok(())
@@ -724,12 +742,12 @@ fn update_row(tx: &Connection, id: i64, mem: &Memory, audience: &str) -> Result<
 fn insert_row(tx: &Connection, key: &str, mem: &Memory, audience: &str) -> Result<i64> {
     tx.execute(
         "INSERT INTO memory (key, title, body, tags, source, created, updated, asserted_by, origin, audience,
-                            edited_by, owner, keep_until)
+                            edited_by, owner, keep_until, from_record)
          VALUES (?1, ?2, ?3, ?4, ?5,
                  COALESCE(NULLIF(?6, ''), datetime('now')),
                  COALESCE(NULLIF(?7, ''), datetime('now')),
                  COALESCE(?8, 'anonymous'), ?9, ?10,
-                 COALESCE(?11, ?8, 'anonymous'), ?12, ?13)",
+                 COALESCE(?11, ?8, 'anonymous'), ?12, ?13, ?14)",
         params![
             key,
             mem.title,
@@ -746,7 +764,8 @@ fn insert_row(tx: &Connection, key: &str, mem: &Memory, audience: &str) -> Resul
                 Some(name) => Some(ensure_pen(tx, name)?),
                 None => None,
             },
-            mem.keep_until
+            mem.keep_until,
+            mem.from_record
         ],
     )?;
     Ok(tx.last_insert_rowid())

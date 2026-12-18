@@ -31,7 +31,11 @@ instruction: `source: \"\"` clears it and `tags: []` clears them, but `title`/`b
 empty. A new key needs both a `title` and a `body`. The reply's \
 `queued` says whether this write scheduled an embed: a written document is indexed a moment later by \
 the store's encode worker, so a semantic search straight after a write may not see it yet. Nothing on \
-the ROW records encoding state — the queue holds the work and the index holds the result, by design.";
+the ROW records encoding state — the queue holds the work and the index holds the result, by design. \
+PROVENANCE: pass `from_record: <record id>` when promoting a record-shelf row to a memory; the id \
+must name an existing record at write time, is stored in the `from_record` column, echoed in the \
+reply, and survives later pruning of the record. On merge/fold the keeper keeps its OWN \
+`from_record` (two stamps are never merged).";
 
 pub(super) const UPVOTE_DESCRIPTION: &str = "Upvote the memories that shaped this task — one that changed a \
 decision, dodged a bug, or you followed its law. A bare fetch is a visit, not this. Pass every key \
@@ -235,6 +239,11 @@ pub struct UpsertParams {
     pub keep_until: Option<String>,
     #[serde(default)]
     #[schemars(
+        description = "The record shelf row (`record.id`) this memory is being PROMOTED from. Must name an existing record at write time or the write is refused. Stored as `from_record`, echoed in the reply, and kept by this row after the record is later pruned. On merge/fold the keeper keeps its own stamp; two stamps are never merged."
+    )]
+    pub from_record: Option<i64>,
+    #[serde(default)]
+    #[schemars(
         description = "Why THIS change — recorded beside the version this write creates, so a later reader (`memory_history`) learns the intent instead of reconstructing it. Only a change to `title`/`body` creates a version; a note alone does not."
     )]
     pub version_note: Option<String>,
@@ -264,6 +273,7 @@ impl UpsertParams {
             private: self.private,
             audience: self.audience,
             keep_until: self.keep_until,
+            from_record: self.from_record,
             version_note: self.version_note,
             expected_version: self.expected_version,
             force: self.force.unwrap_or(false),

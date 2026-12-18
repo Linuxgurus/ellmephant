@@ -174,6 +174,22 @@ fn leaving_emergency_while_on_the_team_is_refused() {
 }
 
 #[test]
+fn leaving_emergency_is_refused_while_ops_team_is_open() {
+    let (_dir, conn) = store();
+    conn.execute(
+        "UPDATE channel SET members = 'open' WHERE key = 'ops_team'",
+        [],
+    )
+    .expect("flip ops_team to open");
+
+    let err = channel::leave(&conn, "cline", "emergency").expect_err("refused");
+    assert!(err.to_string().contains("ops_team"), "{err}");
+
+    let err = channel::leave(&conn, "CLINE", "emergency").expect_err("case-insensitive pen");
+    assert!(err.to_string().contains("ops_team"), "{err}");
+}
+
+#[test]
 fn being_asleep_is_not_ignoring() {
     let (_dir, conn) = store();
     channel::invite(&conn, "james", "james", "ops_team").expect("sender is a member");

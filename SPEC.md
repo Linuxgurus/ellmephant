@@ -505,10 +505,16 @@ SELECT memory_id, distance FROM memory_vec WHERE embedding MATCH ?1 AND k = ?2 O
   a key that does not exist is reported in `missing` (not fatal), but a sweep that hits **nothing**
   (or an empty list) is a tool error, so a typo is surfaced rather than silently zero.
 - `memory_stats` returns the read-only store digest (counts, size, tag/link shape, top tags, usage
-  counters, most-useful memories, **hot-but-unvoted** candidates, age) as one keyed JSON object —
-  the same `Stats` the `stats` CLI command emits (`store::stats::compute`); no bodies. `unvoted_hot`
-  lists `(key, visits)` for memories read at least twice but never marked useful — the store's own
-  blind spot, surfaced so it can be judged.
+  counters, most-useful memories, **most-cited hubs**, **hot-but-unvoted** candidates, age) as one
+  keyed JSON object — the same `Stats` the `stats` CLI command emits (`store::stats::compute`); no
+  bodies. `unvoted_hot` lists `(key, visits)` for memories read at least twice but never marked
+  useful — the store's own blind spot, surfaced so it can be judged. `top_cited` lists the top 10
+  visible `(key, inbound)` pairs by inbound `[[links]]` from visible referrers, beside
+  `cited_total` (all visible-target inbound edges), `cited_tail` (cited rows below the top 10),
+  `cited_unresolved` (visible-referrer edges whose target is missing, expired or hidden) and
+  `cited_distribution` (visible rows bucketed `zero` / `one` / `two_to_five` / `six_plus`). The
+  counts agree with `memory_backlinks`: `sum(top_cited) + cited_tail == cited_total` and
+  `cited_total + cited_unresolved == edges`; distribution buckets sum to `memories`.
 - `memory_get` is the **only** read that returns a body, and the way to read a known `key`. Its
   result carries a `_nudge` field prompting `memory_upvote` when the memory shaped the task.
   `audit` is a boolean, default `false`; `true` returns the same body and counts no `visits`, so

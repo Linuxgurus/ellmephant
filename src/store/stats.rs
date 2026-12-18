@@ -11,9 +11,19 @@ pub const TOP_TAGS: usize = 10;
 
 pub const TOP_USEFUL: usize = 5;
 
+pub const TOP_CITED: usize = 10;
+
 pub const TOP_UNVOTED: usize = 5;
 
 pub const UNVOTED_MIN_VISITS: i64 = 2;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct CitedDistribution {
+    pub zero: i64,
+    pub one: i64,
+    pub two_to_five: i64,
+    pub six_plus: i64,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Stats {
@@ -43,6 +53,16 @@ pub struct Stats {
     pub visits_total: i64,
     pub useful_total: i64,
     pub top_useful: Vec<(String, i64)>,
+    /// Top visible rows by inbound memory `[[links]]` from visible referrers.
+    pub top_cited: Vec<(String, i64)>,
+    /// Total inbound memory edges targeting a visible row from a visible referrer.
+    pub cited_total: i64,
+    /// Inbound edges belonging to visible rows ranked below `top_cited`.
+    pub cited_tail: i64,
+    /// Visible-referrer memory edges whose target is not a visible live row.
+    pub cited_unresolved: i64,
+    /// Visible rows bucketed by inbound citation count (`zero` / `one` / `two_to_five` / `six_plus`).
+    pub cited_distribution: CitedDistribution,
     pub unvoted_hot: Vec<(String, i64)>,
     pub oldest: Option<String>,
     pub newest: Option<String>,
@@ -171,6 +191,7 @@ pub fn compute_seen(conn: &Connection, reader: &crate::store::audience::Reader) 
     let tags = tag_summary(conn, reader)?;
     let visible_keys = reader.visible_keys(conn)?;
     let links = link_summary(conn, &scope, visible_keys.as_ref())?;
+    let citations = citation_summary(conn, &scope, visible_keys.as_ref())?;
     let rankings = useful_rankings(conn, &scope)?;
     let queue = encode::counts(conn)?;
     let versions = version_summary(conn, &scope, visible_keys.as_ref())?;
@@ -207,6 +228,11 @@ pub fn compute_seen(conn: &Connection, reader: &crate::store::audience::Reader) 
         visits_total: t.visits_total,
         useful_total: t.useful_total,
         top_useful: rankings.useful,
+        top_cited: citations.top,
+        cited_total: citations.total,
+        cited_tail: citations.tail,
+        cited_unresolved: citations.unresolved,
+        cited_distribution: citations.distribution,
         unvoted_hot: rankings.unvoted_hot,
         oldest: t.oldest,
         newest: t.newest,
@@ -280,6 +306,74 @@ fn link_summary(
         dangling,
         components,
         largest,
+    })
+}
+
+struct CitationSummary {
+    top: Vec<(String, i64)>,
+    total: i64,
+    tail: i64,
+    unresolved: i64,
+    distribution: CitedDistribution,
+}
+
+/// Rank visible rows by inbound `[[links]]` from visible referrers. Edges count only when both
+/// ends are visible and live, matching `memory_backlinks`; edges whose target is missing, expired
+/// or outside the reader's audience are `unresolved`, so `total + unresolved == edges`.
+fn citation_summary(
+    conn: &Connection,
+    scope: &crate::store::audience::Scope,
+    visible_keys: Option<&std::collections::HashSet<String>>,
+) -> Result<CitationSummary> {
+    let raw: Vec<(String, i64)> = scope.query(
+        conn,
+        "SELECT l.to_key, count(*) FROM memory_link l JOIN memory m ON m.id = l.from_id \
+          WHERE l.to_type = 'memory' AND ({pred}) GROUP BY l.to_key",
+        &[],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let keys: Vec<String> = match visible_keys {
+        Some(keys) => keys.iter().cloned().collect(),
+        None => {
+            let mut stmt = conn.prepare("SELECT key FROM memory")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        }
+    };
+    let visible: std::collections::HashSet<&str> = keys.iter().map(String::as_str).collect();
+    let mut inbound: HashMap<String, i64> = HashMap::new();
+    let mut unresolved = 0i64;
+    for (key, count) in raw {
+        if visible.contains(key.as_str()) {
+            inbound.insert(key, count);
+        } else {
+            unresolved += count;
+        }
+    }
+    let mut distribution = CitedDistribution::default();
+    let mut ranked: Vec<(String, i64)> = Vec::new();
+    for key in &keys {
+        let count = inbound.get(key).copied().unwrap_or(0);
+        match count {
+            0 => distribution.zero += 1,
+            1 => distribution.one += 1,
+            2..=5 => distribution.two_to_five += 1,
+            _ => distribution.six_plus += 1,
+        }
+        if count > 0 {
+            ranked.push((key.clone(), count));
+        }
+    }
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let total: i64 = ranked.iter().map(|(_, count)| count).sum();
+    ranked.truncate(TOP_CITED);
+    let top_total: i64 = ranked.iter().map(|(_, count)| count).sum();
+    Ok(CitationSummary {
+        top: ranked,
+        total,
+        tail: total - top_total,
+        unresolved,
+        distribution,
     })
 }
 
@@ -442,6 +536,11 @@ mod tests {
             visits_total: 0,
             useful_total: 0,
             top_useful: Vec::new(),
+            top_cited: Vec::new(),
+            cited_total: 0,
+            cited_tail: 0,
+            cited_unresolved: 0,
+            cited_distribution: CitedDistribution::default(),
             unvoted_hot: Vec::new(),
             oldest: None,
             newest: None,

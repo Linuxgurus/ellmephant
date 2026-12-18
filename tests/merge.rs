@@ -285,6 +285,7 @@ fn key_is_an_address_not_a_field() {
         &embedder,
         &store::Patch {
             keep_until: None,
+            from_record: None,
             acted_by: Some("James".into()),
             key: Some(key.clone()),
             title: Some("a new title".into()),

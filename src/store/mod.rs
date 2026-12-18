@@ -85,6 +85,10 @@ pub struct Memory {
     /// gone to every reader and the sweep purges it: no version, no tombstone.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub keep_until: Option<String>,
+    /// The record shelf row (`record.id`) this memory was promoted from (#258). A plain stamp,
+    /// not an edge: it outlives the record's prune and is never touched by `links::reparse`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub from_record: Option<i64>,
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
@@ -118,6 +122,7 @@ pub struct Patch {
     /// The writer-declared deadline (`YYYY-MM-DD HH:MM:SS`, UTC). `None` keeps the
     /// stored one; an empty string clears it. Extending is re-asserting.
     pub keep_until: Option<String>,
+    pub from_record: Option<i64>,
     pub force: bool,
     pub version_note: Option<String>,
     pub expected_version: Option<i64>,
@@ -131,4 +136,6 @@ pub struct MergeOutcome {
     pub conflict: Option<i64>,
     /// Advisory, never a refusal: `None` means the body is under every style threshold.
     pub style: Option<style::StyleHint>,
+    /// The promoter's record stamp carried by the written row, when one is set (#258).
+    pub from_record: Option<i64>,
 }

@@ -3303,3 +3303,70 @@ async fn memory_rename_over_http_requires_proven_pen_and_repoints_links() {
     let (status, _, _) = get(&app, "/memory/old?format=json").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn memory_upsert_stamps_and_echoes_from_record_over_http() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_with_token(dir.path(), "tok");
+
+    let record = serde_json::json!({
+        "source": "hygiene", "kind": "run", "summary": "a promoted finding",
+    })
+    .to_string();
+    let (status, out, _) = request(
+        &app,
+        Method::POST,
+        "/record?format=json",
+        Some("tok"),
+        Some("application/json"),
+        &record,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "record: {out}");
+    let rec_id = serde_json::from_str::<serde_json::Value>(&out).expect("json")["id"]
+        .as_i64()
+        .expect("id");
+
+    let promoted = serde_json::json!({
+        "key": "promoted",
+        "title": "Promoted claim",
+        "body": "the durable finding",
+        "from_record": rec_id,
+    })
+    .to_string();
+    let (status, out, _) = request(
+        &app,
+        Method::POST,
+        "/memory?format=json",
+        Some("tok"),
+        Some("application/json"),
+        &promoted,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "promote: {out}");
+    let reply: serde_json::Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(reply["from_record"], serde_json::json!(rec_id));
+
+    let (_, got, _) = get(&app, "/memory/promoted?format=json").await;
+    let got: serde_json::Value = serde_json::from_str(&got).expect("json");
+    assert_eq!(got["from_record"], serde_json::json!(rec_id));
+
+    let bad = serde_json::json!({
+        "key": "bad-stamp",
+        "title": "Bad stamp",
+        "body": "nope",
+        "from_record": 999999,
+    })
+    .to_string();
+    let (status, out, _) = request(
+        &app,
+        Method::POST,
+        "/memory?format=json",
+        Some("tok"),
+        Some("application/json"),
+        &bad,
+    )
+    .await;
+    assert!(!status.is_success(), "bad record id accepted: {out}");
+    assert!(out.contains("from_record"), "{out}");
+}

@@ -56,6 +56,9 @@ impl MemoryServer {
             "key": outcome.key,
             "queued": outcome.queued,
         });
+        if let Some(id) = outcome.from_record {
+            reply["from_record"] = serde_json::json!(id);
+        }
         // A `null` is not the same claim as an absent key: the doc says the hint is omitted
         // when no rule fires, so insert it only when it fired.
         if let Some(style) = outcome.style {

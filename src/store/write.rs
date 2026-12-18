@@ -398,21 +398,25 @@ fn document(ctx: &rules::WriteCtx<'_>) -> Result<(Memory, bool)> {
         Some(o) => o.edited_by.clone(),
         None => patch.asserted_by.clone(),
     });
-    let raw_audience = match &patch.audience {
-        Some(spec) => spec.clone(),
+    let audience = match &patch.audience {
+        // An explicit audience is validated as given: `Some("")` is a refusal, not
+        // a request for the default public row.
+        Some(spec) => audience::validated(ctx.conn, spec)?,
         None => match (patch.private, old) {
-            (None, Some(o)) => o.audience.clone(),
-            (private, _) => audience::for_write(
-                private == Some(true),
-                patch
-                    .acted_by
-                    .as_deref()
-                    .or(patch.asserted_by.as_deref())
-                    .or(old.and_then(|o| o.asserted_by.as_deref())),
-            )?,
+            (None, Some(o)) => audience::validated(ctx.conn, audience::effective(&o.audience))?,
+            (private, _) => {
+                let derived = audience::for_write(
+                    private == Some(true),
+                    patch
+                        .acted_by
+                        .as_deref()
+                        .or(patch.asserted_by.as_deref())
+                        .or(old.and_then(|o| o.asserted_by.as_deref())),
+                )?;
+                audience::validated(ctx.conn, &derived)?
+            }
         },
     };
-    let audience = audience::validated(ctx.conn, audience::effective(&raw_audience))?;
     let keep_until = match &patch.keep_until {
         Some(stamp) if stamp.trim().is_empty() => None,
         Some(stamp) => Some(crate::store::clock::canonical(ctx.conn, stamp)?),

@@ -3,9 +3,9 @@ mod common;
 use common::temp_store;
 use ellmephant::db;
 use ellmephant::embed::HashEmbedder;
-use ellmephant::search::{self, Field, Fields, Hit, MatchMode, Neighbor, Query};
+use ellmephant::search::{self, Hit, MatchMode, Neighbor, Query};
 use ellmephant::store::Memory;
-use ellmephant::wire::search::to_wire_json;
+use ellmephant::wire::search::{Field, Fields, to_wire_json};
 use rusqlite::Connection;
 
 const DIM: usize = 64;

@@ -1188,6 +1188,26 @@ async fn the_two_doors_are_one_core() {
         assert_eq!(http_body, mcp_body, "{uri} diverged from {name}");
     }
 
+    let (status, http_body, _) = get(
+        &app,
+        "/search?q=alpha&k=5&fields=title,distance&format=json",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{http_body}");
+    let mcp_body = tool(
+        service.peer(),
+        "memory_search",
+        json!({ "query": "alpha", "k": 5, "fields": ["title", "distance"] }),
+    )
+    .await;
+    assert_eq!(http_body, mcp_body, "fields=title,distance diverged");
+    let doc: serde_json::Value = serde_json::from_str(&http_body).unwrap();
+    assert_eq!(
+        doc["cols"],
+        json!(["key", "via", "title", "distance"]),
+        "canonical cols order: {http_body}"
+    );
+
     let (_, http_body, _) = get(&app, "/memory/alpha?format=json").await;
     let http_get: serde_json::Value = serde_json::from_str(&http_body).unwrap();
     let mcp_body = tool(service.peer(), "memory_get", json!({ "key": "alpha" })).await;

@@ -7,11 +7,12 @@ use crate::config::Paths;
 use crate::db;
 use crate::http::HttpState;
 use crate::mcp::{
-    DUPES_LIMIT, FieldParam, GET_NUDGE, HISTORY_LIMIT, MatchModeParam, MemoryServer, SERVER_NAME,
-    SearchParams, SemanticSearchParams, instructions, json_ok, tool_catalog,
+    DUPES_LIMIT, GET_NUDGE, HISTORY_LIMIT, MatchModeParam, MemoryServer, SERVER_NAME, SearchParams,
+    SemanticSearchParams, instructions, json_ok, tool_catalog,
 };
 use crate::store::{self, encode, project, tags};
 use crate::wire::links::{backlinks_to_wire_json, dangling_to_wire_json};
+use crate::wire::search::Field;
 use rusqlite::OptionalExtension;
 
 #[derive(Clone, Copy)]
@@ -421,7 +422,7 @@ fn search_params(p: &Params) -> Result<SearchParams, String> {
             if name.is_empty() {
                 continue;
             }
-            match field_param(name) {
+            match Field::parse(name) {
                 Some(f) => fields.push(f),
                 None => return Err(format!("bad `fields`: {name}")),
             }
@@ -500,27 +501,6 @@ fn bool_param(raw: &str, name: &str) -> Result<bool, String> {
         other => Err(format!(
             "bad `{name}`: {other} (want 1/true/yes or 0/false/no)"
         )),
-    }
-}
-
-fn field_param(name: &str) -> Option<FieldParam> {
-    match name {
-        "key" => Some(FieldParam::Key),
-        "via" => Some(FieldParam::Via),
-        "title" => Some(FieldParam::Title),
-        "tags" => Some(FieldParam::Tags),
-        "chars" => Some(FieldParam::Chars),
-        "distance" => Some(FieldParam::Distance),
-        "score" => Some(FieldParam::Score),
-        "visits" => Some(FieldParam::Visits),
-        "times_useful" => Some(FieldParam::TimesUseful),
-        "created" => Some(FieldParam::Created),
-        "updated" => Some(FieldParam::Updated),
-        "versions" => Some(FieldParam::Versions),
-        "in_links" => Some(FieldParam::InLinks),
-        "out_links" => Some(FieldParam::OutLinks),
-        "in_preload" => Some(FieldParam::InPreload),
-        _ => None,
     }
 }
 

@@ -236,7 +236,7 @@ pub async fn semantic_search(
             if name.is_empty() {
                 continue;
             }
-            match field_param(name) {
+            match Field::parse(name) {
                 Some(f) => fields.push(f),
                 None => {
                     return Err(ApiError::bad(json, format!("bad `fields`: {name}")));

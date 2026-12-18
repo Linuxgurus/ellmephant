@@ -1,8 +1,9 @@
 use crate::mcp::context::{pen_name, reader_of};
 use crate::mcp::*;
-use crate::search::{Fields, Query};
+use crate::search::Query;
 use crate::store::{self};
 use crate::wire::links::backlinks_to_wire_json;
+use crate::wire::search::Fields;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{tool, tool_router};
 
@@ -175,11 +176,7 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
         mut p: SearchParams,
         reader: crate::store::audience::Reader,
     ) -> crate::error::Result<String> {
-        let fields = Fields::selection(
-            std::mem::take(&mut p.fields)
-                .into_iter()
-                .map(FieldParam::to_field),
-        );
+        let fields = Fields::selection(std::mem::take(&mut p.fields));
         let wants_usage = fields.wants_usage();
         let log_query = p.query.clone();
         let expand = p.expand.unwrap_or(0);

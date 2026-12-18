@@ -51,7 +51,8 @@ pub fn assign(conn: &Connection, key: &str, actor: &str, to: &str, force: bool) 
     let actor_owns = pen::owner(conn, Some(actor))?
         .ok_or_else(|| Error::Invalid(format!("no pen named {actor}")))?;
     let root = crate::store::sudo::live(conn, actor, "estate")?.is_some();
-    if actor_owns != to_id && !root && !pen::is_below(conn, actor_id, to_id)? {
+    let tree = pen::PenTree::new(conn);
+    if actor_owns != to_id && !root && !tree.is_below(actor_id, to_id)? {
         return Err(Error::Invalid(format!(
             "{actor} may assign only to itself or its own subtree; assigning to {to} needs a live \
              borrow of estate"
@@ -69,7 +70,7 @@ pub fn assign(conn: &Connection, key: &str, actor: &str, to: &str, force: bool) 
         if owner_id == to_id {
             return Ok(());
         }
-        if !root && !pen::is_below(conn, actor_id, owner_id)? {
+        if !root && !tree.is_below(actor_id, owner_id)? {
             return Err(Error::Invalid(format!(
                 "{actor} may not reassign {key}: only an ancestor of its owner may take an owned row"
             )));
@@ -105,8 +106,9 @@ pub fn disclaim(conn: &Connection, key: &str, pen: &str, publish: bool) -> Resul
         )
         .optional()?
         .flatten();
+    let tree = pen::PenTree::new(conn);
     let allowed = match owner_id {
-        Some(id) => who == id || pen::is_below(conn, who, id)?,
+        Some(id) => who == id || tree.is_below(who, id)?,
         None => true,
     };
     if !allowed {
@@ -251,12 +253,9 @@ pub fn whois(conn: &Connection, viewer: &str, name: &str) -> Result<Whois> {
     let Some((id, stored_name, kind, parent_id, created, ceased)) = row else {
         return Err(Error::Invalid(format!("no pen named {name}")));
     };
+    let tree = pen::PenTree::new(conn);
     let parent = match parent_id {
-        Some(pid) => Some(conn.query_row(
-            "SELECT name FROM pen WHERE id = ?1",
-            params![pid],
-            |r| r.get(0),
-        )?),
+        Some(pid) => tree.name_of(pid)?,
         None => None,
     };
     let owns: i64 = conn.query_row(
@@ -264,16 +263,15 @@ pub fn whois(conn: &Connection, viewer: &str, name: &str) -> Result<Whois> {
         params![id],
         |r| r.get(0),
     )?;
-    let descendants: i64 = conn.query_row(
-        "WITH RECURSIVE sub(id) AS (
-             SELECT id FROM pen WHERE parent_id = ?1
-             UNION
-             SELECT c.id FROM pen c JOIN sub s ON c.parent_id = s.id
-         )
-         SELECT count(*) FROM sub",
-        params![id],
-        |r| r.get(0),
-    )?;
+    let descendants = tree
+        .descendants(&pen::Row {
+            id,
+            name: stored_name.clone(),
+            kind: kind.clone(),
+            parent: parent_id,
+            ceased: ceased.clone(),
+        })?
+        .len() as i64;
     Ok(Whois {
         name: stored_name.clone(),
         kind,
@@ -402,7 +400,7 @@ pub fn may_act_as(conn: &Connection, proven: &str, claimed: &str) -> Result<()> 
             "{claimed} has been retired: a ceased pen cannot be credited for new work"
         )));
     }
-    if !pen::is_below(conn, proven_id, claimed_id)? {
+    if !pen::PenTree::new(conn).is_below(proven_id, claimed_id)? {
         return Err(Error::Invalid(format!(
             "{proven} may not write as {claimed}: a pen credits itself or its own subtree, never a \
              peer and never an ancestor"
@@ -420,13 +418,10 @@ pub fn may_act_as(conn: &Connection, proven: &str, claimed: &str) -> Result<()> 
 pub fn retire_preview(conn: &Connection, pen: &str) -> Result<RetirePreview> {
     let pen::Row {
         id,
+        name: stored,
         parent: parent_id,
         ..
     } = pen::row(conn, pen)?;
-    let stored: String =
-        conn.query_row("SELECT name FROM pen WHERE id = ?1", params![id], |r| {
-            r.get(0)
-        })?;
     let rows: i64 = conn.query_row(
         "SELECT count(*) FROM memory WHERE owner = ?1",
         params![id],
@@ -437,12 +432,8 @@ pub fn retire_preview(conn: &Connection, pen: &str) -> Result<RetirePreview> {
         params![id, audience::PUBLIC],
         |r| r.get(0),
     )?;
-    let parent: Option<String> = match parent_id {
-        Some(pid) => conn
-            .query_row("SELECT name FROM pen WHERE id = ?1", params![pid], |r| {
-                r.get(0)
-            })
-            .optional()?,
+    let parent = match parent_id {
+        Some(pid) => pen::PenTree::new(conn).name_of(pid)?,
         None => None,
     };
     Ok(RetirePreview {
@@ -509,7 +500,7 @@ fn authorize_retire(conn: &Connection, pen: &str, caller: &str) -> Result<(i64, 
             "{pen} is a root pen and is not retirable: the estate's own standing changes by configuration, not by an API call"
         )));
     };
-    if !(caller_id == parent_id || pen::is_below(conn, caller_id, parent_id)?) {
+    if !(caller_id == parent_id || pen::PenTree::new(conn).is_below(caller_id, parent_id)?) {
         return Err(Error::Invalid(format!(
             "{caller} may not retire {pen}: only an ancestor may"
         )));

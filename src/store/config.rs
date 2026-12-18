@@ -296,17 +296,9 @@ fn may_address(conn: &Connection, reader: &Reader, name: &str) -> Result<bool> {
     if me.eq_ignore_ascii_case(name) {
         return Ok(true);
     }
-    let above: bool = conn.query_row(
-        "WITH RECURSIVE up(id, parent_id) AS (
-             SELECT id, parent_id FROM pen WHERE lower(name) = lower(?1)
-             UNION
-             SELECT p.id, p.parent_id FROM pen p JOIN up u ON p.id = u.parent_id
-         )
-         SELECT EXISTS(
-             SELECT 1 FROM pen p JOIN up u ON p.id = u.id WHERE lower(p.name) = lower(?2)
-         )",
-        params![name, me],
-        |r| r.get(0),
-    )?;
-    Ok(above)
+    let (Ok(target), Ok(source)) = (pen::row(conn, name), pen::row(conn, me)) else {
+        return Ok(false);
+    };
+    let tree = pen::PenTree::new(conn);
+    Ok(source.id == target.id || tree.is_below(source.id, target.id)?)
 }

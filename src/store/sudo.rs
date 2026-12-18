@@ -76,7 +76,7 @@ pub fn lend(conn: &Connection, powerful: &str, weak: &str, secs: i64) -> Result<
              nobody"
         )));
     }
-    if !pen::is_below(conn, p, w)? {
+    if !pen::PenTree::new(conn).is_below(p, w)? {
         return Err(Error::Invalid(format!(
             "{weak} is not a descendant of {powerful}: authority is lent DOWN, never sideways or up"
         )));
@@ -204,7 +204,7 @@ pub fn pass(conn: &Connection, weak: &str, powerful: &str, to: &str, secs: i64) 
             "a session cannot be passed to the pen that already holds it".into(),
         ));
     }
-    if !pen::is_below(conn, weak_id, to_id)? {
+    if !pen::PenTree::new(conn).is_below(weak_id, to_id)? {
         return Err(Error::Invalid(format!(
             "{to} is not a descendant of {weak}: a session may be passed DOWN, never sideways or up"
         )));
@@ -276,7 +276,7 @@ pub fn live(conn: &Connection, weak: &str, powerful: &str) -> Result<Option<Sess
 pub fn release_by(conn: &Connection, caller: &str, weak: &str, powerful: &str) -> Result<usize> {
     let caller_id = pen::require(conn, caller)?;
     let weak_id = pen::require(conn, weak)?;
-    if caller_id != weak_id && !pen::is_below(conn, caller_id, weak_id)? {
+    if caller_id != weak_id && !pen::PenTree::new(conn).is_below(caller_id, weak_id)? {
         return Err(Error::Invalid(format!(
             "{caller} may not end {weak}'s session: only that pen or one of its ancestors may"
         )));
@@ -352,7 +352,7 @@ pub fn reachable(conn: &Connection, weak: &str) -> Result<Vec<(i64, String, Stri
             Ok(v) => v.id,
             Err(_) => return Ok(out),
         };
-        if s.source == "lend" && !pen::is_below(conn, pid, wid)? {
+        if s.source == "lend" && !pen::PenTree::new(conn).is_below(pid, wid)? {
             tracing::warn!(
                 weak = %weak,
                 powerful = %s.powerful,

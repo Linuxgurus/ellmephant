@@ -1,6 +1,8 @@
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::Connection;
 
 use crate::error::{Error, Result};
+
+use super::pen;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -83,25 +85,14 @@ pub fn render(steps: &[Step]) -> String {
 }
 
 fn ancestry(conn: &Connection, name: &str) -> Result<Vec<String>> {
-    let mut out = Vec::new();
-    let mut cur = name.to_string();
-    for _ in 0..64 {
-        let parent: Option<String> = conn
-            .query_row(
-                "SELECT p.name FROM pen c JOIN pen p ON p.id = c.parent_id WHERE lower(c.name) = lower(?1)",
-                params![cur],
-                |r| r.get(0),
-            )
-            .optional()?;
-        match parent {
-            Some(p) => {
-                out.push(p.clone());
-                cur = p;
-            }
-            None => break,
-        }
-    }
-    Ok(out)
+    let Some(row) = pen::find(conn, name)? else {
+        return Ok(Vec::new());
+    };
+    Ok(pen::PenTree::new(conn)
+        .ancestors(&row)?
+        .into_iter()
+        .map(|r| r.name)
+        .collect())
 }
 
 pub fn relation(conn: &Connection, from: &str, to: &str) -> Result<Option<Kin>> {
@@ -133,24 +124,9 @@ pub fn relation(conn: &Connection, from: &str, to: &str) -> Result<Option<Kin>> 
         }
     };
 
-    let mut down = 0usize;
-    let mut cur = fold(to);
-    while cur != lca {
-        let parent: Option<String> = conn
-            .query_row(
-                "SELECT p.name FROM pen c JOIN pen p ON p.id = c.parent_id WHERE lower(c.name) = lower(?1)",
-                params![cur],
-                |r| r.get(0),
-            )
-            .optional()?;
-        match parent {
-            Some(p) => {
-                down += 1;
-                cur = fold(&p);
-            }
-            None => return Ok(None),
-        }
-    }
+    let Some(down) = theirs.iter().position(|name| *name == lca) else {
+        return Ok(None);
+    };
 
     let mut steps = Vec::new();
     match (up_to_lca, down) {

@@ -161,22 +161,17 @@ impl Reader {
             return self;
         };
         let name = p.strip_prefix(PEN).unwrap_or(&p).to_string();
-        let sql = "WITH RECURSIVE up(id, parent_id) AS (
-                       SELECT id, parent_id FROM pen WHERE lower(name) = lower(?1)
-                       UNION
-                       SELECT p.id, p.parent_id FROM pen p JOIN up u ON p.id = u.parent_id
-                   )
-                   SELECT DISTINCT 'subtree:' || lower(p.name) FROM pen p JOIN up u ON p.id = u.id";
-        let Ok(mut stmt) = conn.prepare(sql) else {
+        let Ok(Some(row)) = crate::store::pen::find(conn, &name) else {
             return self;
         };
-        let Ok(rows) = stmt.query_map(rusqlite::params![name], |r| r.get::<_, String>(0)) else {
+        let Ok(ancestors) = crate::store::pen::PenTree::new(conn).ancestors(&row) else {
             return self;
         };
-        for row in rows.flatten() {
-            if !self.extra.contains(&row) {
-                self.own_subtree.push(row.clone());
-                self.extra.push(row);
+        for row in std::iter::once(row).chain(ancestors) {
+            let token = format!("{SUBTREE}{}", row.name.to_ascii_lowercase());
+            if !self.extra.contains(&token) {
+                self.own_subtree.push(token.clone());
+                self.extra.push(token);
             }
         }
         self
@@ -200,32 +195,21 @@ impl Reader {
                 self.borrowed_pens.push(bare.clone());
                 self.borrowed.push(token);
             }
-            let parentless: Option<bool> = conn
-                .query_row(
-                    "SELECT parent_id IS NULL FROM pen WHERE id = ?1",
-                    rusqlite::params![pid],
-                    |r| r.get(0),
-                )
-                .ok();
-            if parentless == Some(true) {
+            let Ok(row) = crate::store::pen::by_id(conn, pid) else {
+                continue;
+            };
+            if row.parent.is_none() {
                 self.root = true;
             }
-            let sql = "WITH RECURSIVE up(id, parent_id) AS (
-                           SELECT id, parent_id FROM pen WHERE id = ?1
-                           UNION
-                           SELECT p.id, p.parent_id FROM pen p JOIN up u ON p.id = u.parent_id
-                       )
-                       SELECT DISTINCT lower(p.name) FROM pen p JOIN up u ON p.id = u.id";
-            if let Ok(mut stmt) = conn.prepare(sql)
-                && let Ok(rows) = stmt.query_map(rusqlite::params![pid], |r| r.get::<_, String>(0))
-            {
-                for row in rows.flatten() {
-                    let t = format!("{SUBTREE}{row}");
-                    if !self.extra.contains(&t) {
-                        self.extra.push(t.clone());
-                        if !self.borrowed.contains(&t) {
-                            self.borrowed.push(t);
-                        }
+            let Ok(ancestors) = crate::store::pen::PenTree::new(conn).ancestors(&row) else {
+                continue;
+            };
+            for row in std::iter::once(row).chain(ancestors) {
+                let t = format!("{SUBTREE}{}", row.name.to_ascii_lowercase());
+                if !self.extra.contains(&t) {
+                    self.extra.push(t.clone());
+                    if !self.borrowed.contains(&t) {
+                        self.borrowed.push(t);
                     }
                 }
             }

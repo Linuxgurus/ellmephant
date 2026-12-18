@@ -323,6 +323,7 @@ pub async fn upvote(
 ) -> ApiResult<Response> {
     let json = Params::parse(raw.as_deref()).json();
     let scope = authorize(&state, &headers, json)?;
+    proven_pen(&caller, json)?;
     let body = match json_body(&headers, body).await {
         Ok(b) => b,
         Err(e) => return Err(ApiError::bad(json, e)),

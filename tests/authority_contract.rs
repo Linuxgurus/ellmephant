@@ -358,6 +358,14 @@ fn cases() -> Vec<Case> {
             content_type: None,
             body: "",
         },
+        Case {
+            tool: "memory_upvote",
+            args: serde_json::json!({ "keys": "alpha" }),
+            method: || Method::POST,
+            uri: "/memory/alpha/upvote",
+            content_type: None,
+            body: "",
+        },
     ]
 }
 

@@ -3,12 +3,23 @@ use super::*;
 pub async fn mail_send(
     State(state): State<HttpState>,
     server: Server,
+    caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
     headers: HeaderMap,
     body: Body,
 ) -> ApiResult<Response> {
     let json = Params::parse(raw.as_deref()).json();
     let scope = authorize(&state, &headers, json)?;
+    // ★ THE CALLER IS PROVEN THE SAME WAY AS mail_inbox (soma/ellmephant#330): the body's `sender`
+    // is only a claim, never the identity stamp. A differing sender needs a live grant, checked in
+    // the store by `may_send_as`, or it is refused with the same sentence the MCP door gives.
+    let proven = caller
+        .pen_or(
+            "refused: sending mail needs a proven pen — send `X-Stet-From` and `X-Stet-Auth` \
+             (a body `sender` is a claim, not a proof)",
+        )
+        .map(ToString::to_string)
+        .map_err(|r| refusal_response(json, r, StatusCode::FORBIDDEN))?;
     let doc = match json_body(&headers, body).await {
         Ok(Some(v)) => v,
         Ok(None) => return Err(ApiError::bad(json, "a JSON body is required")),
@@ -28,7 +39,7 @@ pub async fn mail_send(
     let to = recipient.clone();
     match server
         .with_store("mail_send", move |s| {
-            s.mail_send(&sender, &sender, &recipient, &subject, &letter, &encoding)
+            s.mail_send(&proven, &sender, &recipient, &subject, &letter, &encoding)
         })
         .await
     {

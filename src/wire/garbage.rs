@@ -1,37 +1,70 @@
+use serde::Serialize;
+
 use crate::error::Result;
-use crate::store::garbage::Report;
+use crate::store::garbage::{Components, Evidence, Report};
+
+#[derive(Serialize)]
+struct GarbageRow<'a>(
+    &'a str,
+    &'a str,
+    &'a str,
+    f64,
+    &'a str,
+    &'a str,
+    &'a Components,
+    &'a Option<Evidence>,
+);
+
+#[derive(Serialize)]
+struct GarbageEnvelope<'a> {
+    scope: &'a str,
+    scope_note: &'a str,
+    total: usize,
+    returned: usize,
+    limit: usize,
+    include_protected: bool,
+    include_text_classes: bool,
+    cols: &'static [&'static str],
+    rows: crate::wire::Rows<GarbageRow<'a>>,
+}
 
 /// Rows, not prose: the score and each component are visible so the ranking can be argued with.
 /// `evidence` is one JSON object per row (or `null` when the caller asked for none).
 pub fn to_wire_json(report: &Report) -> Result<String> {
-    let rows: Vec<serde_json::Value> = report
+    let rows = report
         .rows
         .iter()
         .map(|r| {
-            serde_json::json!([
+            GarbageRow(
                 r.class,
-                r.key,
-                r.title,
+                &r.key,
+                &r.title,
                 r.score,
-                r.reason,
+                &r.reason,
                 r.likely_verb,
-                r.components,
-                r.evidence,
-            ])
+                &r.components,
+                &r.evidence,
+            )
         })
         .collect();
-    Ok(format!(
-        "{{\"scope\":\"{}\",\"scope_note\":{},\"total\":{},\"returned\":{},\"limit\":{},\
-         \"include_protected\":{},\"include_text_classes\":{},\
-         \"cols\":[\"class\",\"key\",\"title\",\"score\",\"reason\",\"likely_verb\",\"components\",\"evidence\"],\
-         \"rows\":{}}}",
-        report.scope,
-        serde_json::to_string(report.scope_note)?,
-        report.total,
-        report.returned,
-        report.limit,
-        report.include_protected,
-        report.include_text_classes,
-        crate::wire::rows_array(&rows)
-    ))
+    crate::wire::to_json(&GarbageEnvelope {
+        scope: report.scope,
+        scope_note: report.scope_note,
+        total: report.total,
+        returned: report.returned,
+        limit: report.limit,
+        include_protected: report.include_protected,
+        include_text_classes: report.include_text_classes,
+        cols: &[
+            "class",
+            "key",
+            "title",
+            "score",
+            "reason",
+            "likely_verb",
+            "components",
+            "evidence",
+        ],
+        rows: crate::wire::Rows::new(rows),
+    })
 }

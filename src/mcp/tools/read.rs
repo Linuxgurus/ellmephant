@@ -385,7 +385,7 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
             withheld = audit.withheld.as_ref().map(|w| w.len()).unwrap_or_default(),
             "dangling edges"
         );
-        Ok(crate::wire::links::dangling_to_wire_json(&audit))
+        crate::wire::links::dangling_to_wire_json(&audit).map_err(|e| e.to_string())
     }
 
     #[tool(

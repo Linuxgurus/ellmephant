@@ -1,3 +1,5 @@
+use serde::Serialize;
+
 use crate::error::Result;
 use crate::store::dupes::{DupePair, MergePlan};
 
@@ -10,46 +12,74 @@ use crate::store::dupes::{DupePair, MergePlan};
 /// dangling `see_also`, which is honest (the note does not exist here) rather than hidden.
 pub const ADJUDICATION_KEY: &str = "dupes-class-is-a-body-distance-hint-not-a-verdict";
 
+#[derive(Serialize)]
+struct PlanRow<'a>(&'a str, &'a str, &'a str);
+
+#[derive(Serialize)]
+struct RefusalRow<'a>(&'a str, &'a str, &'static str, &'a str);
+
+#[derive(Serialize)]
+struct PlanEnvelope<'a> {
+    cols: &'static [&'static str],
+    count: usize,
+    plan: crate::wire::Rows<PlanRow<'a>>,
+    refused_cols: &'static [&'static str],
+    refused_count: usize,
+    refused: crate::wire::Rows<RefusalRow<'a>>,
+    see_also: &'static str,
+}
+
 pub fn plan_to_wire_json(plan: &MergePlan) -> Result<String> {
-    let steps: Vec<serde_json::Value> = plan
+    let steps = plan
         .steps
         .iter()
-        .map(|e| serde_json::json!([e.keep, e.absorb, e.reason]))
+        .map(|e| PlanRow(&e.keep, &e.absorb, &e.reason))
         .collect();
-    let refused: Vec<serde_json::Value> = plan
+    let refused = plan
         .refused
         .iter()
-        .map(|r| serde_json::json!([r.key_a, r.key_b, r.class.as_str(), r.reason]))
+        .map(|r| RefusalRow(&r.key_a, &r.key_b, r.class.as_str(), &r.reason))
         .collect();
-    Ok(format!(
-        "{{\"cols\":[\"keep\",\"absorb\",\"reason\"],\"count\":{},\"plan\":{},\
-         \"refused_cols\":[\"key_a\",\"key_b\",\"class\",\"reason\"],\"refused_count\":{},\
-         \"refused\":{},\"see_also\":\"{ADJUDICATION_KEY}\"}}",
-        plan.steps.len(),
-        crate::wire::rows_array(&steps),
-        plan.refused.len(),
-        crate::wire::rows_array(&refused)
-    ))
+    crate::wire::to_json(&PlanEnvelope {
+        cols: &["keep", "absorb", "reason"],
+        count: plan.steps.len(),
+        plan: crate::wire::Rows::new(steps),
+        refused_cols: &["key_a", "key_b", "class", "reason"],
+        refused_count: plan.refused.len(),
+        refused: crate::wire::Rows::new(refused),
+        see_also: ADJUDICATION_KEY,
+    })
+}
+
+#[derive(Serialize)]
+struct PairRow<'a>(&'a str, &'a str, &'a str, &'a str, f64, &'static str);
+
+#[derive(Serialize)]
+struct PairsEnvelope<'a> {
+    cols: &'static [&'static str],
+    count: usize,
+    pairs: crate::wire::Rows<PairRow<'a>>,
+    see_also: &'static str,
 }
 
 pub fn to_wire_json(pairs: &[DupePair]) -> Result<String> {
-    let rows: Vec<serde_json::Value> = pairs
+    let rows = pairs
         .iter()
         .map(|p| {
-            serde_json::json!([
-                p.key_a,
-                p.title_a,
-                p.key_b,
-                p.title_b,
-                ((p.distance as f64) * 10_000.0).round() / 10_000.0,
-                p.class.as_str()
-            ])
+            PairRow(
+                &p.key_a,
+                &p.title_a,
+                &p.key_b,
+                &p.title_b,
+                crate::wire::wire_distance(p.distance),
+                p.class.as_str(),
+            )
         })
         .collect();
-    Ok(format!(
-        "{{\"cols\":[\"key_a\",\"title_a\",\"key_b\",\"title_b\",\"distance\",\"class\"],\
-         \"count\":{},\"pairs\":{},\"see_also\":\"{ADJUDICATION_KEY}\"}}",
-        pairs.len(),
-        crate::wire::rows_array(&rows)
-    ))
+    crate::wire::to_json(&PairsEnvelope {
+        cols: &["key_a", "title_a", "key_b", "title_b", "distance", "class"],
+        count: pairs.len(),
+        pairs: crate::wire::Rows::new(rows),
+        see_also: ADJUDICATION_KEY,
+    })
 }

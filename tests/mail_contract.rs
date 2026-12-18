@@ -421,3 +421,149 @@ async fn an_unproven_reader_is_refused_on_both_doors() {
         "MCP refused, but not at the identity gate: {mcp_body}"
     );
 }
+
+#[tokio::test]
+async fn an_unproven_http_caller_cannot_send_as_any_pen() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_secret, other_secret) = provision(dir.path());
+    let (app, mcp) = doors(dir.path());
+
+    let spoof = serde_json::json!({
+        "sender": PEN, "recipient": OTHER, "subject": "spoof", "body": "as someone else",
+    })
+    .to_string();
+
+    // The write token alone is not a pen: no X-Stet-From/X-Stet-Auth means no proven sender.
+    let (status, body) = request(
+        &app,
+        Method::POST,
+        "/mail?format=json",
+        None,
+        Some("application/json"),
+        &spoof,
+    )
+    .await;
+    assert!(
+        status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN,
+        "token-only HTTP caller refused with {status}: {body}"
+    );
+
+    // A proven pen still cannot claim another pen's name without a grant.
+    let (status, body) = request(
+        &app,
+        Method::POST,
+        "/mail?format=json",
+        Some((OTHER, &other_secret)),
+        Some("application/json"),
+        &spoof,
+    )
+    .await;
+    assert!(
+        !status.is_success(),
+        "HTTP accepted a forged sender with {status}: {body}"
+    );
+    assert!(body.contains("may not send as"), "{body}");
+
+    let mcp_err = mcp_call(
+        mcp,
+        Some(OTHER),
+        "mail_send",
+        serde_json::json!({
+            "sender": PEN, "recipient": OTHER, "subject": "spoof", "body": "as someone else",
+        }),
+    )
+    .await
+    .expect_err("MCP accepted a forged sender");
+    assert!(
+        mcp_err.contains("may not send as"),
+        "MCP refused with a different sentence: {mcp_err}"
+    );
+}
+
+#[tokio::test]
+async fn http_mail_send_stamps_the_proven_pen_and_a_granted_surrogate_says_who_typed_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (secret, other_secret) = provision(dir.path());
+    let (app, _mcp) = doors(dir.path());
+
+    // Own name: asserted_by is the proven caller.
+    let own = serde_json::json!({
+        "sender": OTHER, "recipient": PEN, "subject": "mine", "body": "hello",
+    })
+    .to_string();
+    let (status, out) = request(
+        &app,
+        Method::POST,
+        "/mail?format=json",
+        Some((OTHER, &other_secret)),
+        Some("application/json"),
+        &own,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "own letter: {out}");
+    let own_seq = serde_json::from_str::<serde_json::Value>(&out).expect("json")["seq"]
+        .as_i64()
+        .expect("seq");
+    let conn = ellmephant::db::open(&Paths::from_root(dir.path())).expect("open");
+    let (asserted, sent_under): (String, Option<String>) = conn
+        .query_row(
+            "SELECT asserted_by, sent_under FROM mail WHERE seq = ?1",
+            [own_seq],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("row");
+    assert_eq!(asserted, OTHER, "asserted_by is the proven pen");
+    assert!(sent_under.is_none(), "no delegation on an own-name letter");
+
+    // PEN grants its name to OTHER; the surrogate path still works over HTTP and records who typed.
+    let grant_body = serde_json::json!({
+        "grantor": PEN, "surrogate": OTHER, "note": "test over http",
+    })
+    .to_string();
+    let (status, grant) = request(
+        &app,
+        Method::POST,
+        "/mail/surrogate/grant?format=json",
+        Some((PEN, &secret)),
+        Some("application/json"),
+        &grant_body,
+    )
+    .await;
+    assert!(status.is_success(), "grant: {status} {grant}");
+    let granted_at = serde_json::from_str::<serde_json::Value>(&grant).expect("json")["granted_at"]
+        .as_str()
+        .expect("granted_at")
+        .to_string();
+
+    let delegated = serde_json::json!({
+        "sender": PEN, "recipient": OTHER, "subject": "delegated", "body": "typed by other",
+    })
+    .to_string();
+    let (status, out) = request(
+        &app,
+        Method::POST,
+        "/mail?format=json",
+        Some((OTHER, &other_secret)),
+        Some("application/json"),
+        &delegated,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "surrogate letter: {out}");
+    let letter: serde_json::Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(letter["sender"], PEN, "the letter is from the grantor");
+    assert_eq!(letter["sent_by"], OTHER, "and says who typed it");
+    let seq = letter["seq"].as_i64().expect("seq");
+    let (asserted, sent_under): (String, Option<String>) = conn
+        .query_row(
+            "SELECT asserted_by, sent_under FROM mail WHERE seq = ?1",
+            [seq],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("row");
+    assert_eq!(asserted, OTHER, "asserted_by stays the proven caller");
+    assert_eq!(
+        sent_under.as_deref(),
+        Some(granted_at.as_str()),
+        "the letter names the grant that authorised it"
+    );
+}

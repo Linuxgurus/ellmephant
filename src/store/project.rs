@@ -451,16 +451,7 @@ pub fn get(conn: &Connection, key: &str) -> Result<Option<Project>> {
         .optional()?)
 }
 
-pub fn preload(conn: &Connection, key: &str, hydrate: Hydrate) -> Result<Vec<Ref>> {
-    preload_seen(
-        conn,
-        key,
-        hydrate,
-        &crate::store::audience::Reader::everything(),
-    )
-}
-
-pub fn preload_seen(
+pub fn preload(
     conn: &Connection,
     key: &str,
     hydrate: Hydrate,
@@ -479,29 +470,48 @@ pub fn preload_seen(
     }
     let placeholders = vec!["?"; keys.len()].join(",");
     let mut stmt = conn.prepare(&format!(
-        "SELECT key, title, body, audience FROM memory WHERE key IN ({placeholders})"
+        "SELECT key, title, body, audience, keep_until FROM memory WHERE key IN ({placeholders})"
     ))?;
-    let rows: HashMap<String, (String, String, String)> = stmt
+    let rows: HashMap<String, (String, String, String, Option<String>)> = stmt
         .query_map(rusqlite::params_from_iter(keys.iter()), |r| {
-            Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))
+            Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
         })?
         .collect::<rusqlite::Result<HashMap<_, _>>>()?;
-    Ok(keys
-        .into_iter()
-        .filter_map(|key| match rows.get(&key) {
-            Some((_, _, audience)) if !reader.sees(audience) => None,
-            Some((title, body, _)) => Some(Ref {
-                key,
-                title: Some(title.clone()),
-                body: hydrate.body(body),
-            }),
-            None => Some(Ref {
-                key,
-                title: None,
-                body: None,
-            }),
-        })
-        .collect())
+    let resolver = crate::store::visibility::AudienceResolver::new(reader);
+    let now = crate::store::clock::now(conn)?;
+    let mut out = Vec::new();
+    for key in keys {
+        match rows.get(&key) {
+            Some((title, body, audience, keep_until)) => {
+                let row = crate::store::visibility::AudienceRow {
+                    audience: audience.clone(),
+                    keep_until: keep_until.clone(),
+                };
+                if resolver.sees(&row, &now) {
+                    out.push(Ref {
+                        key,
+                        title: Some(title.clone()),
+                        body: hydrate.body(body),
+                    });
+                }
+            }
+            None => {
+                // A deleted preload target still shows up unresolved unless its newest
+                // version snapshot is addressed to someone else.
+                if let Some(row) = resolver.row(conn, &key)?
+                    && !resolver.sees(&row, &now)
+                {
+                    continue;
+                }
+                out.push(Ref {
+                    key,
+                    title: None,
+                    body: None,
+                });
+            }
+        }
+    }
+    Ok(out)
 }
 
 pub fn repoint_preload(conn: &Connection, from: &str, into: &str) -> Result<usize> {
@@ -534,16 +544,7 @@ pub fn repoint_preload(conn: &Connection, from: &str, into: &str) -> Result<usiz
     Ok(changed)
 }
 
-pub fn view(conn: &Connection, key: &str, hydrate: Hydrate) -> Result<Option<View>> {
-    view_seen(
-        conn,
-        key,
-        hydrate,
-        &crate::store::audience::Reader::everything(),
-    )
-}
-
-pub fn view_seen(
+pub fn view(
     conn: &Connection,
     key: &str,
     hydrate: Hydrate,
@@ -553,7 +554,7 @@ pub fn view_seen(
         return Ok(None);
     };
     Ok(Some(View {
-        preload: preload_seen(conn, &project.key, hydrate, reader)?,
+        preload: preload(conn, &project.key, hydrate, reader)?,
         project,
     }))
 }

@@ -94,7 +94,7 @@ fn percent(part: i64, whole: i64) -> Option<f64> {
 }
 
 pub fn compute_seen(conn: &Connection, reader: &Reader) -> Result<Health> {
-    let s = stats::compute_seen(conn, reader)?;
+    let s = stats::compute(conn, reader)?;
     let measures = measure(conn, reader, s.oldest.as_deref())?;
     let rates = rates(&measures, &s);
     let dup_pairs: Option<i64> = None;

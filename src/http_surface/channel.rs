@@ -10,25 +10,22 @@ pub async fn channel_list(
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
     let json = Params::parse(raw.as_deref()).json();
+    let reader = reader_from(&caller);
     let pen = proven(&caller);
     let caller = pen.clone();
     let out = server
-        .with_read(
-            "channel_list",
-            crate::store::audience::Reader::everything(),
-            move |s| {
-                let channels = s.channels()?;
-                let unread = match caller.as_deref() {
-                    Some(p) => s.channel_unread(p)?,
-                    None => Vec::new(),
-                };
-                let breach = match caller.as_deref() {
-                    Some(p) => s.channel_breach(p)?,
-                    None => None,
-                };
-                Ok((channels, unread, breach))
-            },
-        )
+        .with_read("channel_list", reader, move |s| {
+            let channels = s.channels()?;
+            let unread = match caller.as_deref() {
+                Some(p) => s.channel_unread(p)?,
+                None => Vec::new(),
+            };
+            let breach = match caller.as_deref() {
+                Some(p) => s.channel_breach(p)?,
+                None => None,
+            };
+            Ok((channels, unread, breach))
+        })
         .await;
     match out {
         Ok((channels, unread, breach)) => present(
@@ -84,11 +81,9 @@ pub async fn channel_history(
         .unwrap_or(50);
     let key = channel.clone();
     match server
-        .with_read(
-            "channel_history",
-            crate::store::audience::Reader::everything(),
-            move |s| s.channel_history(&key, since, limit),
-        )
+        .with_read("channel_history", reader_from(&caller), move |s| {
+            s.channel_history(&key, since, limit)
+        })
         .await
     {
         Ok(rows) => present(
@@ -132,11 +127,9 @@ pub async fn channel_breach(
     };
     let who = pen.clone();
     match server
-        .with_read(
-            "channel_breach",
-            crate::store::audience::Reader::everything(),
-            move |s| s.channel_breach(&who),
-        )
+        .with_read("channel_breach", reader_from(&caller), move |s| {
+            s.channel_breach(&who)
+        })
         .await
     {
         Ok(found) => present(
@@ -371,11 +364,9 @@ pub async fn channel_wait(
         None => {
             let who = pen.clone();
             match server
-                .with_read(
-                    "channel_wait",
-                    crate::store::audience::Reader::everything(),
-                    move |s| s.channel_head(&who),
-                )
+                .with_read("channel_wait", reader_from(&caller), move |s| {
+                    s.channel_head(&who)
+                })
                 .await
             {
                 Ok(head) => head,
@@ -392,11 +383,9 @@ pub async fn channel_wait(
     loop {
         let who = pen.clone();
         let rows = match server
-            .with_read(
-                "channel_wait",
-                crate::store::audience::Reader::everything(),
-                move |s| s.channel_since(&who, after, 200),
-            )
+            .with_read("channel_wait", reader_from(&caller), move |s| {
+                s.channel_since(&who, after, 200)
+            })
             .await
         {
             Ok(rows) => rows,
@@ -438,11 +427,9 @@ pub async fn channel_members(
     proven_pen(&caller, json)?;
     let key = channel.clone();
     match server
-        .with_read(
-            "channel_members",
-            crate::store::audience::Reader::everything(),
-            move |s| s.channel_members(&key),
-        )
+        .with_read("channel_members", reader_from(&caller), move |s| {
+            s.channel_members(&key)
+        })
         .await
     {
         Ok(rows) => present(
@@ -571,11 +558,9 @@ pub async fn channel_events(
     proven_pen(&caller, json)?;
     let key = channel.clone();
     match server
-        .with_read(
-            "channel_events",
-            crate::store::audience::Reader::everything(),
-            move |s| s.channel_events(&key),
-        )
+        .with_read("channel_events", reader_from(&caller), move |s| {
+            s.channel_events(&key)
+        })
         .await
     {
         Ok(rows) => present(

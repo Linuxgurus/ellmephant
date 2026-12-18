@@ -30,11 +30,7 @@ pub fn decode(raw: &str) -> Vec<String> {
     codec::split(raw)
 }
 
-pub fn keys_with(conn: &Connection, tag: &str) -> Result<Vec<(String, String)>> {
-    keys_with_seen(conn, tag, &crate::store::audience::Reader::everything())
-}
-
-pub fn keys_with_seen(
+pub fn keys_with(
     conn: &Connection,
     tag: &str,
     reader: &crate::store::audience::Reader,
@@ -63,11 +59,7 @@ pub fn keys_with_seen(
     Ok(out)
 }
 
-pub fn list(conn: &Connection) -> Result<Vec<(String, i64)>> {
-    list_seen(conn, &crate::store::audience::Reader::everything())
-}
-
-pub fn list_seen(
+pub fn list(
     conn: &Connection,
     reader: &crate::store::audience::Reader,
 ) -> Result<Vec<(String, i64)>> {

@@ -3,6 +3,7 @@ mod common;
 use common::temp_store;
 use ellmephant::db;
 use ellmephant::embed::{HashEmbedder, VecSpec};
+use ellmephant::store::audience::Reader;
 use ellmephant::store::links;
 use ellmephant::store::project;
 use ellmephant::store::{self, Memory};
@@ -350,7 +351,8 @@ fn preload_is_ordered_and_replaced_wholesale() {
     let preload = vec!["c".to_string(), "a".to_string(), "b".to_string()];
     project::upsert(&conn, &project_fixture("chronos"), Some(&preload)).expect("set preload");
 
-    let refs = project::preload(&conn, &key, project::Hydrate::None).unwrap();
+    let refs =
+        project::preload(&conn, &key, project::Hydrate::None, &Reader::everything()).unwrap();
     let keys: Vec<&str> = refs.iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, vec!["c", "a", "b"], "the ORDER is the point");
     assert!(refs.iter().all(|r| r.title.is_some()), "titles hydrate");
@@ -369,7 +371,7 @@ fn preload_is_ordered_and_replaced_wholesale() {
 
     project::upsert(&conn, &project_fixture("chronos"), Some(&["b".to_string()])).expect("replace");
     assert_eq!(
-        project::preload(&conn, &key, project::Hydrate::None)
+        project::preload(&conn, &key, project::Hydrate::None, &Reader::everything())
             .unwrap()
             .len(),
         1
@@ -377,7 +379,7 @@ fn preload_is_ordered_and_replaced_wholesale() {
 
     project::upsert(&conn, &project_fixture("chronos"), None).expect("touch");
     assert_eq!(
-        project::preload(&conn, &key, project::Hydrate::None)
+        project::preload(&conn, &key, project::Hydrate::None, &Reader::everything())
             .unwrap()
             .len(),
         1,
@@ -402,7 +404,8 @@ fn preload_survives_a_reopen_in_order() {
     drop(conn);
 
     let conn = db::open(&paths).expect("reopen");
-    let refs = project::preload(&conn, &key, project::Hydrate::None).unwrap();
+    let refs =
+        project::preload(&conn, &key, project::Hydrate::None, &Reader::everything()).unwrap();
     let keys: Vec<&str> = refs.iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, vec!["b", "a"]);
 }
@@ -649,7 +652,7 @@ fn dangling_reports_forward_references_and_keeps_them_visible() {
     assert_eq!(rot[0].to_key, "later");
     assert_eq!(rot[0].from_keys, vec![key.clone()]);
 
-    let view = project::view(&conn, &key, project::Hydrate::None)
+    let view = project::view(&conn, &key, project::Hydrate::None, &Reader::everything())
         .unwrap()
         .unwrap();
     assert_eq!(view.preload.len(), 2, "the dangling entry is still listed");
@@ -687,7 +690,7 @@ fn preload_refuses_a_project_marker() {
 
     project::upsert(&conn, &p, Some(&["prj-notes".to_string()])).expect("bare name is a memory");
     assert_eq!(
-        project::preload(&conn, "x", project::Hydrate::None).unwrap()[0].key,
+        project::preload(&conn, "x", project::Hydrate::None, &Reader::everything()).unwrap()[0].key,
         "prj-notes"
     );
 }
@@ -728,7 +731,7 @@ fn a_memory_and_a_project_may_share_a_name() {
         "the marker is what crosses to the other table"
     );
 
-    let rot = links::dangling(&conn).unwrap();
+    let rot = links::dangling(&conn, &Reader::everything()).unwrap();
     assert_eq!(rot.len(), 1, "{rot:?}");
     assert_eq!(rot[0].to_key, "ghost");
     assert_eq!(rot[0].to_type, links::Kind::Memory);
@@ -749,7 +752,11 @@ fn a_project_link_is_not_a_memory_backlink() {
     )
     .expect("memory");
 
-    assert!(links::backlinks(&conn, "sessions").unwrap().is_empty());
+    assert!(
+        links::backlinks(&conn, "sessions", &Reader::everything())
+            .unwrap()
+            .is_empty()
+    );
 
     let _spec = VecSpec::of(&embedder);
     links::rename(&conn, "sessions", "session-notes").expect("rename");
@@ -782,7 +789,7 @@ fn preload_hydrates_bodies_on_request() {
     )
     .expect("preload");
 
-    let view = project::view(&conn, &key, project::Hydrate::None)
+    let view = project::view(&conn, &key, project::Hydrate::None, &Reader::everything())
         .unwrap()
         .unwrap();
     assert!(
@@ -790,7 +797,7 @@ fn preload_hydrates_bodies_on_request() {
         "nothing is hydrated by default"
     );
 
-    let view = project::view(&conn, &key, project::Hydrate::Full)
+    let view = project::view(&conn, &key, project::Hydrate::Full, &Reader::everything())
         .unwrap()
         .unwrap();
     let keys: Vec<&str> = view.preload.iter().map(|r| r.key.as_str()).collect();
@@ -802,9 +809,14 @@ fn preload_hydrates_bodies_on_request() {
     );
     assert_eq!(view.preload[2].body.as_deref(), Some("alpha body"));
 
-    let view = project::view(&conn, &key, project::Hydrate::Snippet)
-        .unwrap()
-        .unwrap();
+    let view = project::view(
+        &conn,
+        &key,
+        project::Hydrate::Snippet,
+        &Reader::everything(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(view.preload[0].body.as_deref(), Some("beta body"));
 }
 
@@ -817,7 +829,7 @@ fn project_view_wire_carries_bodies_in_a_sister_table() {
     let key = seed_project(&conn, "chronos");
     project::upsert(&conn, &project_fixture("chronos"), Some(&["a".to_string()])).unwrap();
 
-    let view = project::view(&conn, &key, project::Hydrate::Full)
+    let view = project::view(&conn, &key, project::Hydrate::Full, &Reader::everything())
         .unwrap()
         .unwrap();
     let wire = ellmephant::wire::project::view_to_wire_json(&view).unwrap();
@@ -829,7 +841,7 @@ fn project_view_wire_carries_bodies_in_a_sister_table() {
         serde_json::json!(["a", "alpha body"])
     );
 
-    let plain = project::view(&conn, &key, project::Hydrate::None)
+    let plain = project::view(&conn, &key, project::Hydrate::None, &Reader::everything())
         .unwrap()
         .unwrap();
     let wire = ellmephant::wire::project::view_to_wire_json(&plain).unwrap();
@@ -867,7 +879,7 @@ fn the_wire_shapes_are_positional_and_self_describing() {
     assert_eq!(v["projects"][0][0], serde_json::json!("chronos"));
     assert!(!wire.contains("\"key\":"), "no per-row keys: {wire}");
 
-    let view = project::view(&conn, &key, project::Hydrate::None)
+    let view = project::view(&conn, &key, project::Hydrate::None, &Reader::everything())
         .unwrap()
         .unwrap();
     let wire = ellmephant::wire::project::view_to_wire_json(&view).unwrap();
@@ -1075,7 +1087,7 @@ fn merge_preload_replaces_the_list_and_keeps_it_when_absent() {
     )
     .expect("set preload");
     let keys = |c: &Connection| -> Vec<String> {
-        project::preload(c, "x", project::Hydrate::None)
+        project::preload(c, "x", project::Hydrate::None, &Reader::everything())
             .unwrap()
             .into_iter()
             .map(|r| r.key)

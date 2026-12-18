@@ -369,9 +369,12 @@ fn a_v5_store_gets_bare_keys_and_typed_edges() {
         "0007 dropped the one-home table on the way through"
     );
     assert!(
-        ellmephant::store::links::dangling(&conn)
-            .unwrap()
-            .is_empty(),
+        ellmephant::store::links::dangling(
+            &conn,
+            &ellmephant::store::audience::Reader::everything()
+        )
+        .unwrap()
+        .is_empty(),
         "the target exists, so nothing dangles"
     );
 }

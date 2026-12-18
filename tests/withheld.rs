@@ -93,7 +93,7 @@ fn hits(conn: &rusqlite::Connection, reader: &Reader) -> Vec<String> {
 }
 
 fn audit(conn: &rusqlite::Connection, reader: &Reader) -> store::links::Audit {
-    store::links::audit_seen(conn, reader).expect("audit")
+    store::links::audit(conn, reader).expect("audit")
 }
 
 fn dangling_targets(a: &store::links::Audit) -> Vec<String> {
@@ -107,9 +107,9 @@ fn the_author_sees_it_everywhere() -> Result<()> {
     let stet = Reader::pen("stet");
 
     assert!(hits(&conn, &stet).contains(&"stets-note".to_string()));
-    assert_eq!(store::stats::compute_seen(&conn, &stet)?.memories, 5);
+    assert_eq!(store::stats::compute(&conn, &stet)?.memories, 5);
     assert_eq!(
-        store::links::backlinks_seen(&conn, "stets-note", &stet)?.len(),
+        store::links::backlinks(&conn, "stets-note", &stet)?.len(),
         1,
         "the public note that names it is the author's to see"
     );
@@ -123,7 +123,7 @@ fn the_author_sees_it_everywhere() -> Result<()> {
         "withheld is a maintenance class, not the author's"
     );
     assert_eq!(
-        store::project::preload_seen(&conn, "prj", store::project::Hydrate::None, &stet)?.len(),
+        store::project::preload(&conn, "prj", store::project::Hydrate::None, &stet)?.len(),
         2
     );
     Ok(())
@@ -137,12 +137,12 @@ fn another_pen_sees_absence_on_every_surface() -> Result<()> {
 
     assert!(!hits(&conn, &james).contains(&"stets-note".to_string()));
     assert_eq!(
-        store::stats::compute_seen(&conn, &james)?.memories,
+        store::stats::compute(&conn, &james)?.memories,
         3,
         "the private row is not counted, and neither is the private referrer"
     );
     assert!(
-        store::links::backlinks_seen(&conn, "stets-note", &james)?.is_empty(),
+        store::links::backlinks(&conn, "stets-note", &james)?.is_empty(),
         "not a name in a backlink list"
     );
     let a = audit(&conn, &james);
@@ -168,7 +168,7 @@ fn another_pen_sees_absence_on_every_surface() -> Result<()> {
         "a per-reader report does not show the withheld class at all"
     );
     assert_eq!(
-        store::project::preload_seen(&conn, "prj", store::project::Hydrate::None, &james)?.len(),
+        store::project::preload(&conn, "prj", store::project::Hydrate::None, &james)?.len(),
         1
     );
     Ok(())
@@ -181,14 +181,14 @@ fn no_pen_sees_absence_on_every_surface() -> Result<()> {
     let none = Reader::anonymous();
 
     assert!(!hits(&conn, &none).contains(&"stets-note".to_string()));
-    assert_eq!(store::stats::compute_seen(&conn, &none)?.memories, 3);
-    assert!(store::links::backlinks_seen(&conn, "stets-note", &none)?.is_empty());
+    assert_eq!(store::stats::compute(&conn, &none)?.memories, 3);
+    assert!(store::links::backlinks(&conn, "stets-note", &none)?.is_empty());
     let a = audit(&conn, &none);
     assert!(!dangling_targets(&a).contains(&"nowhere".to_string()));
     assert!(!dangling_targets(&a).contains(&"stets-note".to_string()));
     assert!(a.withheld.is_none());
     assert_eq!(
-        store::project::preload_seen(&conn, "prj", store::project::Hydrate::None, &none)?.len(),
+        store::project::preload(&conn, "prj", store::project::Hydrate::None, &none)?.len(),
         1
     );
     Ok(())

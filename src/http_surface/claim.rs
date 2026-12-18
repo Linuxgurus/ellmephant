@@ -155,17 +155,15 @@ pub async fn claim_release(
 pub async fn claims(
     State(_state): State<HttpState>,
     server: Server,
+    caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
     let params = Params::parse(raw.as_deref());
     let json = params.json();
     let name = params.maybe("name").map(ToString::to_string);
+    let reader = reader_from(&caller);
     match server
-        .with_read(
-            "claim_list",
-            crate::store::audience::Reader::everything(),
-            move |s| s.claims(name.as_deref()),
-        )
+        .with_read("claim_list", reader, move |s| s.claims(name.as_deref()))
         .await
     {
         Ok(rows) => present(

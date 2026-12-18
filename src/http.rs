@@ -313,8 +313,9 @@ fn read_store(paths: &Paths, report: &mut HealthReport) -> crate::error::Result<
     };
     let stale = index::vec::projection_stale(&conn)?;
     report.links = conn.query_row("SELECT count(*) FROM memory_link", [], |r| r.get(0))?;
-    report.links_dangling = links::dangling(&conn)?.len();
-    report.tags = tags::list(&conn)?.len();
+    let reader = crate::store::audience::Reader::maintenance();
+    report.links_dangling = links::dangling(&conn, &reader)?.len();
+    report.tags = tags::list(&conn, &reader)?.len();
     report.projects = project::count(&conn)?;
     report.projects_dangling = project::dangling(&conn)?.len();
     if report.schema >= encode::SCHEMA {

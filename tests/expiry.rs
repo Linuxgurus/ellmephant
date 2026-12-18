@@ -64,7 +64,7 @@ fn an_expired_row_is_absent_at_the_instant_not_at_the_sweep() -> Result<()> {
         "the row is still physically present — the filter, not the sweep, hides it"
     );
 
-    let stats = store::stats::compute(&conn)?;
+    let stats = store::stats::compute(&conn, &Reader::everything())?;
     assert_eq!(stats.expired_unswept, 1, "the sweep is behind, visibly");
     assert_eq!(
         stats.expiring_7d, 0,
@@ -128,7 +128,10 @@ fn an_expired_row_is_absent_at_the_instant_not_at_the_sweep() -> Result<()> {
         |r| r.get(0),
     )?;
     assert_eq!(fts, 0, "the word index does not remember it");
-    assert_eq!(store::stats::compute(&conn)?.expired_unswept, 0);
+    assert_eq!(
+        store::stats::compute(&conn, &Reader::everything())?.expired_unswept,
+        0
+    );
     Ok(())
 }
 

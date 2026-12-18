@@ -4,6 +4,7 @@ use common::{count, temp_store};
 use ellmephant::db;
 use ellmephant::embed::HashEmbedder;
 use ellmephant::index::vec;
+use ellmephant::store::audience::Reader;
 use ellmephant::store::{self, Memory, links};
 use rusqlite::Connection;
 
@@ -223,7 +224,7 @@ fn a_body_write_moves_the_link_graph() {
     )
     .expect("merge body");
 
-    let back = links::backlinks(&conn, "target").expect("backlinks");
+    let back = links::backlinks(&conn, "target", &Reader::everything()).expect("backlinks");
     assert!(
         back.iter().any(|b| b.key == key),
         "the link graph moves with the body: {back:?}"

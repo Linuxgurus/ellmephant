@@ -1,4 +1,4 @@
-use crate::mcp::context::{caller_of, pen_name};
+use crate::mcp::context::{caller_of, pen_name, reader_of};
 use crate::mcp::*;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{tool, tool_router};
@@ -27,7 +27,7 @@ impl MemoryServer {
         let out = self
             .with_read(
                 "channel_list",
-                crate::store::audience::Reader::everything(),
+                reader_of(&ctx, self.declared.as_deref(), &self.paths),
                 move |s| {
                     let channels = s.channels()?;
                     let unread = match caller.as_deref() {
@@ -110,7 +110,7 @@ impl MemoryServer {
         let rows = self
             .with_read(
                 "channel_history",
-                crate::store::audience::Reader::everything(),
+                reader_of(&ctx, self.declared.as_deref(), &self.paths),
                 move |s| s.channel_history(&chan, since, limit),
             )
             .await?;
@@ -203,7 +203,7 @@ impl MemoryServer {
         let found = self
             .with_read(
                 "channel_breach",
-                crate::store::audience::Reader::everything(),
+                reader_of(&ctx, self.declared.as_deref(), &self.paths),
                 move |s| s.channel_breach(&who),
             )
             .await?;
@@ -310,7 +310,7 @@ impl MemoryServer {
                 let who = pen.clone();
                 self.with_read(
                     "channel_wait",
-                    crate::store::audience::Reader::everything(),
+                    reader_of(&ctx, self.declared.as_deref(), &self.paths),
                     move |s| s.channel_head(&who),
                 )
                 .await?
@@ -323,7 +323,7 @@ impl MemoryServer {
             let rows = self
                 .with_read(
                     "channel_wait",
-                    crate::store::audience::Reader::everything(),
+                    reader_of(&ctx, self.declared.as_deref(), &self.paths),
                     move |s| s.channel_since(&who, after, 200),
                 )
                 .await?;
@@ -362,7 +362,7 @@ impl MemoryServer {
         let rows = self
             .with_read(
                 "channel_members",
-                crate::store::audience::Reader::everything(),
+                reader_of(&ctx, self.declared.as_deref(), &self.paths),
                 move |s| s.channel_members(&key),
             )
             .await?;
@@ -448,7 +448,7 @@ impl MemoryServer {
         let rows = self
             .with_read(
                 "channel_events",
-                crate::store::audience::Reader::everything(),
+                reader_of(&ctx, self.declared.as_deref(), &self.paths),
                 move |s| s.channel_events(&key),
             )
             .await?;

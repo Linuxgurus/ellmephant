@@ -255,7 +255,10 @@ impl Reader {
         Reader::default()
     }
 
-    pub fn everything() -> Self {
+    /// The maintenance view (root, every row, no pen identity). CLI diagnostics and evaluation
+    /// only — doors and store queries take a reader from the caller, never this.
+    #[doc(hidden)]
+    pub(crate) fn maintenance() -> Self {
         Reader {
             pen: None,
             extra: Vec::new(),
@@ -266,6 +269,13 @@ impl Reader {
             down: Vec::new(),
             all: true,
         }
+    }
+
+    /// Test-only alias for the maintenance reader. Compiled out of release builds so a door or
+    /// store path cannot accidentally construct it; `tests/architecture.rs` also forbids it there.
+    #[cfg(any(test, debug_assertions))]
+    pub fn everything() -> Self {
+        Self::maintenance()
     }
 
     pub fn as_audience(&self) -> Option<&str> {

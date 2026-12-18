@@ -4,6 +4,7 @@ use common::temp_store;
 use ellmephant::db;
 use ellmephant::embed::{Embedder, HashEmbedder, VecSpec, projection};
 use ellmephant::index::vec;
+use ellmephant::store::audience::Reader;
 use ellmephant::store::{self, Memory, links, maintain};
 use rusqlite::{Connection, params};
 
@@ -185,7 +186,11 @@ fn reembed_rebuilds_the_link_graph_from_the_bodies() {
         1,
         "the stale edge is gone; [[b]] remains"
     );
-    assert!(links::dangling(&conn).unwrap().is_empty());
+    assert!(
+        links::dangling(&conn, &Reader::everything())
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

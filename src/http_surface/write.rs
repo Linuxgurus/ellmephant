@@ -164,6 +164,7 @@ pub async fn memory_delete(
 pub async fn history_search(
     State(state): State<HttpState>,
     server: Server,
+    caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
@@ -181,8 +182,9 @@ pub async fn history_search(
         .unwrap_or(10)
         .clamp(1, 200);
     let scope = authorize(&state, &headers, true)?;
+    let reader = reader_from(&caller);
     match server
-        .with_store("memory_history_search", move |s| {
+        .with_read("memory_history_search", reader, move |s| {
             s.history_search(&phrase, limit)
         })
         .await

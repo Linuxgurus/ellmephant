@@ -61,27 +61,6 @@ impl Encoder {
     }
 }
 
-fn reader_allows(conn: &Connection, reader: &crate::store::audience::Reader, key: &str) -> bool {
-    let now = match store::clock::now(conn) {
-        Ok(now) => now,
-        Err(_) => return false,
-    };
-    match store::get(conn, key) {
-        Ok(Some(mem)) => reader.sees_live(&mem.audience, mem.keep_until.as_deref(), &now),
-        _ => match store::version::read_latest(conn, key) {
-            Ok(Some(snap)) => {
-                let audience = snap
-                    .get("audience")
-                    .and_then(|a| a.as_str())
-                    .unwrap_or_default();
-                let keep_until = snap.get("keep_until").and_then(|k| k.as_str());
-                reader.sees_live(audience, keep_until, &now)
-            }
-            _ => false,
-        },
-    }
-}
-
 pub struct Session {
     paths: Paths,
     cfg: Config,
@@ -101,14 +80,14 @@ impl Session {
             cfg,
             conn,
             encoder,
-            reader: store::audience::Reader::everything(),
+            reader: store::audience::Reader::anonymous(),
             audit_conn: std::cell::RefCell::new(None),
             read_only: false,
         })
     }
 
     pub fn read_only(paths: &Paths, cfg: Config, encoder: Arc<Encoder>) -> Result<Self> {
-        Self::read_only_as(paths, cfg, encoder, store::audience::Reader::everything())
+        Self::read_only_as(paths, cfg, encoder, store::audience::Reader::anonymous())
     }
 
     pub fn read_only_as(
@@ -132,6 +111,10 @@ impl Session {
 
     pub fn reader(&self) -> &store::audience::Reader {
         &self.reader
+    }
+
+    pub(crate) fn resolver(&self) -> store::visibility::AudienceResolver<'_> {
+        store::visibility::AudienceResolver::new(&self.reader)
     }
 
     pub fn with_embedder(self, embedder: Box<dyn Embedder>) -> Self {
@@ -172,10 +155,11 @@ impl Session {
             return Err(Error::NotFound(key.to_string()));
         };
         let now = store::clock::now(&self.conn)?;
-        if !self
-            .reader
-            .sees_live(&mem.audience, mem.keep_until.as_deref(), &now)
-        {
+        let row = store::visibility::AudienceRow {
+            audience: mem.audience.clone(),
+            keep_until: mem.keep_until.clone(),
+        };
+        if !self.resolver().sees(&row, &now) {
             return Err(Error::NotFound(key.to_string()));
         }
         if self.reader.crosses(&mem.audience) {
@@ -295,11 +279,11 @@ impl Session {
     }
 
     pub fn dupes(&self, max_distance: f32, limit: usize) -> Result<Vec<store::dupes::DupePair>> {
-        store::dupes::find_seen(&self.conn, &self.reader, max_distance, limit)
+        store::dupes::find(&self.conn, &self.reader, max_distance, limit)
     }
 
     pub fn dupes_plan(&self, max_distance: f32, limit: usize) -> Result<store::dupes::MergePlan> {
-        store::dupes::plan_seen(&self.conn, &self.reader, max_distance, limit)
+        store::dupes::plan_for(&self.conn, &self.reader, max_distance, limit)
     }
 
     pub fn unowned(&self, limit: i64) -> Result<Vec<store::Unowned>> {
@@ -325,30 +309,11 @@ impl Session {
 
     fn version_guard(&self, key: &str) -> Result<()> {
         let now = store::clock::now(&self.conn)?;
-        let class: Option<(String, Option<String>)> = match store::get(&self.conn, key)? {
-            Some(mem) => Some((mem.audience, mem.keep_until)),
-            None => store::version::read_latest(&self.conn, key)?.map(|snap| {
-                (
-                    snap.get("audience")
-                        .and_then(|a| a.as_str())
-                        .unwrap_or_default()
-                        .to_string(),
-                    snap.get("keep_until")
-                        .and_then(|k| k.as_str())
-                        .map(str::to_string),
-                )
-            }),
-        };
-        match class {
-            Some((audience, keep_until))
-                if !self
-                    .reader
-                    .sees_live(&audience, keep_until.as_deref(), &now) =>
-            {
-                Err(Error::NotFound(key.to_string()))
-            }
-            Some((audience, _)) => {
-                if self.reader.crosses(&audience) {
+        let resolver = self.resolver();
+        match resolver.row(&self.conn, key)? {
+            Some(row) if !resolver.sees(&row, &now) => Err(Error::NotFound(key.to_string())),
+            Some(row) => {
+                if self.reader.crosses(&row.audience) {
                     self.audit(
                         Some(key),
                         store::audit::Why::Subtree,
@@ -392,9 +357,9 @@ impl Session {
         phrase: &str,
         limit: usize,
     ) -> Result<Vec<store::version::HistoryMatch>> {
-        let reader = &self.reader;
+        let resolver = self.resolver();
         store::version::search_visible(&self.conn, phrase, limit, |key| {
-            reader_allows(&self.conn, reader, key)
+            resolver.allows(&self.conn, key).unwrap_or(false)
         })
     }
 
@@ -546,9 +511,9 @@ impl Session {
     }
 
     pub fn stats(&self, with_tags: bool) -> Result<store::stats::Stats> {
-        let mut stats = store::stats::compute_seen(&self.conn, &self.reader)?;
+        let mut stats = store::stats::compute(&self.conn, &self.reader)?;
         if with_tags {
-            stats.all_tags = store::stats::vocabulary_seen(&self.conn, &self.reader)?;
+            stats.all_tags = store::stats::vocabulary(&self.conn, &self.reader)?;
         }
         Ok(stats)
     }
@@ -616,11 +581,11 @@ impl Session {
 
     pub fn backlinks(&self, key: &str) -> Result<Vec<links::Backlink>> {
         let mem = self.show(key)?;
-        links::backlinks_seen(&self.conn, &mem.key, &self.reader)
+        links::backlinks(&self.conn, &mem.key, &self.reader)
     }
 
     pub fn dangling(&self) -> Result<links::Audit> {
-        links::audit_seen(&self.conn, &self.reader)
+        links::audit(&self.conn, &self.reader)
     }
 
     pub fn note_rebuild_finished(&self) -> Result<()> {
@@ -632,7 +597,7 @@ impl Session {
     }
 
     pub fn project_view(&self, key: &str, hydrate: project::Hydrate) -> Result<project::View> {
-        project::view_seen(&self.conn, key, hydrate, &self.reader)?
+        project::view(&self.conn, key, hydrate, &self.reader)?
             .ok_or_else(|| Error::NoProject(project::normalize_key(key)))
     }
 

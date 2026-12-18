@@ -37,6 +37,7 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("memory_history_erase", "hygiene", false),
     ToolSpec::new("memory_history_search", "hygiene", false),
     ToolSpec::new("memory_merge", "hygiene", false),
+    ToolSpec::new("memory_rename", "hygiene", false),
     ToolSpec::new("memory_fold", "hygiene", false),
     ToolSpec::new("memory_adopt", "hygiene", false),
     ToolSpec::new("memory_search", "core", true),

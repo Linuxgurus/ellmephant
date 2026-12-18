@@ -22,6 +22,7 @@ pub mod pen;
 pub mod project;
 pub mod record;
 pub mod relation;
+pub mod rename;
 mod rules;
 pub mod session;
 pub mod shape;

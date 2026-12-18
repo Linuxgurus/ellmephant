@@ -438,4 +438,42 @@ impl MemoryServer {
             serde_json::to_value(&out).map_err(|e| e.to_string())?,
         ))
     }
+
+    #[tool(
+        name = "memory_rename",
+        description = "Rename one memory from `key` to `new_key` in ONE transaction, with NO content change: the row keeps identical title, body, tags, audience and owner; every prose `[[key]]` (never inside code spans) is rewritten to `[[new_key]]` and snapshotted first, link-table edges repointed, project `preload` entries rewritten, and triage pair addresses updated so verdicts stay addressable; versions stay addressed under the OLD key. Refuses if `new_key` already exists (a rename is never a merge). Gate is the same write authority as `memory_delete`: you cannot rename what you could not remove; protected rows need their live lease. Reports bodies rewritten, edges repointed, preload entries, triage pairs and versions retained.",
+        annotations(
+            title = "Rename memory",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn memory_rename(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<RenameParams>,
+    ) -> std::result::Result<String, String> {
+        let caller = caller_of(&ctx, self.declared.as_deref(), &self.paths)
+            .pen()
+            .map_err(|r| r.to_string())?
+            .clone();
+        let out = self
+            .with_store("memory_rename", move |s| {
+                crate::ops::memory_rename(s, &caller, &p.key, &p.new_key)
+            })
+            .await?;
+        tracing::info!(
+            tool = "memory_rename",
+            key = %out.key,
+            bodies = out.bodies,
+            edges = out.edges,
+            preloads = out.preloads,
+            "memory renamed"
+        );
+        Ok(json_ok(
+            serde_json::to_value(&out).map_err(|e| e.to_string())?,
+        ))
+    }
 }

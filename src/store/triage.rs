@@ -6,8 +6,8 @@
 //! cannot outlive the text it judged (#254).
 //!
 //! It never executes a fix, and it has no bulk-apply surface: a verdict is not approval to act.
-//! ★ A rename changes a pair's address, so an old verdict stops matching; rewriting triage keys on
-//! rename is owned by #256.
+//! ★ A rename rewrites the pair's address (`rename_key`) without changing the text hashes, so a
+//! verdict survives a rename and stays addressable under the new key.
 
 use rusqlite::{Connection, params};
 use serde::Serialize;
@@ -180,6 +180,48 @@ pub fn record(
         note,
         asserted_by: proven.as_str().to_string(),
     })
+}
+
+/// Rewrite the pair address when a memory key is renamed: a verdict is a read of the TEXTS, so its
+/// hashes stay valid; only the key changes. Re-normalizes the pair order after the rename.
+pub fn rename_key(conn: &Connection, old: &str, new: &str) -> Result<usize> {
+    if old == new {
+        return Ok(0);
+    }
+    let rows: Vec<(i64, String, String, String, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, key_a, key_b, hash_a, hash_b FROM memory_triage
+              WHERE key_a = ?1 OR key_b = ?1",
+        )?;
+        let mapped = stmt.query_map(params![old], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })?;
+        mapped.collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    let mut changed = 0;
+    for (id, key_a, key_b, hash_a, hash_b) in rows {
+        let left = if key_a == old { new.to_string() } else { key_a };
+        let right = if key_b == old { new.to_string() } else { key_b };
+        let (key_a, key_b, hash_a, hash_b) = if left < right {
+            (left, right, hash_a, hash_b)
+        } else {
+            (right, left, hash_b, hash_a)
+        };
+        conn.execute(
+            "UPDATE memory_triage
+                SET key_a = ?2, key_b = ?3, hash_a = ?4, hash_b = ?5
+              WHERE id = ?1",
+            params![id, key_a, key_b, hash_a, hash_b],
+        )?;
+        changed += 1;
+    }
+    Ok(changed)
 }
 
 /// The latest verdict per normalized pair, newest first. `stale: Some(true)` returns only pairs

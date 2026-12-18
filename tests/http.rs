@@ -3254,3 +3254,52 @@ async fn tag_collisions_and_merge_work_over_http_with_dry_run_default() {
     let after: serde_json::Value = serde_json::from_str(&after).expect("json");
     assert_eq!(after["tags"], serde_json::json!(["hand"]));
 }
+
+#[tokio::test]
+async fn memory_rename_over_http_requires_proven_pen_and_repoints_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_with_token(dir.path(), "tok");
+    seed(&app, "tok", "old", "Old", "the body").await;
+    seed(&app, "tok", "ref", "Ref", "see [[old]]").await;
+    settle(dir.path());
+
+    let body = serde_json::json!({"new_key": "renamed"}).to_string();
+    let (status, out, _) = request_as(
+        &app,
+        Method::POST,
+        "/memory/old/rename?format=json",
+        None,
+        Some("tok"),
+        Some("application/json"),
+        &body,
+    )
+    .await;
+    assert!(
+        status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN,
+        "unproven rename refused with {status}: {out}"
+    );
+
+    let (status, out, _) = request(
+        &app,
+        Method::POST,
+        "/memory/old/rename?format=json",
+        Some("tok"),
+        Some("application/json"),
+        &body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "rename: {out}");
+    let outcome: serde_json::Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(outcome["key"], "renamed");
+    assert_eq!(outcome["bodies"], 1);
+    assert_eq!(outcome["edges"], 1);
+
+    let (_, renamed, _) = get(&app, "/memory/renamed?format=json").await;
+    let renamed: serde_json::Value = serde_json::from_str(&renamed).expect("json");
+    assert_eq!(renamed["body"], "the body");
+    let (_, referrer, _) = get(&app, "/memory/ref?format=json").await;
+    let referrer: serde_json::Value = serde_json::from_str(&referrer).expect("json");
+    assert_eq!(referrer["body"], "see [[renamed]]");
+    let (status, _, _) = get(&app, "/memory/old?format=json").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

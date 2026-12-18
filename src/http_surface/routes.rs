@@ -82,6 +82,11 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "POST",
+        path: "/memory/{key}/rename",
+        tool: "memory_rename",
+    },
+    Route {
+        method: "POST",
         path: "/memory/{key}/append",
         tool: "memory_append",
     },

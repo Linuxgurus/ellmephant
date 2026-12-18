@@ -991,6 +991,37 @@ pub struct DupesParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct TriageParams {
+    #[schemars(
+        description = "The two memories this READ verdict is about. Order is normalized: `(a,b)` and `(b,a)` are one pair in the ledger. Both must exist and be visible to the caller."
+    )]
+    pub keys: Vec<String>,
+    #[schemars(
+        description = "What the reader concluded: `leave` (read, let it stand) | `merge` | `split` | `delete`. A verdict is NOT approval to act and never executes a fix."
+    )]
+    pub verdict: String,
+    #[serde(default)]
+    #[schemars(
+        description = "Optional short rationale for the verdict. The verdict is keyed on hashes of both texts, not on this note; who decided is the PROVEN pen from the connection (there is no `by` argument)."
+    )]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TriageListParams {
+    #[serde(default)]
+    #[schemars(
+        description = "true: only stale verdicts (a recorded title+body hash no longer matches the current text); false: only fresh verdicts; omit: both."
+    )]
+    pub stale: Option<bool>,
+    #[serde(default)]
+    #[schemars(description = "Rows to return, newest first. Default 50, max 200.")]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ProjectKeyParams {
     #[schemars(description = "Project key — a plain slug (`prj:`/`prj-` accepted and stripped).")]
     pub key: String,

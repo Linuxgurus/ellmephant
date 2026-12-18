@@ -31,6 +31,7 @@ pub mod stats;
 pub mod style;
 pub mod sudo;
 pub mod tags;
+pub mod triage;
 pub mod version;
 pub mod visibility;
 

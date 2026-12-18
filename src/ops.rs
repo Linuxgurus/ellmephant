@@ -101,3 +101,23 @@ pub fn channel_prune(
     session.channel_gate(caller.as_str(), crate::store::channel::Class::Acting)?;
     session.channel_prune(channel)
 }
+
+pub struct Triage {
+    pub keys: Vec<String>,
+    pub verdict: String,
+    pub note: Option<String>,
+}
+
+pub fn memory_triage(
+    session: &Session,
+    caller: &Pen,
+    cmd: Triage,
+) -> Result<crate::store::triage::Verdict> {
+    session.channel_gate(caller.as_str(), crate::store::channel::Class::Record)?;
+    session.memory_triage(
+        caller.as_str(),
+        &cmd.keys,
+        &cmd.verdict,
+        cmd.note.as_deref(),
+    )
+}

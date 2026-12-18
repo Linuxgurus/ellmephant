@@ -355,4 +355,47 @@ impl MemoryServer {
             "owner": owner,
         })))
     }
+
+    #[tool(
+        name = "memory_triage",
+        description = "Record a READ verdict about a pair of memories: `leave` | `merge` | `split` | `delete`, with an optional note. Append-only occurrence ledger: a re-read is a new row, and the verdict is keyed on SHA-256 hashes of BOTH memories' exact title+body — editing either text invalidates the verdict by construction, returning the pair to the queue without a sweep. Pair order is normalized, so `(a,b)` and `(b,a)` are one pair. The verdict is stamped with the PROVEN pen from the connection; there is no `by` argument. ★ Verdict ≠ approval to act: this never executes a fix, has no bulk-apply surface, and stores nothing about the rows themselves. Use `memory_triage_list` to read the standing verdicts.",
+        annotations(
+            title = "Record a read verdict",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn memory_triage(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<TriageParams>,
+    ) -> std::result::Result<String, String> {
+        let caller = caller_of(&ctx, self.declared.as_deref(), &self.paths)
+            .pen()
+            .map_err(|r| r.to_string())?
+            .clone();
+        let cmd = crate::ops::Triage {
+            keys: p.keys,
+            verdict: p.verdict,
+            note: p.note,
+        };
+        let out = self
+            .with_store("memory_triage", move |s| {
+                crate::ops::memory_triage(s, &caller, cmd)
+            })
+            .await?;
+        tracing::info!(
+            tool = "memory_triage",
+            a = %out.keys[0],
+            b = %out.keys[1],
+            verdict = %out.verdict,
+            by = %out.asserted_by,
+            "triage verdict recorded"
+        );
+        Ok(json_ok(
+            serde_json::to_value(&out).map_err(|e| e.to_string())?,
+        ))
+    }
 }

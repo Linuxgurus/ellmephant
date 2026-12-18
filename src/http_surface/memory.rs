@@ -394,3 +394,130 @@ pub async fn dupes(
         Err(e) => Err(ApiError::store(json, e)),
     }
 }
+
+pub async fn triage(
+    State(state): State<HttpState>,
+    server: Server,
+    caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Response> {
+    let json = Params::parse(raw.as_deref()).json();
+    let _ = authorize(&state, &headers, json)?;
+    let who = proven_pen(&caller, json)?;
+    let pen = crate::names::Pen::new(&who).map_err(|e| ApiError::bad(json, e.to_string()))?;
+    let doc = match json_body(&headers, body).await {
+        Ok(Some(v)) => v,
+        Ok(None) => return Err(ApiError::bad(json, "a JSON body is required")),
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    if doc.get("by").is_some() {
+        return Err(ApiError::bad(
+            json,
+            "`by` is not accepted: the verdict carries the PROVEN pen from the connection",
+        ));
+    }
+    let keys = match doc.get("keys").and_then(|v| v.as_array()) {
+        Some(values) => {
+            let mut keys = Vec::with_capacity(values.len());
+            for value in values {
+                let Some(key) = value.as_str() else {
+                    return Err(ApiError::bad(json, "`keys` must contain two key strings"));
+                };
+                keys.push(key.to_string());
+            }
+            keys
+        }
+        None => {
+            return Err(ApiError::bad(
+                json,
+                "`keys` must be an array of two memory keys",
+            ));
+        }
+    };
+    let verdict = match doc.get("verdict").and_then(|v| v.as_str()) {
+        Some(v) => v.to_string(),
+        None => return Err(ApiError::bad(json, "`verdict` is required")),
+    };
+    let note = doc.get("note").and_then(|v| v.as_str()).map(str::to_string);
+    let cmd = crate::ops::Triage {
+        keys,
+        verdict,
+        note,
+    };
+    match server
+        .with_store("memory_triage", move |s| {
+            crate::ops::memory_triage(s, &pen, cmd)
+        })
+        .await
+    {
+        Ok(out) => present(
+            StatusCode::OK,
+            json,
+            &viewed(&out, |out| {
+                format!(
+                    "#{} {} / {} => {} (by {})\n",
+                    out.id, out.keys[0], out.keys[1], out.verdict, out.asserted_by
+                )
+            }),
+        ),
+        Err(e) => Err(ApiError::store(json, e)),
+    }
+}
+
+pub async fn triage_list(
+    server: Server,
+    caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+) -> ApiResult<Response> {
+    let params = Params::parse(raw.as_deref());
+    let json = params.json();
+    let stale = match params.maybe("stale") {
+        Some(v) => match bool_param(v, "stale") {
+            Ok(v) => Some(v),
+            Err(e) => return Err(ApiError::bad(json, e)),
+        },
+        None => None,
+    };
+    let limit = match params.parse_as::<usize>("limit") {
+        Ok(v) => v.unwrap_or(store::triage::DEFAULT_LIMIT),
+        Err(e) => return Err(ApiError::bad(json, e)),
+    }
+    .clamp(1, store::triage::MAX_LIMIT);
+    let reader = reader_from(&caller);
+    match server
+        .with_read("memory_triage_list", reader, move |s| {
+            s.triage_list(stale, limit)
+        })
+        .await
+    {
+        Ok(list) => present(
+            StatusCode::OK,
+            json,
+            &report(
+                list,
+                |r| serde_json::to_string(r).unwrap_or_default(),
+                |r| {
+                    let mut out = String::new();
+                    for row in &r.rows {
+                        out.push_str(&format!(
+                            "#{} {} / {} => {} (by {}, stale={})\n",
+                            row.id,
+                            row.keys[0],
+                            row.keys[1],
+                            row.verdict,
+                            row.asserted_by,
+                            row.stale
+                        ));
+                    }
+                    if r.rows.is_empty() {
+                        out.push_str("no triage verdicts match\n");
+                    }
+                    out
+                },
+            ),
+        ),
+        Err(e) => Err(ApiError::store(json, e)),
+    }
+}

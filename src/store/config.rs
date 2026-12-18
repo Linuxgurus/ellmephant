@@ -112,6 +112,83 @@ pub fn list(conn: &Connection, reader: &Reader, prefix: Option<&str>) -> Result<
     Ok(out)
 }
 
+/// The one write gate for config rows: `set`, `unset` and `define` all pass through it.
+///
+/// A row may be changed, retired or redefined only by a reader its current `set_audience`
+/// admits; a reader may grant an audience only for pens it can address (itself, its subtree, or
+/// under the root's break-glass).
+struct ConfigGuard<'a> {
+    reader: &'a Reader,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum WriteVerb {
+    Set,
+    Unset,
+    Redefine,
+}
+
+impl<'a> ConfigGuard<'a> {
+    fn new(reader: &'a Reader) -> Self {
+        Self { reader }
+    }
+
+    fn authorize(&self, old: &Item, verb: WriteVerb, who: Option<&str>) -> Result<()> {
+        if self.reader.sees(&old.set_audience) {
+            return Ok(());
+        }
+        let message = match verb {
+            WriteVerb::Set => format!(
+                "{} may not set `{}`: its `set_audience` is `{}`",
+                who.unwrap_or_default(),
+                old.key,
+                old.set_audience
+            ),
+            WriteVerb::Unset => format!(
+                "{} may not unset `{}`: its `set_audience` is `{}`",
+                who.unwrap_or_default(),
+                old.key,
+                old.set_audience
+            ),
+            WriteVerb::Redefine => format!(
+                "may not redefine `{}`: its current `set_audience` is `{}`",
+                old.key, old.set_audience
+            ),
+        };
+        Err(Error::Forbidden(message))
+    }
+
+    fn may_address(&self, conn: &Connection, name: &str) -> Result<bool> {
+        if self.reader.is_root() {
+            return Ok(true);
+        }
+        let Some(me) = self.reader.pen_name() else {
+            return Ok(false);
+        };
+        if me.eq_ignore_ascii_case(name) {
+            return Ok(true);
+        }
+        let Some(me_id) = pen::id(conn, me)? else {
+            return Ok(false);
+        };
+        let Some(target_id) = pen::id(conn, name)? else {
+            return Ok(false);
+        };
+        pen::is_below(conn, me_id, target_id)
+    }
+}
+
+/// The arguments to [`define`]: either create an item or replace one, writing its ACL and reason.
+#[derive(Debug, Clone, Copy)]
+pub struct ConfigSpec<'a> {
+    pub who: Option<&'a str>,
+    pub key: &'a str,
+    pub value: &'a str,
+    pub set_audience: &'a str,
+    pub read_audience: &'a str,
+    pub source: &'a str,
+}
+
 pub fn set(
     conn: &Connection,
     reader: &Reader,
@@ -128,12 +205,7 @@ pub fn set(
              would be whoever happens to write it first"
         )));
     };
-    if !reader.sees(&old.set_audience) {
-        return Err(Error::Forbidden(format!(
-            "{who} may not set `{key}`: its `set_audience` is `{}`",
-            old.set_audience
-        )));
-    }
+    ConfigGuard::new(reader).authorize(&old, WriteVerb::Set, Some(who))?;
     let owner = pen::id(conn, who)?;
     conn.execute(
         "UPDATE config
@@ -164,12 +236,7 @@ pub fn unset(conn: &Connection, reader: &Reader, who: &str, key: &str) -> Result
     let Some(old) = load(&tx, &key)? else {
         return Ok(None);
     };
-    if !reader.sees(&old.set_audience) {
-        return Err(Error::Forbidden(format!(
-            "{who} may not unset `{key}`: its `set_audience` is `{}`",
-            old.set_audience
-        )));
-    }
+    ConfigGuard::new(reader).authorize(&old, WriteVerb::Unset, Some(who))?;
     // One statement, predicated on the audited ACL. The load above decided the gate; this makes
     // the write conditional on the SAME value it decided on, so a writer that narrowed
     // `set_audience` between the two cannot ride a stale authorisation. 0 rows is a REFUSAL,
@@ -216,28 +283,18 @@ pub fn unset(conn: &Connection, reader: &Reader, who: &str, key: &str) -> Result
     Ok(Some(old))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn define(
-    conn: &Connection,
-    reader: &Reader,
-    who: Option<&str>,
-    key: &str,
-    value: &str,
-    set_audience: &str,
-    read_audience: &str,
-    source: &str,
-) -> Result<Item> {
-    let key = normalize_key(key)?;
-    let value = normalize_value(value)?;
-    let set_aud = audience::validated(conn, set_audience)?;
-    let read_aud = audience::validated(conn, read_audience)?;
+pub fn define(conn: &Connection, reader: &Reader, spec: ConfigSpec<'_>) -> Result<Item> {
+    let key = normalize_key(spec.key)?;
+    let value = normalize_value(spec.value)?;
+    let set_aud = audience::validated(conn, spec.set_audience)?;
+    let read_aud = audience::validated(conn, spec.read_audience)?;
     if set_aud == audience::PUBLIC {
         return Err(Error::Invalid(
             "`set_audience` may not be `public`: a value anyone can write is not configuration"
                 .into(),
         ));
     }
-    let source = source.trim();
+    let source = spec.source.trim();
     if source.is_empty() {
         return Err(Error::Invalid(
             "`config_define` needs a `source`: configuration is the trust root, and the reason for a \
@@ -246,12 +303,13 @@ pub fn define(
         ));
     }
 
+    let guard = ConfigGuard::new(reader);
     let named = audience::parse(&set_aud)
         .unwrap_or_default()
         .into_iter()
         .chain(audience::parse(&read_aud).unwrap_or_default());
     for target in named {
-        if !may_address(conn, reader, &target.name)? {
+        if !guard.may_address(conn, &target.name)? {
             return Err(Error::Forbidden(format!(
                 "may not name `{}` in a config audience: a pen can only grant what it can reach \
                  (itself, its subtree, or under the root's break-glass)",
@@ -260,16 +318,11 @@ pub fn define(
         }
     }
 
-    if let Some(old) = load(conn, &key)?
-        && !reader.sees(&old.set_audience)
-    {
-        return Err(Error::Forbidden(format!(
-            "may not redefine `{key}`: its current `set_audience` is `{}`",
-            old.set_audience
-        )));
+    if let Some(old) = load(conn, &key)? {
+        guard.authorize(&old, WriteVerb::Redefine, spec.who)?;
     }
 
-    let owner = who.and_then(|w| pen::id(conn, w).ok().flatten());
+    let owner = spec.who.and_then(|w| pen::id(conn, w).ok().flatten());
     conn.execute(
         "INSERT INTO config (key, value, set_audience, read_audience, owner, updated_at, source)
          VALUES (?1, ?2, ?3, ?4, ?5, datetime('now'), ?6)
@@ -284,21 +337,4 @@ pub fn define(
     )?;
     load(conn, &key)?
         .ok_or_else(|| Error::NotFound(format!("config `{key}` vanished while writing it")))
-}
-
-fn may_address(conn: &Connection, reader: &Reader, name: &str) -> Result<bool> {
-    if reader.is_root() {
-        return Ok(true);
-    }
-    let Some(me) = reader.pen_name() else {
-        return Ok(false);
-    };
-    if me.eq_ignore_ascii_case(name) {
-        return Ok(true);
-    }
-    let (Ok(target), Ok(source)) = (pen::row(conn, name), pen::row(conn, me)) else {
-        return Ok(false);
-    };
-    let tree = pen::PenTree::new(conn);
-    Ok(source.id == target.id || tree.is_below(source.id, target.id)?)
 }

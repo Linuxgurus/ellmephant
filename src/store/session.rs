@@ -888,12 +888,14 @@ impl Session {
         config::define(
             &self.conn,
             &reader,
-            Some(who),
-            key,
-            value,
-            set_audience,
-            read_audience,
-            source,
+            config::ConfigSpec {
+                who: Some(who),
+                key,
+                value,
+                set_audience,
+                read_audience,
+                source,
+            },
         )
     }
 

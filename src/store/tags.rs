@@ -154,21 +154,14 @@ fn plural_of(one: &str, many: &str) -> bool {
     if one.is_empty() || many.is_empty() {
         return false;
     }
-    if many == format!("{one}s") {
-        return true;
-    }
-    if let Some(stem) = one.strip_suffix('y')
-        && !stem.is_empty()
-        && many == format!("{stem}ies")
-    {
-        return true;
-    }
-    if (one.ends_with(['s', 'x', 'z']) || one.ends_with("ch") || one.ends_with("sh"))
-        && many == format!("{one}es")
-    {
-        return true;
-    }
-    false
+    let simple = many == format!("{one}s");
+    let ies = one
+        .strip_suffix('y')
+        .filter(|stem| !stem.is_empty())
+        .is_some_and(|stem| many == format!("{stem}ies"));
+    let es = (one.ends_with(['s', 'x', 'z']) || one.ends_with("ch") || one.ends_with("sh"))
+        && many == format!("{one}es");
+    simple || ies || es
 }
 
 fn is_plural_pair(a: &str, b: &str) -> bool {

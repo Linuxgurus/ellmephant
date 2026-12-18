@@ -415,6 +415,31 @@ fn private_and_an_explicit_audience_are_refused_together() {
 }
 
 #[test]
+fn an_explicit_empty_audience_is_refused_not_treated_as_public() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    let (_id, key) = seed(&conn, &embedder, "blank-audience", "the facts");
+
+    let err = common::merge_now(
+        &conn,
+        &embedder,
+        &store::Patch {
+            keep_until: None,
+            audience: Some("".into()),
+            acted_by: Some("cline".into()),
+            ..bare(&key)
+        },
+    )
+    .expect_err("an explicit empty audience is not public");
+
+    let msg = err.to_string();
+    assert!(msg.contains("is not an audience"), "{msg}");
+    let after = store::get(&conn, &key).unwrap().unwrap();
+    assert_eq!(after.audience, "public", "a refused write changes nothing");
+}
+
+#[test]
 fn a_run_shape_is_refused_and_force_writes_it() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("store");

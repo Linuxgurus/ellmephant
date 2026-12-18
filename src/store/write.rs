@@ -3,7 +3,6 @@ use std::collections::HashSet;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::memory::get;
-use super::pen_life::may_act_as;
 use super::{Memory, MergeOutcome, Patch};
 use crate::error::{Error, Result};
 use crate::index;
@@ -48,7 +47,19 @@ pub(in crate::store) fn write_links(
 }
 
 pub fn add(conn: &Connection, mem: &Memory) -> Result<(i64, String)> {
-    let (id, key, _, _) = add_impl(conn, mem, None, None, None, None)?;
+    check_body(&mem.body)?;
+    if let Some(stamp) = &mem.keep_until {
+        crate::store::clock::canonical(conn, stamp)?;
+    }
+    let mut mem = mem.clone();
+    mem.audience = audience::validated(conn, audience::effective(&mem.audience))?;
+    let key = resolve_key(conn, &mem)?;
+    let now = crate::store::clock::now(conn)?;
+    let existing =
+        get(conn, &key)?.filter(|m| crate::store::clock::live(m.keep_until.as_deref(), &now));
+    may_write(conn, &key, None)?;
+    rules::check_addressed_author(conn, &key, &mem, existing.as_ref())?;
+    let (id, key, _, _) = add_impl(conn, &mem, None, None)?;
     Ok((id, key))
 }
 
@@ -81,26 +92,6 @@ pub(in crate::store) fn may_read_audience(
         .in_tree(conn)
         .with_borrowed(conn);
     Ok(reader.sees(audience))
-}
-
-fn answers_for(conn: &Connection, key: &str, caller: Option<&str>) -> Result<bool> {
-    let Some(caller) = caller else {
-        return Ok(false);
-    };
-    let owner: Option<Option<i64>> = conn
-        .query_row(
-            "SELECT owner FROM memory WHERE key = ?1",
-            params![key],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let Some(Some(owner_id)) = owner else {
-        return Ok(false);
-    };
-    let Some(caller_exact) = pen::id(conn, caller)? else {
-        return Ok(false);
-    };
-    Ok(caller_exact == owner_id || pen::owner(conn, Some(caller))? == Some(owner_id))
 }
 
 pub(in crate::store) fn may_write(
@@ -172,13 +163,7 @@ fn add_impl(
     mem: &Memory,
     note: Option<&str>,
     expected: Option<i64>,
-    actor: Option<&str>,
-    credited: Option<&str>,
 ) -> Result<(i64, String, bool, Option<i64>)> {
-    check_body(&mem.body)?;
-    if let Some(stamp) = &mem.keep_until {
-        crate::store::clock::canonical(conn, stamp)?;
-    }
     let key = resolve_key(conn, mem)?;
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     // Once the deadline passes the key is FREE: an expired-but-unswept row is
@@ -200,12 +185,9 @@ fn add_impl(
     }
     let prepared = prepare(&tx, mem, note)?;
     let queued = prepared.changes_document(mem);
-    may_write(&tx, &prepared.key, actor)?;
     if let Some(current) = check_expected_version(&tx, &prepared.key, expected)? {
         return Ok((0, prepared.key, false, Some(current)));
     }
-    guard_credit(&tx, credited, actor)?;
-    guard_addressed_author(&tx, &prepared.key, mem)?;
     let id = apply(&tx, mem, &prepared)?;
     tx.commit()?;
     Ok((id, prepared.key, queued, None))
@@ -221,139 +203,6 @@ fn check_expected_version(
     };
     let current = live_version(conn, key)?;
     Ok((current != want).then_some(current))
-}
-
-fn guard_credit(conn: &Connection, credited: Option<&str>, actor: Option<&str>) -> Result<()> {
-    match (credited, actor) {
-        (Some(credited), Some(proven)) if !credited.eq_ignore_ascii_case(proven) => {
-            may_act_as(conn, proven, credited)
-        }
-        _ => Ok(()),
-    }
-}
-
-/// A row addressed to others must have an author who can read it. That is the
-/// whole rule; this only says which part of it a write is breaking.
-fn guard_addressed_author(conn: &Connection, key: &str, mem: &Memory) -> Result<()> {
-    let addressed = !mem.audience.trim().is_empty() && mem.audience != audience::PUBLIC;
-    if !addressed {
-        return Ok(());
-    }
-    audience::validated(conn, &mem.audience)?;
-
-    let stored_audience: Option<String> = conn
-        .query_row(
-            "SELECT audience FROM memory WHERE key = ?1",
-            params![key],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten();
-    let stored_author: Option<String> = conn
-        .query_row(
-            "SELECT asserted_by FROM memory WHERE key = ?1",
-            params![key],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten();
-    let is_anonymous =
-        |a: &str| a.trim().is_empty() || a.eq_ignore_ascii_case(crate::identity::ANONYMOUS);
-    let legacy_unattributed = stored_author.as_deref().is_some_and(is_anonymous);
-
-    if mem
-        .asserted_by
-        .as_deref()
-        .map(str::trim)
-        .filter(|a| !a.is_empty())
-        .is_none()
-    {
-        return Err(Error::Invalid(format!(
-            "`{}` is addressed to others but names no author. An unattributed row has nobody to read \
-             it, and the store's own default (`anonymous`) would make it the exact state the audience \
-             rule exists to prevent. Name the pen that writes it, or pass `as: <pen>` with a live lend.",
-            key
-        )));
-    }
-    let author = mem
-        .asserted_by
-        .as_deref()
-        .map(str::trim)
-        .filter(|a| !a.is_empty());
-    if author.is_some_and(is_anonymous) && !legacy_unattributed {
-        return Err(Error::Invalid(format!(
-            "`{}` would be addressed to others only while its author claims to be unattributed \
-             (`{}`). An unattributed row has nobody to read it: name the pen that writes it, or pass \
-             `as: <pen>` with a live lend so the row is theirs.",
-            key,
-            mem.asserted_by.as_deref().unwrap_or("")
-        )));
-    }
-    let Some(author) = author else {
-        return Ok(());
-    };
-    let legacy_author = is_anonymous(author) && legacy_unattributed;
-    if legacy_author || may_read_audience(conn, author, &mem.audience)? {
-        return Ok(());
-    }
-
-    // This comparison chooses prose only, never permission: the refusal above is already
-    // decided by `may_read_audience` on the NEW audience. Here we ask the same trusted
-    // predicate about the OLD audience only to say whether the row was already unreadable
-    // to its author or whether this write is what traps it.
-    let was_trapped = stored_audience
-        .as_deref()
-        .filter(|old| !old.trim().is_empty())
-        .map(|old| may_read_audience(conn, author, old).map(|readable| !readable))
-        .transpose()?
-        .unwrap_or(false);
-    let audience_changed = !same_audience(stored_audience.as_deref(), &mem.audience);
-    Err(Error::Invalid(format!(
-        "`{}` {} invisible to its own author: the audience is `{}` and does not include \
-         `{author}`. {}\n\nAdd `pen:{author}` — or `subtree:<one of {author}'s ancestors>` if \
-         it is for a branch — or make it `public`. If this is genuinely a note FOR someone else \
-         and not for you, credit them (`as: <pen>`, which needs a live lend) so the row is \
-         theirs and the rule has an author who can read it. A row may be addressed to others; \
-         it may not be addressed to others ONLY, because then nobody who answers for it can \
-         read it.",
-        key,
-        if was_trapped {
-            "IS ALREADY"
-        } else {
-            "would be"
-        },
-        mem.audience,
-        if was_trapped && audience_changed {
-            "The row was already unreadable to the pen that wrote it; this write changes the \
-             audience, but the new one excludes the author too."
-        } else if was_trapped {
-            "This write did not create that state — the row was already unreadable to the pen \
-             that wrote it, and this write does not change the audience."
-        } else if audience_changed {
-            "This write changes the audience, and the new one excludes its author."
-        } else {
-            ""
-        }
-    )))
-}
-
-fn same_audience(stored: Option<&str>, next: &str) -> bool {
-    if stored == Some(next) {
-        return true;
-    }
-    match (
-        audience::parse(stored.unwrap_or_default()),
-        audience::parse(next),
-    ) {
-        (Some(old), Some(new)) => {
-            let mut a: Vec<String> = new.iter().map(|t| t.token()).collect();
-            let mut b: Vec<String> = old.iter().map(|t| t.token()).collect();
-            a.sort();
-            b.sort();
-            a == b
-        }
-        _ => false,
-    }
 }
 
 pub fn live_version(conn: &Connection, key: &str) -> Result<i64> {
@@ -442,55 +291,6 @@ pub(in crate::store) fn guard_protected_lease(
     }
 }
 
-pub(in crate::store) fn guard_audience(
-    conn: &Connection,
-    existing: Option<&Memory>,
-    patch: &Patch,
-    writer: Option<&str>,
-) -> Result<()> {
-    let Some(old) = existing else {
-        return Ok(());
-    };
-    if old.audience == audience::PUBLIC {
-        return Ok(());
-    }
-    if patch.private.is_none() && patch.audience.is_none() {
-        return Ok(());
-    }
-    if answers_for(conn, &old.key, writer)? {
-        return Ok(());
-    }
-    let writer = writer.unwrap_or_default();
-    let addressed_exactly = audience::parse(&old.audience)
-        .is_some_and(|targets| targets.iter().any(|t| t.token() == audience::pen(writer)));
-    if addressed_exactly {
-        return Ok(());
-    }
-    let unchanged = patch
-        .audience
-        .as_deref()
-        .and_then(audience::parse)
-        .is_some_and(|t| {
-            let mut a: Vec<String> = t.iter().map(|x| x.token()).collect();
-            let mut b: Vec<String> = audience::parse(&old.audience)
-                .unwrap_or_default()
-                .iter()
-                .map(|x| x.token())
-                .collect();
-            a.sort();
-            b.sort();
-            a == b
-        });
-    if unchanged {
-        return Ok(());
-    }
-    Err(Error::Invalid(format!(
-        "`{}` is private to another pen: its audience is not yours to change. A row you cannot read \
-         is not a row you may publish.",
-        old.key
-    )))
-}
-
 pub fn merge(conn: &Connection, patch: &Patch) -> Result<MergeOutcome> {
     let probe = Memory {
         key: patch.key.clone().unwrap_or_default(),
@@ -515,12 +315,19 @@ pub fn merge(conn: &Connection, patch: &Patch) -> Result<MergeOutcome> {
         existing: existing.as_ref(),
         was_tags: &was_tags,
         writer,
+        next: None,
     };
-    rules::run(rules::RULES_PRE, &ctx)?;
+    rules::run(rules::Phase::Pre, &ctx)?;
     if existing.is_some() {
         may_write(conn, &key, writer)?;
     }
-    rules::run(rules::RULES_POST, &ctx)?;
+
+    let (mem, created) = document(&ctx)?;
+    let after = rules::WriteCtx {
+        next: Some(&mem),
+        ..ctx
+    };
+    rules::run(rules::Phase::Post, &after)?;
     if let Some(id) = patch.from_record {
         let exists: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM record WHERE id = ?1)",
@@ -534,15 +341,11 @@ pub fn merge(conn: &Connection, patch: &Patch) -> Result<MergeOutcome> {
         }
     }
 
-    let (mem, created) = document(&ctx)?;
-
     let (_id, key, queued, conflict) = add_impl(
         conn,
         &mem,
         patch.version_note.as_deref(),
         patch.expected_version,
-        patch.acted_by.as_deref(),
-        patch.asserted_by.as_deref(),
     )?;
     let style = if conflict.is_none() && !crate::store::style::is_identity(&key) {
         crate::store::style::style_hint(&mem.body)
@@ -572,6 +375,7 @@ fn document(ctx: &rules::WriteCtx<'_>) -> Result<(Memory, bool)> {
         .clone()
         .or_else(|| old.map(|o| o.body.clone()))
         .unwrap_or_default();
+    check_body(&body)?;
     let tags = patch
         .tags
         .clone()
@@ -595,17 +399,22 @@ fn document(ctx: &rules::WriteCtx<'_>) -> Result<(Memory, bool)> {
         None => patch.asserted_by.clone(),
     });
     let audience = match &patch.audience {
+        // An explicit audience is validated as given: `Some("")` is a refusal, not
+        // a request for the default public row.
         Some(spec) => audience::validated(ctx.conn, spec)?,
         None => match (patch.private, old) {
-            (None, Some(o)) => o.audience.clone(),
-            (private, _) => audience::for_write(
-                private == Some(true),
-                patch
-                    .acted_by
-                    .as_deref()
-                    .or(patch.asserted_by.as_deref())
-                    .or(old.and_then(|o| o.asserted_by.as_deref())),
-            )?,
+            (None, Some(o)) => audience::validated(ctx.conn, audience::effective(&o.audience))?,
+            (private, _) => {
+                let derived = audience::for_write(
+                    private == Some(true),
+                    patch
+                        .acted_by
+                        .as_deref()
+                        .or(patch.asserted_by.as_deref())
+                        .or(old.and_then(|o| o.asserted_by.as_deref())),
+                )?;
+                audience::validated(ctx.conn, &derived)?
+            }
         },
     };
     let keep_until = match &patch.keep_until {
@@ -634,14 +443,14 @@ fn document(ctx: &rules::WriteCtx<'_>) -> Result<(Memory, bool)> {
     ))
 }
 
-pub(in crate::store) struct Prepared {
+struct Prepared {
     pub(in crate::store) key: String,
     existing: Option<(i64, String, String, Option<String>)>,
     note: Option<String>,
 }
 
 impl Prepared {
-    pub(in crate::store) fn changes_document(&self, mem: &Memory) -> bool {
+    fn changes_document(&self, mem: &Memory) -> bool {
         match &self.existing {
             None => true,
             Some((_, title, body, keep_until)) => {
@@ -651,11 +460,7 @@ impl Prepared {
     }
 }
 
-pub(in crate::store) fn prepare(
-    conn: &Connection,
-    mem: &Memory,
-    note: Option<&str>,
-) -> Result<Prepared> {
+fn prepare(conn: &Connection, mem: &Memory, note: Option<&str>) -> Result<Prepared> {
     let key = resolve_key(conn, mem)?;
     let existing: Option<(i64, String, String, Option<String>)> = conn
         .query_row(
@@ -671,18 +476,19 @@ pub(in crate::store) fn prepare(
     })
 }
 
-pub(in crate::store) fn apply(tx: &Connection, mem: &Memory, prepared: &Prepared) -> Result<i64> {
+fn apply(tx: &Connection, mem: &Memory, prepared: &Prepared) -> Result<i64> {
     let pending = prepared.changes_document(mem);
-    let checked_audience = audience::validated(tx, audience::effective(&mem.audience))?;
+    // `mem.audience` was normalised and validated by `document` (or `add`)
+    // once, before the transaction; apply trusts the decided row.
     let id = match prepared.existing {
         Some((id, _, _, _)) => {
             if pending {
                 version::snapshot(tx, id, &prepared.key, prepared.note.as_deref())?;
             }
-            update_row(tx, id, mem, &checked_audience)?;
+            update_row(tx, id, mem, &mem.audience)?;
             id
         }
-        None => insert_row(tx, &prepared.key, mem, &checked_audience)?,
+        None => insert_row(tx, &prepared.key, mem, &mem.audience)?,
     };
     write_links(tx, id, &prepared.key, &mem.body)?;
     if pending {

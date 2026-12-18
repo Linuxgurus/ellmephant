@@ -79,6 +79,26 @@ pub fn normalise(value: &str) -> crate::error::Result<String> {
         })
 }
 
+/// Whether two audience specs name the same set of addresses, regardless of
+/// token order or spelling. This is the one canonical comparison: the write
+/// rules and the `was_trapped` prose both ask it rather than each sorting a
+/// token vector by hand.
+pub fn same(stored: Option<&str>, next: &str) -> bool {
+    if stored == Some(next) {
+        return true;
+    }
+    match (parse(stored.unwrap_or_default()), parse(next)) {
+        (Some(old), Some(new)) => {
+            let mut a: Vec<String> = new.iter().map(|t| t.token()).collect();
+            let mut b: Vec<String> = old.iter().map(|t| t.token()).collect();
+            a.sort();
+            b.sort();
+            a == b
+        }
+        _ => false,
+    }
+}
+
 pub fn pen(name: &str) -> String {
     format!("{PEN}{}", name.trim().to_ascii_lowercase())
 }

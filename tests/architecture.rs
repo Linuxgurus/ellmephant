@@ -275,3 +275,27 @@ fn the_doors_stay_small() {
         );
     }
 }
+
+#[test]
+fn doors_never_place_authority_law_directly() {
+    for dir in ["src/http_surface", "src/mcp/tools"] {
+        for (path, text) in sources(&root().join(dir)) {
+            let code = code_only(&text);
+            for needle in [
+                "channel_gate(",
+                "may_act_as(",
+                "Class::Record",
+                "Class::Acting",
+                "mail_grant(",
+                "mail_revoke(",
+            ] {
+                assert!(
+                    !code.contains(needle),
+                    "{} names `{needle}` directly — that decision belongs in `ops::` (or the \
+                     store), once, not in a door (#235)",
+                    path.display()
+                );
+            }
+        }
+    }
+}

@@ -185,6 +185,7 @@ pub async fn history_search(
         .unwrap_or(10)
         .clamp(1, 200);
     let scope = authorize(&state, &headers, true)?;
+    proven_pen(&caller, true)?;
     let reader = reader_from(&caller);
     match server
         .with_read("memory_history_search", reader, move |s| {
@@ -228,6 +229,7 @@ pub async fn history_search(
 pub async fn history_erase(
     State(state): State<HttpState>,
     server: Server,
+    caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
@@ -243,6 +245,7 @@ pub async fn history_erase(
             "this destroys text and nothing can restore it: pass confirm=true",
         ));
     }
+    proven_pen(&caller, json)?;
     match (ask_key, ask_orphans) {
         (Some(key), false) => {
             let lookup = key.clone();
@@ -320,6 +323,7 @@ pub async fn upvote(
 ) -> ApiResult<Response> {
     let json = Params::parse(raw.as_deref()).json();
     let scope = authorize(&state, &headers, json)?;
+    proven_pen(&caller, json)?;
     let body = match json_body(&headers, body).await {
         Ok(b) => b,
         Err(e) => return Err(ApiError::bad(json, e)),

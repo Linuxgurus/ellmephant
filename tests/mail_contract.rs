@@ -567,3 +567,84 @@ async fn http_mail_send_stamps_the_proven_pen_and_a_granted_surrogate_says_who_t
         "the letter names the grant that authorised it"
     );
 }
+
+#[tokio::test]
+async fn another_pens_name_is_not_granted_or_revoked_on_either_door() {
+    let dir = tempfile::tempdir().unwrap();
+    let (secret, _other_secret) = provision(dir.path());
+    let (app, mcp) = doors(dir.path());
+
+    let grant = serde_json::json!({
+        "grantor": OTHER, "surrogate": PEN, "note": "not mine to lend",
+    })
+    .to_string();
+    let (status, http_body) = request(
+        &app,
+        Method::POST,
+        "/mail/surrogate/grant",
+        Some((PEN, &secret)),
+        Some("application/json"),
+        &grant,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a pen may grant its own name only: {http_body}"
+    );
+    let mcp_body = mcp_call(
+        mcp.clone(),
+        Some(PEN),
+        "mail_surrogate_grant",
+        serde_json::json!({
+            "grantor": OTHER, "surrogate": PEN, "note": "not mine to lend",
+        }),
+    )
+    .await
+    .expect_err("MCP let a pen grant another pen's name");
+    assert_eq!(
+        http_body.trim(),
+        mcp_body.trim(),
+        "the two doors refuse a foreign grant in different words"
+    );
+    assert!(
+        http_body.contains("may grant its OWN name only"),
+        "{http_body}"
+    );
+
+    let revoke = serde_json::json!({
+        "grantor": OTHER, "surrogate": PEN,
+    })
+    .to_string();
+    let (status, http_body) = request(
+        &app,
+        Method::POST,
+        "/mail/surrogate/revoke",
+        Some((PEN, &secret)),
+        Some("application/json"),
+        &revoke,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a pen may revoke its own grants only: {http_body}"
+    );
+    let mcp_body = mcp_call(
+        mcp,
+        Some(PEN),
+        "mail_surrogate_revoke",
+        serde_json::json!({ "grantor": OTHER, "surrogate": PEN }),
+    )
+    .await
+    .expect_err("MCP let a pen revoke another pen's grant");
+    assert_eq!(
+        http_body.trim(),
+        mcp_body.trim(),
+        "the two doors refuse a foreign revocation in different words"
+    );
+    assert!(
+        http_body.contains("may revoke its OWN grants only"),
+        "{http_body}"
+    );
+}

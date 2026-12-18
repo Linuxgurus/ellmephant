@@ -75,27 +75,18 @@ impl MemoryServer {
         ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<MailGrantParams>,
     ) -> std::result::Result<String, String> {
-        let caller = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        if !caller.eq_ignore_ascii_case(p.grantor.trim()) {
-            return Err(format!(
-                "refused: `{caller}` may grant its OWN name only; `{}` must grant itself",
-                p.grantor
-            ));
-        }
-        let grantor = p.grantor;
-        let surrogate = p.surrogate;
-        let scopes = p.scopes.unwrap_or_else(|| "send".to_string());
-        let expires_at = p.expires_at;
-        let note = p.note;
+        let who = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
+        let caller = crate::names::Pen::new(&who).map_err(|e| e.to_string())?;
+        let cmd = crate::ops::MailGrant {
+            grantor: p.grantor,
+            surrogate: p.surrogate,
+            scopes: p.scopes.unwrap_or_else(|| "send".to_string()),
+            expires_at: p.expires_at,
+            note: p.note,
+        };
         let out = self
             .with_store("mail_surrogate_grant", move |s| {
-                s.mail_grant(
-                    &grantor,
-                    &surrogate,
-                    &scopes,
-                    expires_at.as_deref(),
-                    note.as_deref(),
-                )
+                crate::ops::mail_surrogate_grant(s, &caller, cmd)
             })
             .await?;
         Ok(json_ok(
@@ -119,16 +110,12 @@ impl MemoryServer {
         ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<MailRevokeParams>,
     ) -> std::result::Result<String, String> {
-        let caller = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        if !caller.eq_ignore_ascii_case(p.grantor.trim()) {
-            return Err(format!(
-                "refused: `{caller}` may revoke its OWN grants only"
-            ));
-        }
+        let who = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
+        let caller = crate::names::Pen::new(&who).map_err(|e| e.to_string())?;
         let (grantor, surrogate) = (p.grantor, p.surrogate);
         let n = self
             .with_store("mail_surrogate_revoke", move |s| {
-                s.mail_revoke(&grantor, &surrogate)
+                crate::ops::mail_surrogate_revoke(s, &caller, &grantor, &surrogate)
             })
             .await?;
         Ok(json_ok(serde_json::json!({ "revoked": n })))

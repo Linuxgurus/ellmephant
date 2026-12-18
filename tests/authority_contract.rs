@@ -334,6 +334,38 @@ fn cases() -> Vec<Case> {
             content_type: Some("application/json"),
             body: r#"{"key":"probe-project","title":"Probe project","status":"active"}"#,
         },
+        Case {
+            tool: "mail_prune",
+            args: serde_json::json!({ "keep_days": 30 }),
+            method: || Method::POST,
+            uri: "/mail/prune?keep_days=30",
+            content_type: None,
+            body: "",
+        },
+        Case {
+            tool: "memory_history_search",
+            args: serde_json::json!({ "query": "body", "k": 10 }),
+            method: || Method::GET,
+            uri: "/history/search?q=body&k=10",
+            content_type: None,
+            body: "",
+        },
+        Case {
+            tool: "memory_history_erase",
+            args: serde_json::json!({ "orphans": true, "confirm": true }),
+            method: || Method::DELETE,
+            uri: "/history?orphans=true&confirm=true",
+            content_type: None,
+            body: "",
+        },
+        Case {
+            tool: "memory_upvote",
+            args: serde_json::json!({ "keys": "alpha" }),
+            method: || Method::POST,
+            uri: "/memory/alpha/upvote",
+            content_type: None,
+            body: "",
+        },
     ]
 }
 

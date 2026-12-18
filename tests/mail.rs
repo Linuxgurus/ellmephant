@@ -292,6 +292,85 @@ fn an_expired_grant_is_refused() -> Result<()> {
 }
 
 #[test]
+fn an_rfc3339_past_deadline_is_not_live() -> Result<()> {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths)?;
+    let grant = mail::grant(
+        &conn,
+        "james",
+        "cline",
+        "send",
+        Some("2000-01-01T00:00:00Z"),
+        None,
+    )?;
+    assert_eq!(
+        grant.expires_at.as_deref(),
+        Some("2000-01-01 00:00:00"),
+        "the deadline is canonicalised to UTC at write time"
+    );
+
+    let err = mail::send(&conn, "cline", "james", "stet", "s", "b", "text").unwrap_err();
+    assert!(err.to_string().contains("may not send as"), "{err}");
+    Ok(())
+}
+
+#[test]
+fn an_rfc3339_future_deadline_is_live_and_converted_to_utc() -> Result<()> {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths)?;
+    let grant = mail::grant(
+        &conn,
+        "james",
+        "cline",
+        "send",
+        Some("2999-01-01T01:00:00+02:00"),
+        None,
+    )?;
+    assert_eq!(
+        grant.expires_at.as_deref(),
+        Some("2998-12-31 23:00:00"),
+        "an offset is folded into UTC"
+    );
+
+    let env = mail::send(&conn, "cline", "james", "stet", "s", "b", "text")?;
+    assert_eq!(env.sender, "james");
+    Ok(())
+}
+
+#[test]
+fn a_garbage_deadline_is_refused_at_grant_time() -> Result<()> {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths)?;
+    for bad in [
+        "later",
+        "never",
+        "2026-13-01T00:00:00Z",
+        "2026-02-30T00:00:00Z",
+        "2026-01-01",
+    ] {
+        let err = mail::grant(&conn, "james", "cline", "send", Some(bad), None).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("RFC3339") && msg.contains("YYYY-MM-DD HH:MM:SS"),
+            "{bad}: {msg}"
+        );
+    }
+    let count: i64 = conn.query_row("SELECT count(*) FROM mail_surrogate", [], |r| r.get(0))?;
+    assert_eq!(count, 0, "nothing is silently stored");
+    Ok(())
+}
+
+#[test]
+fn a_null_deadline_remains_standing() -> Result<()> {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths)?;
+    let grant = mail::grant(&conn, "james", "cline", "send", None, None)?;
+    assert!(grant.expires_at.is_none());
+    assert!(mail::may_send_as(&conn, "cline", "james").is_ok());
+    Ok(())
+}
+
+#[test]
 fn the_owner_is_the_only_reader() -> Result<()> {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths)?;

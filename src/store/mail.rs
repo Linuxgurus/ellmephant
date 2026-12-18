@@ -389,6 +389,10 @@ pub fn grant(
     }
     let scopes = scopes_valid(scopes)
         .ok_or_else(|| Error::Invalid("scopes must be a comma list of: send".into()))?;
+    let expires_at = match expires_at {
+        Some(raw) => Some(crate::store::clock::canonical_deadline(conn, raw)?),
+        None => None,
+    };
 
     conn.execute(
         "INSERT INTO mail_surrogate (grantor, surrogate, scopes, expires_at, note)
@@ -462,7 +466,7 @@ fn grant_at(
               WHERE lower(grantor) = lower(?1)
                 AND lower(surrogate) = lower(?2)
                 AND revoked_at IS NULL
-                AND (expires_at IS NULL OR expires_at > datetime('now'))
+                AND (expires_at IS NULL OR datetime(expires_at) > datetime('now'))
                 AND instr(',' || replace(scopes, ' ', '') || ',', ',' || ?3 || ',') > 0",
             params![grantor.trim(), surrogate.trim(), scope],
             |r| r.get(0),

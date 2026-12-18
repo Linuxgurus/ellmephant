@@ -63,16 +63,7 @@ pub struct MergePlan {
     pub refused: Vec<Refusal>,
 }
 
-pub fn find(conn: &Connection, max_distance: f32, limit: usize) -> Result<Vec<DupePair>> {
-    find_seen(
-        conn,
-        &crate::store::audience::Reader::everything(),
-        max_distance,
-        limit,
-    )
-}
-
-pub fn find_seen(
+pub fn find(
     conn: &Connection,
     reader: &crate::store::audience::Reader,
     max_distance: f32,
@@ -126,13 +117,13 @@ pub fn find_seen(
     Ok(pairs)
 }
 
-pub fn plan_seen(
+pub fn plan_for(
     conn: &Connection,
     reader: &crate::store::audience::Reader,
     max_distance: f32,
     limit: usize,
 ) -> Result<MergePlan> {
-    let pairs = find_seen(conn, reader, max_distance, limit)?;
+    let pairs = find(conn, reader, max_distance, limit)?;
     plan(conn, &pairs)
 }
 

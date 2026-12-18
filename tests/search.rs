@@ -5,6 +5,7 @@ use ellmephant::db;
 use ellmephant::embed::HashEmbedder;
 use ellmephant::search::{self, Hit, MatchMode, Neighbor, Query};
 use ellmephant::store::Memory;
+use ellmephant::store::audience::Reader;
 use ellmephant::wire::search::{Field, Fields, to_wire_json};
 use rusqlite::Connection;
 
@@ -718,7 +719,7 @@ fn the_orphan_predicate_lists_what_the_stat_counts_and_retires_a_row_that_gains_
     q.orphans = true;
     q.k = 50;
     assert_eq!(hit_keys(&conn, &q), ["lonely"]);
-    let stats = ellmephant::store::stats::compute(&conn).expect("stats");
+    let stats = ellmephant::store::stats::compute(&conn, &Reader::everything()).expect("stats");
     assert_eq!(
         stats.orphans, 1,
         "the predicate and the count read the same tables"
@@ -761,7 +762,7 @@ fn the_untagged_predicate_intersects_and_agrees_with_the_stat() {
     q.untagged = true;
     q.k = 50;
     assert_eq!(hit_keys(&conn, &q), ["bare", "bare-linked"]);
-    let stats = ellmephant::store::stats::compute(&conn).expect("stats");
+    let stats = ellmephant::store::stats::compute(&conn, &Reader::everything()).expect("stats");
     assert_eq!(stats.untagged, 2);
 
     q.orphans = true;

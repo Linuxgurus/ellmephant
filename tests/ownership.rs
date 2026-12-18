@@ -4,6 +4,7 @@ use common::{count, temp_store};
 
 use ellmephant::embed::HashEmbedder;
 
+use ellmephant::store::audience::Reader;
 use ellmephant::store::{self, Memory};
 
 const DIM: usize = 8;
@@ -684,7 +685,7 @@ fn stats_separate_the_commons_from_the_unattributed() {
     )
     .unwrap();
 
-    let stats = store::stats::compute(&conn).expect("stats");
+    let stats = store::stats::compute(&conn, &Reader::everything()).expect("stats");
     assert_eq!(stats.commons, 1, "one released row, author still named");
     assert_eq!(
         stats.unattributed, 1,

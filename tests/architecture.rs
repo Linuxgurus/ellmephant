@@ -175,6 +175,99 @@ fn the_store_stays_split() {
     }
 }
 
+/// #351: audience visibility is one enforced seam, not a per-module convention. A row-returning
+/// read must take the caller's `Reader`; the doors and the store may not construct the
+/// unscoped/maintenance view, and the old non-reader `_seen` pairs are gone.
+#[test]
+fn audience_visibility_has_no_door_or_store_bypass() {
+    let mut maintenance_calls = Vec::new();
+    for (path, text) in sources(&root().join("src")) {
+        let code = code_only(&text);
+        let rel = path
+            .strip_prefix(root())
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if code.contains("Reader::maintenance()") {
+            maintenance_calls.push(rel.clone());
+        }
+        if rel == "src/store/audience.rs" {
+            continue;
+        }
+        assert!(
+            !code.contains("Reader::everything()"),
+            "{rel} constructs `Reader::everything()` — doors and store reads take the caller's \
+             Reader; the unscoped view is for tests only (#351)"
+        );
+        if rel.starts_with("src/mcp/")
+            || rel.starts_with("src/http_surface/")
+            || rel.starts_with("src/store/")
+        {
+            assert!(
+                !code.contains("Reader::maintenance()"),
+                "{rel} constructs the maintenance reader inside a door/store path — audience \
+                 filtering cannot be skipped there (#351)"
+            );
+        }
+    }
+    maintenance_calls.sort();
+    assert_eq!(
+        maintenance_calls,
+        ["src/bench/mod.rs", "src/cli/doctor.rs", "src/http.rs"],
+        "Reader::maintenance() is only for explicit diagnostics/evaluation, never a door or \
+         store query (#351)"
+    );
+
+    for file in [
+        "store/links.rs",
+        "store/project.rs",
+        "store/dupes.rs",
+        "store/tags.rs",
+        "store/stats.rs",
+        "store/session.rs",
+    ] {
+        let text = std::fs::read_to_string(root().join("src").join(file)).expect("source");
+        let code = code_only(&text);
+        for name in [
+            "dangling_seen",
+            "audit_seen",
+            "backlinks_seen",
+            "preload_seen",
+            "view_seen",
+            "find_seen",
+            "plan_seen",
+            "keys_with_seen",
+            "list_seen",
+            "vocabulary_seen",
+            "compute_seen",
+        ] {
+            assert!(
+                !code.contains(&format!("fn {name}")),
+                "src/{file} still defines the duplicated `{name}` wrapper — row-scoped reads take \
+                 a Reader directly (#351)"
+            );
+        }
+    }
+
+    let resolver = std::fs::read_to_string(root().join("src/store/visibility.rs"))
+        .expect("audience resolver module");
+    for dir in ["src/store"] {
+        for (path, text) in sources(&root().join(dir)) {
+            if path.ends_with("store/visibility.rs") {
+                continue;
+            }
+            let code = code_only(&text);
+            assert!(
+                !code.contains("version::read_latest(") || path.ends_with("store/version.rs"),
+                "{} re-implements the version-snapshot audience fallback outside \
+                 `store::visibility::AudienceResolver` (#351)",
+                path.display()
+            );
+        }
+    }
+    assert!(!resolver.is_empty());
+}
+
 #[test]
 fn the_doors_stay_small() {
     for (name, cap) in [("src/mcp/mod.rs", 1000), ("src/http_surface/mod.rs", 1000)] {

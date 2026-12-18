@@ -186,7 +186,7 @@ impl MemoryServer {
         let (rows, head, unread) = self
             .with_read(
                 "mail_index",
-                crate::store::audience::Reader::everything(),
+                reader_of(&ctx, self.declared.as_deref(), &self.paths),
                 move |s| {
                     Ok((
                         s.mail_index(&who, before, count)?,
@@ -285,7 +285,7 @@ impl MemoryServer {
         let (rows, head, unread) = self
             .with_read(
                 "mail_search",
-                crate::store::audience::Reader::everything(),
+                reader_of(&ctx, self.declared.as_deref(), &self.paths),
                 move |s| {
                     Ok((
                         s.mail_search(&who, &needle, before, count)?,

@@ -106,21 +106,13 @@ fn ratio(a: i64, b: i64) -> f64 {
     if b <= 0 { 0.0 } else { a as f64 / b as f64 }
 }
 
-pub fn vocabulary(conn: &Connection) -> Result<Vec<(String, i64)>> {
-    vocabulary_seen(conn, &crate::store::audience::Reader::everything())
-}
-
-pub fn vocabulary_seen(
+pub fn vocabulary(
     conn: &Connection,
     reader: &crate::store::audience::Reader,
 ) -> Result<Vec<(String, i64)>> {
-    let mut counts = tags::list_seen(conn, reader)?;
+    let mut counts = tags::list(conn, reader)?;
     counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     Ok(counts)
-}
-
-pub fn compute(conn: &Connection) -> Result<Stats> {
-    compute_seen(conn, &crate::store::audience::Reader::everything())
 }
 
 /// One aggregate scan of the rows the reader may see: every per-row total the digest reports.
@@ -184,13 +176,13 @@ fn attribution(conn: &Connection) -> Result<(i64, i64)> {
     )?)
 }
 
-pub fn compute_seen(conn: &Connection, reader: &crate::store::audience::Reader) -> Result<Stats> {
+pub fn compute(conn: &Connection, reader: &crate::store::audience::Reader) -> Result<Stats> {
     let scope = reader.scope();
     let t = Totals::read(conn, &scope)?;
     let (commons, unattributed) = attribution(conn)?;
     let tags = tag_summary(conn, reader)?;
     let visible_keys = reader.visible_keys(conn)?;
-    let links = link_summary(conn, &scope, visible_keys.as_ref())?;
+    let links = link_summary(conn, reader, &scope, visible_keys.as_ref())?;
     let citations = citation_summary(conn, &scope, visible_keys.as_ref())?;
     let rankings = useful_rankings(conn, &scope)?;
     let queue = encode::counts(conn)?;
@@ -259,7 +251,7 @@ struct TagSummary {
 }
 
 fn tag_summary(conn: &Connection, reader: &crate::store::audience::Reader) -> Result<TagSummary> {
-    let mut counts = tags::list_seen(conn, reader)?;
+    let mut counts = tags::list(conn, reader)?;
     let distinct = counts.len() as i64;
     let assignments = counts.iter().map(|(_, count)| count).sum();
     let singletons = counts.iter().filter(|(_, count)| *count == 1).count() as i64;
@@ -283,6 +275,7 @@ struct LinkSummary {
 
 fn link_summary(
     conn: &Connection,
+    reader: &crate::store::audience::Reader,
     scope: &crate::store::audience::Scope,
     visible_keys: Option<&std::collections::HashSet<String>>,
 ) -> Result<LinkSummary> {
@@ -291,7 +284,7 @@ fn link_summary(
         "memory_link l JOIN memory m ON m.id = l.from_id",
         "l.to_type = 'memory'",
     )?;
-    let dangling = links::dangling(conn)?
+    let dangling = links::dangling(conn, reader)?
         .into_iter()
         .filter(|d| visible_keys.is_none_or(|keys| d.from_keys.iter().any(|k| keys.contains(k))))
         .count() as i64;

@@ -1,4 +1,4 @@
-use crate::mcp::context::{caller_of, pen_name};
+use crate::mcp::context::{caller_of, pen_name, reader_of};
 use crate::mcp::*;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{tool, tool_router};
@@ -106,6 +106,7 @@ impl MemoryServer {
     )]
     async fn claim_list(
         &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<ClaimListParams>,
     ) -> std::result::Result<String, String> {
         let name = p.name;
@@ -113,7 +114,7 @@ impl MemoryServer {
         let rows = self
             .with_read(
                 "claim_list",
-                crate::store::audience::Reader::everything(),
+                reader_of(&ctx, self.declared.as_deref(), &self.paths),
                 move |s| s.claims(lookup.as_deref()),
             )
             .await?;
@@ -124,7 +125,7 @@ impl MemoryServer {
             let rev = self
                 .with_read(
                     "claim_list",
-                    crate::store::audience::Reader::everything(),
+                    reader_of(&ctx, self.declared.as_deref(), &self.paths),
                     move |s| s.claim_revocations(lookup.as_deref(), 50),
                 )
                 .await?;

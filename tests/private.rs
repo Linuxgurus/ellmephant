@@ -197,9 +197,9 @@ fn backlinks_and_history_do_not_name_it() -> Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let conn = seeded(dir.path());
 
-    let others = store::links::backlinks_seen(&conn, "stets-note", &Reader::pen("james"))?;
+    let others = store::links::backlinks(&conn, "stets-note", &Reader::pen("james"))?;
     assert!(others.is_empty(), "{others:?}");
-    let mine = store::links::backlinks_seen(&conn, "stets-note", &Reader::pen("stet"))?;
+    let mine = store::links::backlinks(&conn, "stets-note", &Reader::pen("stet"))?;
     assert_eq!(mine.len(), 1, "{mine:?}");
 
     store::merge(
@@ -221,9 +221,9 @@ fn backlinks_and_history_do_not_name_it() -> Result<()> {
 fn stats_counts_only_what_the_reader_may_see() -> Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let conn = seeded(dir.path());
-    let all = store::stats::compute_seen(&conn, &Reader::pen("stet"))?;
-    let some = store::stats::compute_seen(&conn, &Reader::pen("james"))?;
-    let none = store::stats::compute_seen(&conn, &Reader::anonymous())?;
+    let all = store::stats::compute(&conn, &Reader::pen("stet"))?;
+    let some = store::stats::compute(&conn, &Reader::pen("james"))?;
+    let none = store::stats::compute(&conn, &Reader::anonymous())?;
     assert_eq!(all.memories, 3);
     assert_eq!(some.memories, 2, "another pen must not count it");
     assert_eq!(none.memories, 2, "nor may a penless reader");
@@ -275,14 +275,14 @@ fn project_preload_omits_what_the_reader_cannot_see() -> Result<()> {
         },
         Some(&["open-note".to_string(), "stets-note".to_string()]),
     )?;
-    let mine = store::project::preload_seen(
+    let mine = store::project::preload(
         &conn,
         "prj",
         store::project::Hydrate::None,
         &Reader::pen("stet"),
     )?;
     assert_eq!(mine.len(), 2);
-    let theirs = store::project::preload_seen(
+    let theirs = store::project::preload(
         &conn,
         "prj",
         store::project::Hydrate::None,

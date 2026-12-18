@@ -325,7 +325,7 @@ mod tests {
             )
             .expect("add");
         }
-        let s = stats::compute(&conn).expect("stats");
+        let s = stats::compute(&conn, &crate::store::audience::Reader::anonymous()).expect("stats");
         let text = super::stats_text(&s);
         assert!(
             text.contains("cited         hub (1)"),

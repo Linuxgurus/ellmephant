@@ -39,7 +39,7 @@ impl BootView {
             .transpose()?;
         let tag = boot_tag(pen).unwrap_or_default();
         let self_set = match boot_tag(pen) {
-            Some(tag) => tags::keys_with_seen(conn, &tag, reader)?,
+            Some(tag) => tags::keys_with(conn, &tag, reader)?,
             None => Vec::new(),
         };
         Ok(BootView {

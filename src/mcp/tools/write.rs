@@ -124,11 +124,13 @@ impl MemoryServer {
         ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<HistorySearchParams>,
     ) -> std::result::Result<String, String> {
-        let _pen = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
+        pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
+        let reader = crate::mcp::context::reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let limit = p.k.unwrap_or(10).clamp(1, 200);
+        let query = p.query.clone();
         let hits = self
-            .with_store("memory_history_search", move |s| {
-                s.history_search(&p.query, limit)
+            .with_read("memory_history_search", reader, move |s| {
+                s.history_search(&query, limit)
             })
             .await?;
         let rows: Vec<serde_json::Value> = hits

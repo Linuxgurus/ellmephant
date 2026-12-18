@@ -34,7 +34,8 @@ pub fn reparse(paths: &Paths, cfg: &Config) -> Result<()> {
         "re-parsed {} document(s); the graph now holds {} edge(s)",
         report.rows, report.edges
     );
-    let audit = links::audit(&conn)?;
+    let reader = crate::store::audience::Reader::maintenance();
+    let audit = links::audit(&conn, &reader)?;
     println!(
         "  dangling targets  {}",
         links::dangling_targets(&audit.dangling)
@@ -161,9 +162,10 @@ fn print_index_health(conn: &Connection) -> Result<()> {
     }
 
     let edges: i64 = conn.query_row("SELECT count(*) FROM memory_link", [], |r| r.get(0))?;
-    let dangling = links::dangling(conn)?.len();
+    let reader = crate::store::audience::Reader::maintenance();
+    let dangling = links::dangling(conn, &reader)?.len();
     println!("  links          {edges} edge(s), {dangling} dangling");
-    let tag_count = tags::list(conn)?.len();
+    let tag_count = tags::list(conn, &reader)?.len();
     println!("  tags           {tag_count} tag(s)");
     let projects = project::count(conn)?;
     let project_rot = project::dangling(conn)?.len();

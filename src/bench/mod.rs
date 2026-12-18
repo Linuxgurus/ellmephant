@@ -119,7 +119,7 @@ pub fn evaluate(
         let bundle = search::run(
             conn,
             embedder,
-            &crate::store::audience::Reader::everything(),
+            &crate::store::audience::Reader::maintenance(),
             &query,
         )?;
         if let Some(rank) = bundle
@@ -241,7 +241,7 @@ pub fn timings(
         search::run(
             conn,
             Some(embedder),
-            &crate::store::audience::Reader::everything(),
+            &crate::store::audience::Reader::maintenance(),
             &query,
         )?;
         search_times.push(started.elapsed().as_secs_f64() * 1e3);

@@ -238,28 +238,30 @@ impl Audit {
     }
 }
 
-pub fn dangling(conn: &Connection) -> Result<Vec<Dangling>> {
-    group_dangling(dangling_rows(conn)?)
+pub fn dangling(
+    conn: &Connection,
+    reader: &crate::store::audience::Reader,
+) -> Result<Vec<Dangling>> {
+    group_dangling(dangling_rows(conn, reader)?)
 }
 
-pub fn dangling_edges(conn: &Connection) -> Result<Vec<DanglingEdge>> {
-    Ok(edges(dangling_rows(conn)?))
+pub fn dangling_edges(
+    conn: &Connection,
+    reader: &crate::store::audience::Reader,
+) -> Result<Vec<DanglingEdge>> {
+    Ok(edges(dangling_rows(conn, reader)?))
 }
 
-/// The maintenance view: every broken edge, and the cross-audience edges that a per-reader audit
-/// must keep out of both lists.
-pub fn audit(conn: &Connection) -> Result<Audit> {
-    audit_seen(conn, &crate::store::audience::Reader::everything())
-}
-
-pub fn audit_seen(conn: &Connection, reader: &crate::store::audience::Reader) -> Result<Audit> {
+/// Every broken edge visible to this reader, and the cross-audience edges that a per-reader
+/// audit must keep out of both lists (shown only to a maintenance reader).
+pub fn audit(conn: &Connection, reader: &crate::store::audience::Reader) -> Result<Audit> {
     let withheld = if reader.is_maintenance() {
         Some(edges(withheld_rows(conn)?))
     } else {
         None
     };
     Ok(Audit {
-        dangling: edges(dangling_rows_seen(conn, reader)?),
+        dangling: edges(dangling_rows(conn, reader)?),
         withheld,
     })
 }
@@ -284,14 +286,10 @@ pub fn dangling_targets(edges: &[DanglingEdge]) -> usize {
     targets.len()
 }
 
-fn dangling_rows(conn: &Connection) -> Result<Vec<(String, Kind, String)>> {
-    dangling_rows_seen(conn, &crate::store::audience::Reader::everything())
-}
-
 /// Broken edges whose referrer this reader may see. The target's existence is read from truth (a
 /// key that is not in `memory`), never from the reader's scope: a private target still resolves,
 /// so it is not reported as missing to anyone.
-fn dangling_rows_seen(
+fn dangling_rows(
     conn: &Connection,
     reader: &crate::store::audience::Reader,
 ) -> Result<Vec<(String, Kind, String)>> {
@@ -646,26 +644,16 @@ pub struct Backlink {
     pub title: String,
 }
 
-pub fn backlinks(conn: &Connection, key: &str) -> Result<Vec<Backlink>> {
-    backlinks_seen(conn, key, &crate::store::audience::Reader::everything())
-}
-
-pub fn backlinks_seen(
+pub fn backlinks(
     conn: &Connection,
     key: &str,
     reader: &crate::store::audience::Reader,
 ) -> Result<Vec<Backlink>> {
-    let target: Option<(String, Option<String>)> = conn
-        .query_row(
-            "SELECT audience, keep_until FROM memory WHERE key = ?1",
-            params![key],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
+    let resolver = crate::store::visibility::AudienceResolver::new(reader);
     let now = crate::store::clock::now(conn)?;
-    if target.is_some_and(|(audience, keep_until)| {
-        !reader.sees_live(&audience, keep_until.as_deref(), &now)
-    }) {
+    if let Some(row) = resolver.row(conn, key)?
+        && !resolver.sees(&row, &now)
+    {
         return Ok(Vec::new());
     }
     let scope = reader.scope();

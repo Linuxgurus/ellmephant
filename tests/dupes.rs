@@ -4,6 +4,7 @@ use common::temp_store;
 use ellmephant::db;
 use ellmephant::embed::HashEmbedder;
 use ellmephant::index::vec;
+use ellmephant::store::audience::Reader;
 use ellmephant::store::{Memory, dupes};
 
 fn memory(key: &str, title: &str, body: &str) -> Memory {
@@ -31,15 +32,23 @@ fn finds_only_the_pair_inside_the_ceiling() {
         vec::upsert(tx, c, "memory", "kc", &[0.0, 1.0, 0.0, 0.0]).unwrap();
     });
 
-    let pairs = dupes::find(&conn, 0.05, 50).unwrap();
+    let pairs = dupes::find(&conn, &Reader::everything(), 0.05, 50).unwrap();
     assert_eq!(pairs.len(), 1, "{pairs:?}");
     let p = &pairs[0];
     assert_eq!((p.key_a.as_str(), p.key_b.as_str()), ("alpha", "beta"));
     assert_eq!((p.title_a.as_str(), p.title_b.as_str()), ("A", "B"));
     assert!(p.distance < 0.01, "closer than the ceiling: {}", p.distance);
 
-    assert!(dupes::find(&conn, 0.0001, 50).unwrap().is_empty());
-    assert!(dupes::find(&conn, 0.05, 0).unwrap().is_empty());
+    assert!(
+        dupes::find(&conn, &Reader::everything(), 0.0001, 50)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        dupes::find(&conn, &Reader::everything(), 0.05, 0)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -54,7 +63,7 @@ fn a_pair_is_emitted_once_not_twice() {
         vec::upsert(tx, b, "memory", "kb", &[1.0, 0.0, 0.0, 0.0]).unwrap();
     });
 
-    let pairs = dupes::find(&conn, 0.05, 50).unwrap();
+    let pairs = dupes::find(&conn, &Reader::everything(), 0.05, 50).unwrap();
     assert_eq!(pairs.len(), 1, "one pair, not two: {pairs:?}");
     assert_eq!(pairs[0].distance, 0.0);
 }
@@ -63,11 +72,19 @@ fn a_pair_is_emitted_once_not_twice() {
 fn an_empty_or_single_row_store_is_quiet() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");
-    assert!(dupes::find(&conn, 0.05, 50).unwrap().is_empty());
+    assert!(
+        dupes::find(&conn, &Reader::everything(), 0.05, 50)
+            .unwrap()
+            .is_empty()
+    );
 
     let embedder = HashEmbedder::new(4);
     common::add_now(&conn, &embedder, &memory("solo", "Solo", "only")).unwrap();
-    assert!(dupes::find(&conn, 0.05, 50).unwrap().is_empty());
+    assert!(
+        dupes::find(&conn, &Reader::everything(), 0.05, 50)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 fn pair(
@@ -101,7 +118,7 @@ fn a_dated_series_is_marked_series_and_the_plan_refuses_it() {
         body,
     );
 
-    let pairs = dupes::find(&conn, 0.05, 50).unwrap();
+    let pairs = dupes::find(&conn, &Reader::everything(), 0.05, 50).unwrap();
     assert_eq!(pairs.len(), 1, "{pairs:?}");
     assert_eq!(pairs[0].class, dupes::Class::Series);
 
@@ -136,7 +153,7 @@ fn the_same_row_twice_is_a_duplicate_and_the_plan_names_the_keeper() {
     stamp(&conn, "aaa-spine-boundary", "2026-01-01 00:00:00");
     stamp(&conn, "bbb-spine-boundary", "2026-01-01 00:00:00");
 
-    let pairs = dupes::find(&conn, 0.05, 50).unwrap();
+    let pairs = dupes::find(&conn, &Reader::everything(), 0.05, 50).unwrap();
     assert_eq!(pairs[0].class, dupes::Class::Duplicate);
 
     let plan = dupes::plan(&conn, &pairs).unwrap();
@@ -161,7 +178,7 @@ fn a_verbatim_capture_with_an_address_is_an_artifact() {
         body,
     );
 
-    let pairs = dupes::find(&conn, 0.05, 50).unwrap();
+    let pairs = dupes::find(&conn, &Reader::everything(), 0.05, 50).unwrap();
     assert_eq!(pairs[0].class, dupes::Class::Artifact);
     let plan = dupes::plan(&conn, &pairs).unwrap();
     assert!(
@@ -190,7 +207,7 @@ fn a_cluster_of_three_gets_one_keeper_and_executable_steps() {
     stamp(&conn, "bbb-cluster", "2026-01-01 00:00:01");
     stamp(&conn, "ccc-cluster", "2026-01-01 00:00:02");
 
-    let pairs = dupes::find(&conn, 0.05, 50).unwrap();
+    let pairs = dupes::find(&conn, &Reader::everything(), 0.05, 50).unwrap();
     assert_eq!(
         pairs.len(),
         3,
@@ -270,7 +287,7 @@ fn a_three_row_cluster_plan_is_executable() {
         common::in_tx(&conn, |tx| vec::upsert(tx, id, "memory", key, &vector)).unwrap();
     }
 
-    let pairs = dupes::find(&conn, 0.05, 50).unwrap();
+    let pairs = dupes::find(&conn, &Reader::everything(), 0.05, 50).unwrap();
     // ★ The pair SHAPE is checked, not assumed: if the finder returns something else (a star, a
     // triangle, one pair, or a refusal class), this test says so instead of quietly adapting.
     let shape: BTreeSet<(String, String)> = pairs
@@ -370,7 +387,7 @@ fn a_capture_quoted_by_a_lesson_is_refused_not_merged() {
         &lesson,
     );
 
-    let pairs = dupes::find(&conn, 0.05, 50).unwrap();
+    let pairs = dupes::find(&conn, &Reader::everything(), 0.05, 50).unwrap();
     assert_eq!(pairs[0].class, dupes::Class::Artifact);
     let plan = dupes::plan(&conn, &pairs).unwrap();
     assert!(
@@ -394,7 +411,7 @@ fn close_by_embedding_but_different_in_content_is_distinct() {
         "the offsite job runs at 04:30 and reports the id count it verified.",
     );
 
-    let pairs = dupes::find(&conn, 0.05, 50).unwrap();
+    let pairs = dupes::find(&conn, &Reader::everything(), 0.05, 50).unwrap();
     assert_eq!(pairs[0].class, dupes::Class::Distinct);
     let plan = dupes::plan(&conn, &pairs).unwrap();
     assert!(plan.steps.is_empty());

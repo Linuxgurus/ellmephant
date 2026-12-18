@@ -32,6 +32,7 @@ pub mod style;
 pub mod sudo;
 pub mod tags;
 pub mod version;
+pub mod visibility;
 
 mod fork;
 mod memory;

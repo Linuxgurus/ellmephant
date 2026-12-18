@@ -34,7 +34,7 @@ fn digest_counts_spread_tags_and_links() {
     common::add_now(&conn, &embedder, &memory("b", "plain body", &["k8s"])).expect("add b");
     common::add_now(&conn, &embedder, &memory("c", "orphan body", &[])).expect("add c");
 
-    let s = stats::compute(&conn).expect("stats");
+    let s = stats::compute(&conn, &Reader::everything()).expect("stats");
 
     assert_eq!(s.memories, 3);
     assert_eq!(s.body_min, "plain body".len() as i64);
@@ -82,7 +82,7 @@ fn the_digest_carries_the_encode_queue() {
     let _spec = ellmephant::embed::VecSpec::of(&embedder);
 
     store::add(&conn, &memory("queued", "owed a vector", &["k8s"])).expect("add");
-    let s = stats::compute(&conn).expect("stats");
+    let s = stats::compute(&conn, &Reader::everything()).expect("stats");
     assert_eq!(s.encode_pending, 1, "the write scheduled its document");
     assert_eq!(s.encode_failed, 0, "and nothing has failed");
     assert!(
@@ -92,7 +92,7 @@ fn the_digest_carries_the_encode_queue() {
 
     let processed = ellmephant::store::encode::drain(&conn, &embedder, 10).expect("drain");
     assert_eq!(processed, 1);
-    let s = stats::compute(&conn).expect("stats");
+    let s = stats::compute(&conn, &Reader::everything()).expect("stats");
     assert_eq!(s.encode_pending, 0);
     assert_eq!(s.encode_failed, 0);
     assert_eq!(
@@ -106,7 +106,7 @@ fn an_empty_store_is_all_zeroes_not_a_panic() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");
 
-    let s = stats::compute(&conn).expect("stats");
+    let s = stats::compute(&conn, &Reader::everything()).expect("stats");
     assert_eq!(s.memories, 0);
     assert_eq!(s.distinct_tags, 0);
     assert_eq!(s.orphans, 0);
@@ -132,7 +132,7 @@ fn telemetry_totals_and_top_useful() {
     store::record_useful(&conn, "b").unwrap();
     store::record_useful(&conn, "a").unwrap();
 
-    let s = stats::compute(&conn).expect("stats");
+    let s = stats::compute(&conn, &Reader::everything()).expect("stats");
     assert_eq!(s.visits_total, 3);
     assert_eq!(s.useful_total, 3);
     assert_eq!(s.top_useful.first(), Some(&("b".to_string(), 2)));
@@ -156,7 +156,7 @@ fn unvoted_hot_surfaces_read_but_never_marked_useful() {
     store::record_visit(&conn, "voted").unwrap();
     store::record_useful(&conn, "voted").unwrap();
 
-    let s = stats::compute(&conn).expect("stats");
+    let s = stats::compute(&conn, &Reader::everything()).expect("stats");
     assert_eq!(s.unvoted_hot, vec![("hot".to_string(), 3)]);
     assert_eq!(s.useful_total, 1);
 }
@@ -170,7 +170,7 @@ fn vocabulary_is_the_whole_tag_set_count_desc_then_name() {
     common::add_now(&conn, &embedder, &memory("b", "y", &["k8s"])).expect("b");
     common::add_now(&conn, &embedder, &memory("c", "z", &["gotcha"])).expect("c");
 
-    let vocab = stats::vocabulary(&conn).expect("vocabulary");
+    let vocab = stats::vocabulary(&conn, &Reader::everything()).expect("vocabulary");
     assert_eq!(
         vocab,
         vec![
@@ -202,7 +202,7 @@ fn top_cited_ranks_inbound_links_with_parity_distribution_and_backlinks() {
         common::add_now(&conn, &embedder, &memory(key, body, &[])).expect("referrer");
     }
 
-    let s = stats::compute(&conn).expect("stats");
+    let s = stats::compute(&conn, &Reader::everything()).expect("stats");
     assert_eq!(s.edges, 10);
     assert_eq!(
         s.top_cited,
@@ -235,7 +235,9 @@ fn top_cited_ranks_inbound_links_with_parity_distribution_and_backlinks() {
 
     for (key, count) in s.top_cited.iter().take(3) {
         assert_eq!(
-            links::backlinks(&conn, key).expect("backlinks").len() as i64,
+            links::backlinks(&conn, key, &Reader::everything())
+                .expect("backlinks")
+                .len() as i64,
             *count,
             "memory_backlinks agrees for top key {key}"
         );
@@ -259,7 +261,7 @@ fn top_cited_truncates_and_the_tail_completes_edge_parity() {
         .join(" ");
     common::add_now(&conn, &embedder, &memory("cite-all", &refs, &[])).expect("referrer");
 
-    let s = stats::compute(&conn).expect("stats");
+    let s = stats::compute(&conn, &Reader::everything()).expect("stats");
     assert_eq!(s.edges, 13);
     assert_eq!(s.top_cited.len(), stats::TOP_CITED);
     assert_eq!(
@@ -315,7 +317,7 @@ fn top_cited_is_reader_scoped_and_hidden_targets_are_unresolved_gap() {
     )
     .expect("points-missing");
 
-    let all = stats::compute(&conn).expect("stats everything");
+    let all = stats::compute(&conn, &Reader::everything()).expect("stats everything");
     assert_eq!(all.edges, 4);
     assert_eq!(
         all.top_cited,
@@ -325,7 +327,7 @@ fn top_cited_is_reader_scoped_and_hidden_targets_are_unresolved_gap() {
     assert_eq!(all.cited_unresolved, 1, "only [[ghost]] is unresolved");
     assert_eq!(all.cited_total + all.cited_unresolved, all.edges);
 
-    let anon = stats::compute_seen(&conn, &Reader::anonymous()).expect("stats anonymous");
+    let anon = stats::compute(&conn, &Reader::anonymous()).expect("stats anonymous");
     assert_eq!(anon.memories, 4, "private rows are absent");
     assert_eq!(anon.edges, 3, "the private referrer's edge is absent");
     assert_eq!(anon.top_cited, vec![("target".to_string(), 1)]);
@@ -338,7 +340,7 @@ fn top_cited_is_reader_scoped_and_hidden_targets_are_unresolved_gap() {
     assert_eq!(anon.cited_distribution.zero, 3);
     assert_eq!(anon.cited_distribution.one, 1);
     assert_eq!(
-        links::backlinks_seen(&conn, "target", &Reader::anonymous())
+        links::backlinks(&conn, "target", &Reader::anonymous())
             .expect("backlinks")
             .len(),
         1

@@ -163,10 +163,10 @@ fn plural_of(one: &str, many: &str) -> bool {
     {
         return true;
     }
-    if one.ends_with(['s', 'x', 'z']) || one.ends_with("ch") || one.ends_with("sh") {
-        if many == format!("{one}es") {
-            return true;
-        }
+    if (one.ends_with(['s', 'x', 'z']) || one.ends_with("ch") || one.ends_with("sh"))
+        && many == format!("{one}es")
+    {
+        return true;
     }
     false
 }

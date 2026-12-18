@@ -3,7 +3,8 @@ mod common;
 use common::temp_store;
 use ellmephant::db;
 use ellmephant::embed::HashEmbedder;
-use ellmephant::store::{self, Memory, stats};
+use ellmephant::store::audience::Reader;
+use ellmephant::store::{self, Memory, links, stats};
 
 const DIM: usize = 8;
 
@@ -178,5 +179,168 @@ fn vocabulary_is_the_whole_tag_set_count_desc_then_name() {
             ("infra".to_string(), 1),
         ],
         "count-desc then name: the head is bloated, the tail is the sprawl"
+    );
+}
+
+#[test]
+fn top_cited_ranks_inbound_links_with_parity_distribution_and_backlinks() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+
+    for key in ["hub-six", "hub-three", "hub-one", "lonely"] {
+        common::add_now(&conn, &embedder, &memory(key, "target", &[])).expect("target");
+    }
+    for (key, body) in [
+        ("r01", "[[hub-six]] [[hub-three]]"),
+        ("r02", "[[hub-six]] [[hub-three]]"),
+        ("r03", "[[hub-six]] [[hub-three]]"),
+        ("r04", "[[hub-six]] [[hub-one]]"),
+        ("r05", "[[hub-six]]"),
+        ("r06", "[[hub-six]]"),
+    ] {
+        common::add_now(&conn, &embedder, &memory(key, body, &[])).expect("referrer");
+    }
+
+    let s = stats::compute(&conn).expect("stats");
+    assert_eq!(s.edges, 10);
+    assert_eq!(
+        s.top_cited,
+        vec![
+            ("hub-six".to_string(), 6),
+            ("hub-three".to_string(), 3),
+            ("hub-one".to_string(), 1),
+        ],
+        "ranked by inbound count, then key; rows with no inbound links are absent"
+    );
+    assert_eq!(s.cited_total, 10, "total inbound count beside the ranking");
+    assert_eq!(s.cited_tail, 0, "all cited rows fit inside the top 10");
+    assert_eq!(s.cited_unresolved, 0);
+    assert_eq!(
+        s.top_cited.iter().map(|(_, n)| n).sum::<i64>() + s.cited_tail,
+        s.cited_total
+    );
+    assert_eq!(s.cited_total + s.cited_unresolved, s.edges);
+    assert_eq!(
+        s.cited_distribution,
+        stats::CitedDistribution {
+            zero: 7,
+            one: 1,
+            two_to_five: 1,
+            six_plus: 1,
+        }
+    );
+    let d = &s.cited_distribution;
+    assert_eq!(d.zero + d.one + d.two_to_five + d.six_plus, s.memories);
+
+    for (key, count) in s.top_cited.iter().take(3) {
+        assert_eq!(
+            links::backlinks(&conn, key).expect("backlinks").len() as i64,
+            *count,
+            "memory_backlinks agrees for top key {key}"
+        );
+    }
+}
+
+#[test]
+fn top_cited_truncates_and_the_tail_completes_edge_parity() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+
+    for i in 0..12 {
+        let key = format!("t{i:02}");
+        common::add_now(&conn, &embedder, &memory(&key, "target", &[])).expect("target");
+    }
+    let refs: String = (0..12)
+        .map(|i| format!("[[t{i:02}]]"))
+        .chain(std::iter::once("[[ghost]]".to_string()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    common::add_now(&conn, &embedder, &memory("cite-all", &refs, &[])).expect("referrer");
+
+    let s = stats::compute(&conn).expect("stats");
+    assert_eq!(s.edges, 13);
+    assert_eq!(s.top_cited.len(), stats::TOP_CITED);
+    assert_eq!(
+        s.top_cited.iter().map(|(_, n)| n).sum::<i64>(),
+        10,
+        "ten cited rows in the head"
+    );
+    assert_eq!(s.cited_total, 12);
+    assert_eq!(s.cited_tail, 2, "the two cited rows below the cut");
+    assert_eq!(s.cited_unresolved, 1, "the missing [[ghost]] edge is named");
+    assert_eq!(
+        s.top_cited.iter().map(|(_, n)| n).sum::<i64>() + s.cited_tail,
+        s.cited_total
+    );
+    assert_eq!(s.cited_total + s.cited_unresolved, s.edges);
+    assert_eq!(s.cited_distribution.zero, 1, "only cite-all has no inbound");
+    assert_eq!(s.cited_distribution.one, 12);
+    assert_eq!(s.cited_distribution.two_to_five, 0);
+    assert_eq!(s.cited_distribution.six_plus, 0);
+}
+
+#[test]
+fn top_cited_is_reader_scoped_and_hidden_targets_are_unresolved_gap() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+
+    let _spec = ellmephant::embed::VecSpec::of(&embedder);
+    conn.execute("INSERT INTO pen (name, kind) VALUES ('stet', 'self')", [])
+        .expect("pen");
+    let mut private_target = memory("secret-target", "private target", &[]);
+    private_target.audience = "pen:stet".to_string();
+    private_target.asserted_by = Some("stet".to_string());
+    private_target.owner = Some("stet".to_string());
+    let mut private_ref = memory("secret-ref", "[[target]]", &[]);
+    private_ref.audience = "pen:stet".to_string();
+    private_ref.asserted_by = Some("stet".to_string());
+    private_ref.owner = Some("stet".to_string());
+    common::add_now(&conn, &embedder, &memory("target", "public target", &[])).expect("target");
+    common::add_now(&conn, &embedder, &memory("ref", "[[target]]", &[])).expect("ref");
+    common::add_now(
+        &conn,
+        &embedder,
+        &memory("points-secret", "[[secret-target]]", &[]),
+    )
+    .expect("points-secret");
+    common::add_now(&conn, &embedder, &private_target).expect("secret-target");
+    common::add_now(&conn, &embedder, &private_ref).expect("secret-ref");
+    common::add_now(
+        &conn,
+        &embedder,
+        &memory("points-missing", "[[ghost]]", &[]),
+    )
+    .expect("points-missing");
+
+    let all = stats::compute(&conn).expect("stats everything");
+    assert_eq!(all.edges, 4);
+    assert_eq!(
+        all.top_cited,
+        vec![("target".to_string(), 2), ("secret-target".to_string(), 1)]
+    );
+    assert_eq!(all.cited_total, 3);
+    assert_eq!(all.cited_unresolved, 1, "only [[ghost]] is unresolved");
+    assert_eq!(all.cited_total + all.cited_unresolved, all.edges);
+
+    let anon = stats::compute_seen(&conn, &Reader::anonymous()).expect("stats anonymous");
+    assert_eq!(anon.memories, 4, "private rows are absent");
+    assert_eq!(anon.edges, 3, "the private referrer's edge is absent");
+    assert_eq!(anon.top_cited, vec![("target".to_string(), 1)]);
+    assert_eq!(anon.cited_total, 1);
+    assert_eq!(
+        anon.cited_unresolved, 2,
+        "the hidden target and the missing target are both named"
+    );
+    assert_eq!(anon.cited_total + anon.cited_unresolved, anon.edges);
+    assert_eq!(anon.cited_distribution.zero, 3);
+    assert_eq!(anon.cited_distribution.one, 1);
+    assert_eq!(
+        links::backlinks_seen(&conn, "target", &Reader::anonymous())
+            .expect("backlinks")
+            .len(),
+        1
     );
 }

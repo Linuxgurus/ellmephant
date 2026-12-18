@@ -405,7 +405,7 @@ pub(super) fn boot_json(view: &BootView, tools: Option<&[BootTool]>) -> serde_js
         "howToUse": {
             "what": "This is a memory store reachable over plain HTTP. It is the door, not a handshake.",
             "calls": [
-                { "call": "GET /stats?format=json", "for": "the whole store in one object (counts, tags, encode queue, top tags/useful)" },
+                { "call": "GET /stats?format=json", "for": "the whole store in one object (counts, tags, encode queue, top tags/useful/cited)" },
                 { "call": "GET /memory/{key}?format=json", "for": "one memory whole, by key" },
                 { "call": "GET /search?q=…&format=json", "for": "hunt by meaning; &tags=todo for what I meant to do next" },
                 { "call": "GET /search?format=json&tags=cline-self", "for": "every key of the resident self set" },

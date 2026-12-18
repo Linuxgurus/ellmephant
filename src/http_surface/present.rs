@@ -161,6 +161,23 @@ pub(super) fn stats_text(s: &store::stats::Stats) -> String {
         ("distinct tags", s.distinct_tags.to_string()),
         ("tagged", format!("{}/{}", s.tagged, s.memories)),
         ("link edges", s.edges.to_string()),
+        (
+            "cited edges",
+            format!(
+                "{} (+{} tail, {} unresolved)",
+                s.cited_total, s.cited_tail, s.cited_unresolved
+            ),
+        ),
+        (
+            "cited dist",
+            format!(
+                "0:{} 1:{} 2-5:{} 6+:{}",
+                s.cited_distribution.zero,
+                s.cited_distribution.one,
+                s.cited_distribution.two_to_five,
+                s.cited_distribution.six_plus
+            ),
+        ),
         ("orphans", s.orphans.to_string()),
         ("dangling", s.dangling.to_string()),
         ("commons", s.commons.to_string()),
@@ -202,6 +219,9 @@ pub(super) fn stats_text(s: &store::stats::Stats) -> String {
     }
     for (key, count) in &s.top_useful {
         out.push_str(&format!("  useful        {key} ({count})\n"));
+    }
+    for (key, count) in &s.top_cited {
+        out.push_str(&format!("  cited         {key} ({count})\n"));
     }
     out
 }
@@ -282,4 +302,38 @@ pub(super) fn memory_text(mem: &store::Memory, relation: Option<&str>) -> String
     out.push_str(&mem.body);
     out.push('\n');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::store::{Memory, stats};
+
+    #[test]
+    fn stats_text_prints_the_cited_ranking_and_distribution() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = crate::config::Paths::from_root(dir.path());
+        let conn = crate::db::open(&paths).expect("open");
+        for (key, body) in [("hub", "target"), ("fan", "see [[hub]]")] {
+            crate::store::add(
+                &conn,
+                &Memory {
+                    key: key.to_string(),
+                    title: key.to_string(),
+                    body: body.to_string(),
+                    ..Default::default()
+                },
+            )
+            .expect("add");
+        }
+        let s = stats::compute(&conn).expect("stats");
+        let text = super::stats_text(&s);
+        assert!(
+            text.contains("cited         hub (1)"),
+            "the ranking names the hub: {text}"
+        );
+        assert!(
+            text.contains("cited dist    0:1 1:1 2-5:0 6+:0"),
+            "the distribution is printed, not just the head: {text}"
+        );
+    }
 }

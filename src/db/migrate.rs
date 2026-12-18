@@ -253,6 +253,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0050_channel_turn.sql"),
         "`channel_present`: explicit turn token distinct from the step boundary, plus an append-only boundary ledger (#339)",
     ),
+    (
+        51,
+        include_str!("../../migrations/0051_memory_triage.sql"),
+        "`memory_triage`: append-only READ verdicts keyed on hashes of both memory texts (#254)",
+    ),
 ];
 
 /// The SQL a new store will run is checked in twice: once as the file `include_str!` reads, and

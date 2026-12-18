@@ -151,6 +151,16 @@ pub const ROUTES: &[Route] = &[
         tool: "memory_garbage",
     },
     Route {
+        method: "POST",
+        path: "/triage",
+        tool: "memory_triage",
+    },
+    Route {
+        method: "GET",
+        path: "/triage",
+        tool: "memory_triage_list",
+    },
+    Route {
         method: "GET",
         path: "/style",
         tool: "memory_style",

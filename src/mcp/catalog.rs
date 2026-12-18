@@ -51,6 +51,8 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("memory_garbage", "hygiene", false),
     ToolSpec::new("memory_style", "hygiene", false),
     ToolSpec::new("memory_dupes", "hygiene", false),
+    ToolSpec::new("memory_triage", "hygiene", false),
+    ToolSpec::new("memory_triage_list", "hygiene", false),
     ToolSpec::new("memory_reembed", "hygiene", false),
     ToolSpec::new("memory_reparse", "hygiene", false),
     ToolSpec::new("project_upsert", "core", true),

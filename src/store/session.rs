@@ -526,6 +526,24 @@ impl Session {
         store::garbage::find_seen(&self.conn, &self.reader, args)
     }
 
+    pub fn memory_triage(
+        &self,
+        caller: &str,
+        keys: &[String],
+        verdict: &str,
+        note: Option<&str>,
+    ) -> Result<store::triage::Verdict> {
+        let proven = crate::names::Pen::new(caller)?;
+        let reader = store::audience::Reader::pen(caller)
+            .in_tree(&self.conn)
+            .with_borrowed(&self.conn);
+        store::triage::record(&self.conn, &reader, &proven, keys, verdict, note)
+    }
+
+    pub fn triage_list(&self, stale: Option<bool>, limit: usize) -> Result<store::triage::List> {
+        store::triage::list(&self.conn, &self.reader, stale, limit)
+    }
+
     pub fn style(&self, limit: usize) -> Result<store::style::Report> {
         store::style::find_seen(&self.conn, &self.reader, limit)
     }

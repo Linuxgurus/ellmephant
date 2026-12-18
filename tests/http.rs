@@ -3078,3 +3078,92 @@ async fn api_index_names_the_rest_of_the_surface() {
     let (status, _, _) = get(&app, "/api/nope").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn triage_records_a_proven_verdict_and_lists_it_stale_after_an_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_with_token(dir.path(), "tok");
+    seed(&app, "tok", "alpha", "Alpha", "first text").await;
+    seed(&app, "tok", "beta", "Beta", "second text").await;
+    settle(dir.path());
+
+    let body = serde_json::json!({
+        "keys": ["beta", "alpha"],
+        "verdict": "leave",
+        "note": "deliberate split",
+    })
+    .to_string();
+
+    // Token-only caller has no proven pen: no verdict can be attributed.
+    let (status, out, _) = request_as(
+        &app,
+        Method::POST,
+        "/triage?format=json",
+        None,
+        Some("tok"),
+        Some("application/json"),
+        &body,
+    )
+    .await;
+    assert!(
+        status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN,
+        "token-only triage refused with {status}: {out}"
+    );
+
+    let (status, out, _) = request(
+        &app,
+        Method::POST,
+        "/triage?format=json",
+        Some("tok"),
+        Some("application/json"),
+        &body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "proven triage: {out}");
+    let verdict: serde_json::Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(verdict["keys"], serde_json::json!(["alpha", "beta"]));
+    assert_eq!(verdict["asserted_by"], serde_json::json!(TEST_PEN));
+    assert_eq!(verdict["verdict"], serde_json::json!("leave"));
+    assert_eq!(verdict["hashes"].as_array().expect("hashes").len(), 2);
+
+    let (status, listed, _) = get(&app, "/triage?format=json").await;
+    assert_eq!(status, StatusCode::OK, "list: {listed}");
+    let listed: serde_json::Value = serde_json::from_str(&listed).expect("json");
+    assert_eq!(listed["total"], 1);
+    assert_eq!(listed["rows"][0]["stale"], false);
+    assert_eq!(
+        listed["rows"][0]["asserted_by"],
+        serde_json::json!(TEST_PEN)
+    );
+
+    let conn = ellmephant::db::open(&Paths::from_root(dir.path())).expect("open");
+    conn.execute(
+        "UPDATE memory SET body = 'rewritten' WHERE key = 'beta'",
+        [],
+    )
+    .unwrap();
+    let (status, stale, _) = get(&app, "/triage?stale=true&format=json").await;
+    assert_eq!(status, StatusCode::OK, "stale list: {stale}");
+    let stale: serde_json::Value = serde_json::from_str(&stale).expect("json");
+    assert_eq!(stale["total"], 1);
+    assert_eq!(stale["rows"][0]["stale"], true);
+
+    // A `by` argument is refused rather than silently ignored.
+    let with_by = serde_json::json!({
+        "keys": ["alpha", "beta"],
+        "verdict": "leave",
+        "by": "someone-else",
+    })
+    .to_string();
+    let (status, out, _) = request(
+        &app,
+        Method::POST,
+        "/triage?format=json",
+        Some("tok"),
+        Some("application/json"),
+        &with_by,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{out}");
+    assert!(out.contains("`by` is not accepted"), "{out}");
+}

@@ -554,6 +554,44 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
     }
 
     #[tool(
+        name = "memory_triage_list",
+        description = "List the latest READ verdict per memory pair from `memory_triage`, newest first. Read-only and VISIBLE-scoped: a pair is listed only while both memories are visible to this caller's Reader; `stale` is recomputed from the current title+body hashes on every call. `stale: true` returns only verdicts whose recorded hashes no longer match the current texts (the pair needs re-reading); `stale: false` only fresh verdicts; omit for both. The reply states the true `total` before `limit`. A rename changes a pair's address, so its old verdict is no longer listed here (rewriting triage keys on rename belongs to #256).",
+        annotations(
+            title = "List triage verdicts",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn memory_triage_list(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<TriageListParams>,
+    ) -> std::result::Result<String, String> {
+        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
+        let stale = p.stale;
+        let limit = p
+            .limit
+            .unwrap_or(store::triage::DEFAULT_LIMIT)
+            .clamp(1, store::triage::MAX_LIMIT);
+        let out = self
+            .with_read("memory_triage_list", reader, move |s| {
+                s.triage_list(stale, limit)
+            })
+            .await?;
+        tracing::info!(
+            tool = "memory_triage_list",
+            total = out.total,
+            returned = out.returned,
+            "triage verdicts listed"
+        );
+        Ok(json_ok(
+            serde_json::to_value(&out).map_err(|e| e.to_string())?,
+        ))
+    }
+
+    #[tool(
         name = "memory_reembed",
         description = REEMBED_DESCRIPTION,
         annotations(

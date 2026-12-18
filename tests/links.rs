@@ -251,6 +251,37 @@ fn merge_into_repoints_every_reference_and_deletes_the_source() {
 }
 
 #[test]
+fn merge_snapshots_only_the_bodies_it_rewrites() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    let _spec = VecSpec::of(&embedder);
+
+    seed(&conn, &embedder, "old", "deleted facts");
+    seed(&conn, &embedder, "new", "survivor");
+    seed(&conn, &embedder, "referrer", "see [[old]] first");
+    seed(&conn, &embedder, "code-only", "code `[[old]]` only");
+    let before = store::version::history(&conn, "referrer").unwrap().len();
+
+    let outcome = links::merge_into(&conn, "old", "new", None).expect("merge");
+    assert_eq!(outcome.bodies, 1);
+
+    let hist = store::version::history(&conn, "referrer").unwrap();
+    assert_eq!(hist.len(), before + 1, "the rewritten row gained a version");
+    let snapshot = store::version::read(&conn, "referrer", hist.last().unwrap().n)
+        .unwrap()
+        .expect("snapshot content");
+    assert_eq!(snapshot["body"], "see [[old]] first", "the pre-merge body");
+    assert_eq!(hist.last().unwrap().note.as_deref(), Some("merge from old"));
+    assert!(
+        store::version::history(&conn, "code-only")
+            .unwrap()
+            .is_empty(),
+        "an untouched row gains no version"
+    );
+}
+
+#[test]
 fn merge_rewrites_prose_but_not_a_token_inside_a_code_span() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");
@@ -287,6 +318,39 @@ fn merge_rewrites_prose_but_not_a_token_inside_a_code_span() {
         .unwrap();
     assert_eq!(to, vec!["new"], "the link table follows only the edge");
     assert!(links::dangling(&conn).unwrap().is_empty());
+}
+
+#[test]
+fn rename_snapshots_only_the_bodies_it_rewrites() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    let _spec = VecSpec::of(&embedder);
+
+    seed(&conn, &embedder, "old", "the old body");
+    seed(&conn, &embedder, "referrer", "see [[old]] first");
+    seed(&conn, &embedder, "code-only", "code `[[old]]` only");
+    let before = store::version::history(&conn, "referrer").unwrap().len();
+
+    let outcome = links::rename(&conn, "old", "new").expect("rename");
+    assert_eq!(outcome.bodies, 1);
+
+    let hist = store::version::history(&conn, "referrer").unwrap();
+    assert_eq!(hist.len(), before + 1, "the rewritten row gained a version");
+    let snapshot = store::version::read(&conn, "referrer", hist.last().unwrap().n)
+        .unwrap()
+        .expect("snapshot content");
+    assert_eq!(snapshot["body"], "see [[old]] first", "the pre-rename body");
+    assert_eq!(
+        hist.last().unwrap().note.as_deref(),
+        Some("rename old -> new")
+    );
+    assert!(
+        store::version::history(&conn, "code-only")
+            .unwrap()
+            .is_empty(),
+        "an untouched row gains no version"
+    );
 }
 
 #[test]

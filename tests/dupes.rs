@@ -683,3 +683,54 @@ fn with_no_markers_and_one_clear_updated_winner_the_later_row_is_the_keeper() {
     assert_eq!(plan.steps[0].absorb, "aaa-first-draft");
     assert!(plan.steps[0].reason.contains("later `updated`"), "{plan:?}");
 }
+
+// ── #302: independent fixtures for the stated keeper order — older `created`, then smaller key ──
+
+#[test]
+fn keeper_created_tiebreak_is_older_and_key_tiebreak_is_smaller() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(4);
+    let body = "the turn boundary is offered once per wake, and a miss is not a failure.";
+    for key in ["zzz-older", "aaa-newer"] {
+        common::add_now(&conn, &embedder, &memory(key, key, body)).unwrap();
+    }
+    stamp(&conn, "zzz-older", "2026-03-01 00:00:00");
+    stamp(&conn, "aaa-newer", "2026-03-01 00:00:00");
+    conn.execute(
+        "UPDATE memory SET created = '2026-01-01 00:00:00' WHERE key = 'zzz-older'",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE memory SET created = '2026-01-02 00:00:00' WHERE key = 'aaa-newer'",
+        [],
+    )
+    .unwrap();
+
+    let plan = dupes::plan(&conn, &[plan_pair("aaa-newer", "zzz-older")]).unwrap();
+    assert_eq!(plan.steps.len(), 1, "{plan:?}");
+    assert_eq!(
+        plan.steps[0].keep, "zzz-older",
+        "created prefers the OLDER row, not the lexicographically smaller one"
+    );
+    assert!(
+        plan.steps[0].reason.contains("older (2026-01-01"),
+        "{}",
+        plan.steps[0].reason
+    );
+
+    // Equal created: the last-resort key tiebreak prefers the lexicographically smaller key.
+    conn.execute(
+        "UPDATE memory SET created = '2026-01-01 00:00:00' WHERE key = 'aaa-newer'",
+        [],
+    )
+    .unwrap();
+    let plan = dupes::plan(&conn, &[plan_pair("zzz-older", "aaa-newer")]).unwrap();
+    assert_eq!(plan.steps[0].keep, "aaa-newer", "{plan:?}");
+    assert!(
+        plan.steps[0].reason.contains("lexicographically smaller"),
+        "{}",
+        plan.steps[0].reason
+    );
+}

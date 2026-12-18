@@ -1022,6 +1022,24 @@ pub struct TriageListParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct TagsMergeParams {
+    #[schemars(
+        description = "The tag to replace (normalized; must exist on at least one visible row)."
+    )]
+    pub from: String,
+    #[schemars(
+        description = "The tag to merge it into (normalized). Known false friends such as `todo`/`todos` are refused."
+    )]
+    pub to: String,
+    #[serde(default)]
+    #[schemars(
+        description = "Report what WOULD change without writing (default true). Pass `dry_run: false` to actually apply the tag-only merge."
+    )]
+    pub dry_run: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ProjectKeyParams {
     #[schemars(description = "Project key — a plain slug (`prj:`/`prj-` accepted and stripped).")]
     pub key: String,

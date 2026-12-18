@@ -544,6 +544,24 @@ impl Session {
         store::triage::list(&self.conn, &self.reader, stale, limit)
     }
 
+    pub fn tag_collisions(&self) -> Result<store::tags::Collisions> {
+        store::tags::collisions(&self.conn, &self.reader)
+    }
+
+    pub fn tags_merge(
+        &self,
+        caller: &str,
+        from: &str,
+        to: &str,
+        dry_run: bool,
+    ) -> Result<store::tags::MergeReport> {
+        let proven = crate::names::Pen::new(caller)?;
+        let reader = store::audience::Reader::pen(caller)
+            .in_tree(&self.conn)
+            .with_borrowed(&self.conn);
+        store::tags::merge_tags(&self.conn, &reader, &proven, from, to, dry_run)
+    }
+
     pub fn style(&self, limit: usize) -> Result<store::style::Report> {
         store::style::find_seen(&self.conn, &self.reader, limit)
     }

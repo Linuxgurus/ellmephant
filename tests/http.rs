@@ -3167,3 +3167,90 @@ async fn triage_records_a_proven_verdict_and_lists_it_stale_after_an_edit() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{out}");
     assert!(out.contains("`by` is not accepted"), "{out}");
 }
+
+#[tokio::test]
+async fn tag_collisions_and_merge_work_over_http_with_dry_run_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_with_token(dir.path(), "tok");
+    seed_tagged(&app, "tok", "both", "Both", "hands,hand", "one").await;
+    seed_tagged(&app, "tok", "only-from", "Only", "hands", "two").await;
+    settle(dir.path());
+
+    let (status, out, _) = get(&app, "/tags/collisions?format=json").await;
+    assert_eq!(status, StatusCode::OK, "collisions: {out}");
+    let collisions: serde_json::Value = serde_json::from_str(&out).expect("json");
+    assert!(
+        collisions["pairs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["a"] == "hand" && p["b"] == "hands")
+    );
+    assert!(
+        collisions["double_tagged"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["keys"] == serde_json::json!(["both"]))
+    );
+
+    let body = serde_json::json!({"from": "hands", "to": "hand"}).to_string();
+    let (status, out, _) = request_as(
+        &app,
+        Method::POST,
+        "/tags/merge?format=json",
+        None,
+        Some("tok"),
+        Some("application/json"),
+        &body,
+    )
+    .await;
+    assert!(
+        status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN,
+        "unproven merge refused with {status}: {out}"
+    );
+
+    // Default is dry_run: report the change/refusal without writing.
+    let (status, out, _) = request(
+        &app,
+        Method::POST,
+        "/tags/merge?format=json",
+        Some("tok"),
+        Some("application/json"),
+        &body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "dry-run merge: {out}");
+    let dry: serde_json::Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["changed"].as_array().unwrap().len(), 1);
+    assert_eq!(dry["changed"][0]["key"], "only-from");
+    assert_eq!(dry["refused"][0]["key"], "both", "double-tagging refused");
+    let (_, still, _) = get(&app, "/memory/only-from?format=json").await;
+    let still: serde_json::Value = serde_json::from_str(&still).expect("json");
+    assert_eq!(
+        still["tags"],
+        serde_json::json!(["hands"]),
+        "dry run wrote nothing"
+    );
+
+    let apply = serde_json::json!({
+        "from": "hands", "to": "hand", "dry_run": false,
+    })
+    .to_string();
+    let (status, out, _) = request(
+        &app,
+        Method::POST,
+        "/tags/merge?format=json",
+        Some("tok"),
+        Some("application/json"),
+        &apply,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "apply merge: {out}");
+    let applied: serde_json::Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(applied["dry_run"], false);
+    let (_, after, _) = get(&app, "/memory/only-from?format=json").await;
+    let after: serde_json::Value = serde_json::from_str(&after).expect("json");
+    assert_eq!(after["tags"], serde_json::json!(["hand"]));
+}

@@ -521,3 +521,99 @@ pub async fn triage_list(
         Err(e) => Err(ApiError::store(json, e)),
     }
 }
+
+pub async fn tag_collisions(
+    server: Server,
+    caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+) -> ApiResult<Response> {
+    let params = Params::parse(raw.as_deref());
+    let json = params.json();
+    let reader = reader_from(&caller);
+    match server
+        .with_read("memory_tag_collisions", reader, move |s| s.tag_collisions())
+        .await
+    {
+        Ok(collisions) => present(
+            StatusCode::OK,
+            json,
+            &report(
+                collisions,
+                |r| serde_json::to_string(r).unwrap_or_default(),
+                |r| {
+                    let mut out = String::new();
+                    for p in &r.pairs {
+                        out.push_str(&format!(
+                            "{} <-> {} ({}) counts {}:{}\n",
+                            p.a, p.b, p.rule, p.a_count, p.b_count
+                        ));
+                    }
+                    for d in &r.double_tagged {
+                        out.push_str(&format!(
+                            "double-tagged: {} / {} on {}\n",
+                            d.tags[0],
+                            d.tags[1],
+                            d.keys.join(", ")
+                        ));
+                    }
+                    if r.pairs.is_empty() && r.double_tagged.is_empty() {
+                        out.push_str("no tag collisions\n");
+                    }
+                    out
+                },
+            ),
+        ),
+        Err(e) => Err(ApiError::store(json, e)),
+    }
+}
+
+pub async fn tags_merge(
+    State(state): State<HttpState>,
+    server: Server,
+    caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Response> {
+    let json = Params::parse(raw.as_deref()).json();
+    let _ = authorize(&state, &headers, json)?;
+    let who = proven_pen(&caller, json)?;
+    let pen = crate::names::Pen::new(&who).map_err(|e| ApiError::bad(json, e.to_string()))?;
+    let doc = match json_body(&headers, body).await {
+        Ok(Some(v)) => v,
+        Ok(None) => return Err(ApiError::bad(json, "a JSON body is required")),
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    let field = |k: &str| doc.get(k).and_then(|v| v.as_str()).map(ToString::to_string);
+    let (Some(from), Some(to)) = (field("from"), field("to")) else {
+        return Err(ApiError::bad(json, "`from` and `to` are required"));
+    };
+    let dry_run = doc.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(true);
+    match server
+        .with_store("memory_tags_merge", move |s| {
+            crate::ops::memory_tags_merge(s, &pen, &from, &to, dry_run)
+        })
+        .await
+    {
+        Ok(out) => present(
+            StatusCode::OK,
+            json,
+            &report(
+                out,
+                |r| serde_json::to_string(r).unwrap_or_default(),
+                |r| {
+                    format!(
+                        "tag merge {} -> {} (dry_run={}): {} {}, {} refused\n",
+                        r.from,
+                        r.to,
+                        r.dry_run,
+                        r.changed.len(),
+                        if r.dry_run { "would change" } else { "changed" },
+                        r.refused.len()
+                    )
+                },
+            ),
+        ),
+        Err(e) => Err(ApiError::store(json, e)),
+    }
+}

@@ -204,13 +204,7 @@ pub fn leave(conn: &Connection, pen: &str, channel: &str) -> Result<()> {
     let id = pen::require(conn, pen)?;
     let ch = channel_row(conn, channel)?;
     if ch.key.eq_ignore_ascii_case(EMERGENCY) {
-        let on_team: bool = conn
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM channel_member m JOIN channel c ON c.key = m.channel
-                                 WHERE lower(c.key) = lower(?1) AND m.pen_id = ?2 AND m.state = 'in')",
-                params![OPS_TEAM, id],
-                |r| r.get(0),
-            )?;
+        let on_team = members_of(conn, OPS_TEAM)?.contains(&id);
         if on_team {
             return Err(Error::Invalid(format!(
                 "refused: {pen} is on #{OPS_TEAM}, and ops membership requires #{EMERGENCY}.                  Leave #{OPS_TEAM} first."

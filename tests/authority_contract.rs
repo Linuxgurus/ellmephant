@@ -334,6 +334,14 @@ fn cases() -> Vec<Case> {
             content_type: Some("application/json"),
             body: r#"{"key":"probe-project","title":"Probe project","status":"active"}"#,
         },
+        Case {
+            tool: "mail_prune",
+            args: serde_json::json!({ "keep_days": 30 }),
+            method: || Method::POST,
+            uri: "/mail/prune?keep_days=30",
+            content_type: None,
+            body: "",
+        },
     ]
 }
 

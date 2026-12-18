@@ -246,12 +246,14 @@ pub async fn mail_get(
 pub async fn mail_prune(
     State(state): State<HttpState>,
     server: Server,
+    caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let params = Params::parse(raw.as_deref());
     let json = params.json();
     authorize(&state, &headers, json)?;
+    proven_pen(&caller, json)?;
     let keep_days = params
         .maybe("keep_days")
         .and_then(|v| v.parse().ok())

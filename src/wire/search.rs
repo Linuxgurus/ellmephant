@@ -1,5 +1,6 @@
 use rmcp::schemars;
 use serde::Deserialize;
+use serde::Serialize;
 
 use crate::search::{Bundle, Hit};
 
@@ -156,73 +157,88 @@ impl Fields {
     }
 }
 
+#[derive(Serialize)]
+struct NeighborRow<'a>(u8, &'a str, &'a str, &'a str, &'a [String], &'a str);
+
+#[derive(Serialize)]
+struct SearchMetaDto<'a> {
+    max_distance: Option<f64>,
+    semantic_candidates: usize,
+    lexical_candidates: usize,
+    predicates: &'a [String],
+    #[serde(skip_serializing_if = "is_false")]
+    truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total: Option<usize>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Serialize)]
+struct SearchEnvelope<'a> {
+    cols: Vec<&'static str>,
+    hits: crate::wire::Rows<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    semantic: Option<crate::wire::Rows<serde_json::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lexical: Option<crate::wire::Rows<serde_json::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    search: Option<SearchMetaDto<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    neighbors: Option<crate::wire::Table<NeighborRow<'a>>>,
+}
+
 pub fn to_wire_json(bundle: &Bundle, fields: &Fields) -> crate::error::Result<String> {
-    let hits: Vec<serde_json::Value> = bundle.hits.iter().map(|h| fields.row(h)).collect();
-    let header: String = fields
-        .names()
-        .map(|n| format!("\"{n}\""))
-        .collect::<Vec<_>>()
-        .join(",");
+    let hits = bundle.hits.iter().map(|h| fields.row(h)).collect();
+    let semantic = bundle
+        .semantic
+        .as_ref()
+        .map(|hits| crate::wire::Rows::new(hits.iter().map(|h| fields.row(h)).collect()));
+    let lexical = bundle
+        .lexical
+        .as_ref()
+        .map(|hits| crate::wire::Rows::new(hits.iter().map(|h| fields.row(h)).collect()));
 
-    let mut out = format!("{{\"cols\":[{header}],\"hits\":");
-    out.push_str(&crate::wire::rows_array(&hits));
+    let search = bundle.search.as_ref().map(|m| SearchMetaDto {
+        max_distance: m.max_distance.map(crate::wire::wire_distance),
+        semantic_candidates: m.semantic_candidates,
+        lexical_candidates: m.lexical_candidates,
+        predicates: &m.predicates,
+        truncated: m.truncated,
+        total: m.total,
+    });
 
-    if let Some(hits) = &bundle.semantic {
-        let rows: Vec<serde_json::Value> = hits.iter().map(|h| fields.row(h)).collect();
-        out.push_str(",\"semantic\":");
-        out.push_str(&crate::wire::rows_array(&rows));
-    }
-    if let Some(hits) = &bundle.lexical {
-        let rows: Vec<serde_json::Value> = hits.iter().map(|h| fields.row(h)).collect();
-        out.push_str(",\"lexical\":");
-        out.push_str(&crate::wire::rows_array(&rows));
-    }
-
-    if let Some(m) = &bundle.search {
-        let ceiling = match m.max_distance {
-            Some(d) => format!("{}", crate::wire::wire_distance(d)),
-            None => "null".to_string(),
-        };
-        let preds: String = m
-            .predicates
-            .iter()
-            .map(|p| format!("\"{p}\""))
-            .collect::<Vec<_>>()
-            .join(",");
-        out.push_str(&format!(
-            ",\"search\":{{\"max_distance\":{ceiling},\"semantic_candidates\":{},\"lexical_candidates\":{},\"predicates\":[{preds}]",
-            m.semantic_candidates, m.lexical_candidates
-        ));
-        if m.truncated {
-            out.push_str(",\"truncated\":true");
-        }
-        if let Some(total) = m.total {
-            out.push_str(&format!(",\"total\":{total}"));
-        }
-        out.push('}');
-    }
-
-    if !bundle.neighbors.is_empty() {
-        let rows: Vec<serde_json::Value> = bundle
+    let neighbors = if bundle.neighbors.is_empty() {
+        None
+    } else {
+        let rows = bundle
             .neighbors
             .iter()
             .map(|n| {
-                serde_json::json!([
+                NeighborRow(
                     n.hop,
-                    n.via,
-                    n.memory.key,
-                    n.memory.title,
-                    n.memory.tags,
-                    n.memory.body
-                ])
+                    &n.via,
+                    &n.memory.key,
+                    &n.memory.title,
+                    &n.memory.tags,
+                    &n.memory.body,
+                )
             })
             .collect();
-        out.push_str(
-            ",\"neighbors\":{\"cols\":[\"hop\",\"via\",\"key\",\"title\",\"tags\",\"body\"],\"rows\":",
-        );
-        out.push_str(&crate::wire::rows_array(&rows));
-        out.push('}');
-    }
-    out.push('}');
-    Ok(out)
+        Some(crate::wire::Table::new(
+            &["hop", "via", "key", "title", "tags", "body"],
+            crate::wire::Rows::new(rows),
+        ))
+    };
+
+    crate::wire::to_json(&SearchEnvelope {
+        cols: fields.names().collect(),
+        hits: crate::wire::Rows::new(hits),
+        semantic,
+        lexical,
+        search,
+        neighbors,
+    })
 }

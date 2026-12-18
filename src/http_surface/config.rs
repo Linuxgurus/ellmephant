@@ -24,7 +24,8 @@ pub async fn projects(
         .await
     {
         Ok(rows) => {
-            let wire = crate::wire::project::list_to_wire_json(&rows).unwrap_or_default();
+            let wire = crate::wire::project::list_to_wire_json(&rows)
+                .map_err(|e| ApiError::store(json, e))?;
             present(StatusCode::OK, json, &Table::new("projects", wire))
         }
         Err(e) => Err(ApiError::store(json, e)),
@@ -51,7 +52,8 @@ pub async fn project_get(
         .await
     {
         Ok(view) => {
-            let wire = crate::wire::project::view_to_wire_json(&view).unwrap_or_default();
+            let wire = crate::wire::project::view_to_wire_json(&view)
+                .map_err(|e| ApiError::store(json, e))?;
             present(StatusCode::OK, json, &Table::new("project", wire))
         }
         Err(e) => Err(ApiError::store(json, e)),
@@ -71,7 +73,8 @@ pub async fn config_get(
         .await
     {
         Ok(item) => {
-            let wire = serde_json::to_value(&item).unwrap_or(serde_json::Value::Null);
+            let wire = serde_json::to_value(&item)
+                .map_err(|e| ApiError::store(json, crate::error::Error::from(e)))?;
             let text = wire.to_string();
             present(StatusCode::OK, json, &Table::new("config", text))
         }
@@ -137,7 +140,8 @@ pub async fn config_set(
     {
         Ok(item) => {
             tracing::info!(area = scope.area, key = %log_key, "config written over http");
-            let wire = serde_json::to_string(&item).unwrap_or_default();
+            let wire = serde_json::to_string(&item)
+                .map_err(|e| ApiError::store(json, crate::error::Error::from(e)))?;
             present(StatusCode::OK, json, &Table::new("config", wire))
         }
         Err(e) => Err(ApiError::store(json, e)),
@@ -223,7 +227,8 @@ pub async fn config_define(
     {
         Ok(item) => {
             tracing::info!(area = scope.area, key = %log_key, "config defined over http");
-            let wire = serde_json::to_string(&item).unwrap_or_default();
+            let wire = serde_json::to_string(&item)
+                .map_err(|e| ApiError::store(json, crate::error::Error::from(e)))?;
             present(StatusCode::OK, json, &Table::new("config", wire))
         }
         Err(e) => Err(ApiError::store(json, e)),

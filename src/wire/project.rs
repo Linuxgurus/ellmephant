@@ -1,51 +1,93 @@
+use serde::Serialize;
+
 use crate::error::Result;
 use crate::store::project::{Project, View};
 
+#[derive(Serialize)]
+struct ProjectRow<'a>(
+    &'a str,
+    &'a str,
+    &'a [String],
+    &'a [String],
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+);
+
+#[derive(Serialize)]
+struct ProjectListEnvelope<'a> {
+    cols: &'static [&'static str],
+    projects: crate::wire::Rows<ProjectRow<'a>>,
+}
+
 pub fn list_to_wire_json(rows: &[Project]) -> Result<String> {
-    let rows: Vec<serde_json::Value> = rows
+    let projects = rows
         .iter()
         .map(|p| {
-            serde_json::json!([
-                p.key,
-                p.status,
-                p.owner,
-                p.tags,
-                p.title,
-                p.goal,
-                p.start_date,
-                p.end_date
-            ])
+            ProjectRow(
+                &p.key,
+                &p.status,
+                &p.owner,
+                &p.tags,
+                &p.title,
+                &p.goal,
+                &p.start_date,
+                &p.end_date,
+            )
         })
         .collect();
-    Ok(format!(
-        "{{\"cols\":[\"key\",\"status\",\"owner\",\"tags\",\"title\",\"goal\",\"start_date\",\
-          \"end_date\"],\"projects\":{}}}",
-        crate::wire::rows_array(&rows)
-    ))
+    crate::wire::to_json(&ProjectListEnvelope {
+        cols: &[
+            "key",
+            "status",
+            "owner",
+            "tags",
+            "title",
+            "goal",
+            "start_date",
+            "end_date",
+        ],
+        projects: crate::wire::Rows::new(projects),
+    })
+}
+
+#[derive(Serialize)]
+struct RefRow<'a>(&'a str, &'a Option<String>);
+
+#[derive(Serialize)]
+struct BodyRow<'a>(&'a str, &'a str);
+
+#[derive(Serialize)]
+struct ViewEnvelope<'a> {
+    project: &'a Project,
+    preload: crate::wire::Table<RefRow<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bodies: Option<crate::wire::Table<BodyRow<'a>>>,
 }
 
 pub fn view_to_wire_json(view: &View) -> Result<String> {
-    let preload: Vec<serde_json::Value> = view
+    let preload = view
         .preload
         .iter()
-        .map(|r| serde_json::json!([r.key, r.title]))
+        .map(|r| RefRow(&r.key, &r.title))
         .collect();
-    let mut out = format!(
-        "{{\"project\":{},\"preload\":{{\"cols\":[\"key\",\"title\"],\"rows\":{}}}",
-        serde_json::to_string(&view.project)?,
-        crate::wire::rows_array(&preload),
-    );
-    let bodies: Vec<serde_json::Value> = view
+    let bodies: Vec<BodyRow<'_>> = view
         .preload
         .iter()
-        .filter_map(|r| r.body.as_ref().map(|body| serde_json::json!([r.key, body])))
+        .filter_map(|r| r.body.as_deref().map(|body| BodyRow(&r.key, body)))
         .collect();
-    if !bodies.is_empty() {
-        out.push_str(&format!(
-            ",\"bodies\":{{\"cols\":[\"key\",\"body\"],\"rows\":{}}}",
-            crate::wire::rows_array(&bodies)
-        ));
-    }
-    out.push('}');
-    Ok(out)
+    let bodies = if bodies.is_empty() {
+        None
+    } else {
+        Some(crate::wire::Table::new(
+            &["key", "body"],
+            crate::wire::Rows::new(bodies),
+        ))
+    };
+    crate::wire::to_json(&ViewEnvelope {
+        project: &view.project,
+        preload: crate::wire::Table::new(&["key", "title"], crate::wire::Rows::new(preload)),
+        bodies,
+    })
 }

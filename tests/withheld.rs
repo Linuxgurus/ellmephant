@@ -230,13 +230,13 @@ fn the_wire_omits_the_withheld_class_for_a_normal_reader() -> Result<()> {
     let conn = seeded(dir.path());
 
     let per_reader =
-        ellmephant::wire::links::dangling_to_wire_json(&audit(&conn, &Reader::pen("james")));
+        ellmephant::wire::links::dangling_to_wire_json(&audit(&conn, &Reader::pen("james")))?;
     assert!(
         !per_reader.contains("withheld"),
         "the class is absent, not empty: {per_reader}"
     );
     let maintenance =
-        ellmephant::wire::links::dangling_to_wire_json(&audit(&conn, &Reader::everything()));
+        ellmephant::wire::links::dangling_to_wire_json(&audit(&conn, &Reader::everything()))?;
     assert!(maintenance.contains("\"withheld\":"), "{maintenance}");
     assert!(
         maintenance.contains("\"withheld_targets\":1"),

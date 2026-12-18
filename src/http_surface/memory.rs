@@ -122,7 +122,7 @@ pub async fn backlinks(
         .await
     {
         Ok(rows) => {
-            let wire = backlinks_to_wire_json(&rows).unwrap_or_default();
+            let wire = backlinks_to_wire_json(&rows).map_err(|e| ApiError::store(json, e))?;
             present(StatusCode::OK, json, &Table::new("backlinks", wire))
         }
         Err(e) => Err(ApiError::store(json, e)),
@@ -141,7 +141,7 @@ pub async fn dangling(
         .await
     {
         Ok(audit) => {
-            let wire = dangling_to_wire_json(&audit);
+            let wire = dangling_to_wire_json(&audit).map_err(|e| ApiError::store(json, e))?;
             present(StatusCode::OK, json, &Table::new("dangling", wire))
         }
         Err(e) => Err(ApiError::store(json, e)),
@@ -282,7 +282,8 @@ pub async fn garbage(
         .await
     {
         Ok(report) => {
-            let wire = crate::wire::garbage::to_wire_json(&report).unwrap_or_default();
+            let wire = crate::wire::garbage::to_wire_json(&report)
+                .map_err(|e| ApiError::store(json, e))?;
             present(StatusCode::OK, json, &Table::new("likely garbage", wire))
         }
         Err(e) => Err(ApiError::store(json, e)),
@@ -340,7 +341,8 @@ pub async fn style_drift(
         .await
     {
         Ok(report) => {
-            let wire = crate::wire::style::to_wire_json(&report).unwrap_or_default();
+            let wire =
+                crate::wire::style::to_wire_json(&report).map_err(|e| ApiError::store(json, e))?;
             present(StatusCode::OK, json, &Table::new("style drift", wire))
         }
         Err(e) => Err(ApiError::store(json, e)),
@@ -371,7 +373,8 @@ pub async fn dupes(
             .await
         {
             Ok(plan) => {
-                let wire = crate::wire::dupes::plan_to_wire_json(&plan).unwrap_or_default();
+                let wire = crate::wire::dupes::plan_to_wire_json(&plan)
+                    .map_err(|e| ApiError::store(json, e))?;
                 present(StatusCode::OK, json, &Table::new("merge plan", wire))
             }
             Err(e) => Err(ApiError::store(json, e)),
@@ -384,7 +387,8 @@ pub async fn dupes(
         .await
     {
         Ok(pairs) => {
-            let wire = crate::wire::dupes::to_wire_json(&pairs).unwrap_or_default();
+            let wire =
+                crate::wire::dupes::to_wire_json(&pairs).map_err(|e| ApiError::store(json, e))?;
             present(StatusCode::OK, json, &Table::new("dupes", wire))
         }
         Err(e) => Err(ApiError::store(json, e)),

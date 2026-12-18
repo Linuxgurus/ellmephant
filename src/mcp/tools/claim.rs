@@ -1,4 +1,4 @@
-use crate::mcp::context::pen_name;
+use crate::mcp::context::{caller_of, pen_name};
 use crate::mcp::*;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{tool, tool_router};
@@ -26,8 +26,14 @@ impl MemoryServer {
             owner,
             ttl_seconds,
         } = p;
-        let proven = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        crate::identity::may_lease(Some(&proven))?;
+        let caller = caller_of(&ctx, self.declared.as_deref(), &self.paths);
+        let proven = caller
+            .pen_or(
+                "refused: a write requires a proven identity — send `X-Stet-From` and `X-Stet-Auth` (reads need neither). `whoami` reports what this connection is.",
+            )
+            .map_err(|r| r.to_string())?
+            .to_string();
+        caller.may_lease()?;
         let _asserted_owner = owner;
         let owner = proven;
         let out = self

@@ -22,6 +22,31 @@ fn reader(conn: &rusqlite::Connection, name: &str) -> Reader {
     Reader::pen(name).in_tree(conn).with_borrowed(conn)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn define(
+    conn: &rusqlite::Connection,
+    reader: &Reader,
+    who: Option<&str>,
+    key: &str,
+    value: &str,
+    set_audience: &str,
+    read_audience: &str,
+    source: &str,
+) -> ellmephant::error::Result<config::Item> {
+    config::define(
+        conn,
+        reader,
+        config::ConfigSpec {
+            who,
+            key,
+            value,
+            set_audience,
+            read_audience,
+            source,
+        },
+    )
+}
+
 #[test]
 fn an_item_is_absent_when_it_is_not_addressed_to_you() {
     let (_dir, paths) = temp_store();
@@ -29,7 +54,7 @@ fn an_item_is_absent_when_it_is_not_addressed_to_you() {
     tree(&conn);
 
     let james = reader(&conn, "james");
-    config::define(
+    define(
         &conn,
         &james,
         Some("james"),
@@ -75,7 +100,7 @@ fn set_is_gated_by_the_written_audience() {
     let conn = ellmephant::db::open(&paths).unwrap();
     tree(&conn);
 
-    config::define(
+    define(
         &conn,
         &reader(&conn, "james"),
         Some("james"),
@@ -118,7 +143,7 @@ fn define_refuses_an_address_the_caller_cannot_reach() {
     let conn = ellmephant::db::open(&paths).unwrap();
     tree(&conn);
 
-    let err = config::define(
+    let err = define(
         &conn,
         &reader(&conn, "stet"),
         Some("stet"),
@@ -131,7 +156,7 @@ fn define_refuses_an_address_the_caller_cannot_reach() {
     .expect_err("no amplification: a sibling is not a share");
     assert!(format!("{err}").contains("may not name"), "{err}");
 
-    config::define(
+    define(
         &conn,
         &reader(&conn, "stet"),
         Some("stet"),
@@ -143,7 +168,7 @@ fn define_refuses_an_address_the_caller_cannot_reach() {
     )
     .unwrap();
 
-    config::define(
+    define(
         &conn,
         &Reader::everything(),
         None,
@@ -162,7 +187,7 @@ fn set_audience_may_not_be_public() {
     let conn = ellmephant::db::open(&paths).unwrap();
     tree(&conn);
 
-    let err = config::define(
+    let err = define(
         &conn,
         &Reader::everything(),
         None,
@@ -182,7 +207,7 @@ fn an_existing_items_policy_is_not_rewritten_by_a_non_writer() {
     let conn = ellmephant::db::open(&paths).unwrap();
     tree(&conn);
 
-    config::define(
+    define(
         &conn,
         &reader(&conn, "james"),
         Some("james"),
@@ -194,7 +219,7 @@ fn an_existing_items_policy_is_not_rewritten_by_a_non_writer() {
     )
     .unwrap();
 
-    let err = config::define(
+    let err = define(
         &conn,
         &reader(&conn, "stet"),
         Some("stet"),
@@ -214,7 +239,7 @@ fn write_implies_read_the_setter_is_told_what_it_wrote() {
     let conn = ellmephant::db::open(&paths).unwrap();
     tree(&conn);
 
-    config::define(
+    define(
         &conn,
         &Reader::everything(),
         None,
@@ -268,7 +293,7 @@ fn unset_removes_the_row_and_the_absence_is_the_requested_state() {
     let conn = ellmephant::db::open(&paths).unwrap();
     tree(&conn);
 
-    config::define(
+    define(
         &conn,
         &reader(&conn, "james"),
         Some("james"),
@@ -321,7 +346,7 @@ fn unset_is_gated_by_the_written_audience() {
     let conn = ellmephant::db::open(&paths).unwrap();
     tree(&conn);
 
-    config::define(
+    define(
         &conn,
         &reader(&conn, "james"),
         Some("james"),
@@ -350,7 +375,7 @@ fn a_subtree_grant_can_be_withdrawn_by_the_subtree_it_addresses() {
     let conn = ellmephant::db::open(&paths).unwrap();
     tree(&conn);
 
-    config::define(
+    define(
         &conn,
         &reader(&conn, "james"),
         Some("james"),
@@ -384,7 +409,7 @@ fn key_folding_applies_to_unset_as_to_get() {
     let conn = ellmephant::db::open(&paths).unwrap();
     tree(&conn);
 
-    config::define(
+    define(
         &conn,
         &Reader::everything(),
         None,
@@ -410,7 +435,7 @@ fn keys_fold_case_and_refuse_whitespace() {
     let conn = ellmephant::db::open(&paths).unwrap();
     tree(&conn);
 
-    config::define(
+    define(
         &conn,
         &Reader::everything(),
         None,
@@ -437,7 +462,7 @@ fn an_empty_value_is_refused() {
     let conn = ellmephant::db::open(&paths).unwrap();
     tree(&conn);
 
-    let err = config::define(
+    let err = define(
         &conn,
         &Reader::everything(),
         None,
@@ -457,7 +482,7 @@ fn an_audience_naming_no_pen_is_refused() {
     let conn = ellmephant::db::open(&paths).unwrap();
     tree(&conn);
 
-    let err = config::define(
+    let err = define(
         &conn,
         &Reader::everything(),
         None,
@@ -477,7 +502,7 @@ fn unset_leaves_a_durable_record_of_what_it_removed_without_the_value() {
     let conn = ellmephant::db::open(&paths).unwrap();
     tree(&conn);
 
-    config::define(
+    define(
         &conn,
         &reader(&conn, "james"),
         Some("james"),
@@ -542,7 +567,7 @@ fn unset_releases_the_key_name_to_whoever_defines_it_next() {
     let conn = ellmephant::db::open(&paths).unwrap();
     tree(&conn);
 
-    config::define(
+    define(
         &conn,
         &reader(&conn, "james"),
         Some("james"),
@@ -555,7 +580,7 @@ fn unset_releases_the_key_name_to_whoever_defines_it_next() {
     .unwrap();
     config::unset(&conn, &reader(&conn, "james"), "james", "hand_policy").unwrap();
 
-    let reclaimed = config::define(
+    let reclaimed = define(
         &conn,
         &reader(&conn, "cline"),
         Some("cline"),
@@ -567,4 +592,122 @@ fn unset_releases_the_key_name_to_whoever_defines_it_next() {
     )
     .expect("absence is a CREATE: unset reserves no name");
     assert_eq!(reclaimed.owner.as_deref(), Some("cline"));
+}
+
+#[test]
+fn all_three_write_verbs_share_one_authorization_gate() {
+    let (_dir, paths) = temp_store();
+    let conn = ellmephant::db::open(&paths).unwrap();
+    tree(&conn);
+
+    define(
+        &conn,
+        &reader(&conn, "james"),
+        Some("james"),
+        "guarded",
+        "v1",
+        "pen:james",
+        "public",
+        "only James writes it",
+    )
+    .unwrap();
+
+    let stet = reader(&conn, "stet");
+    let set_err = config::set(&conn, &stet, "stet", "guarded", "v2", None)
+        .expect_err("set is gated by set_audience");
+    assert!(
+        format!("{set_err}")
+            .contains("stet may not set `guarded`: its `set_audience` is `pen:james`"),
+        "{set_err}"
+    );
+
+    let unset_err = config::unset(&conn, &stet, "stet", "guarded")
+        .expect_err("unset is gated by the same set_audience");
+    assert!(
+        format!("{unset_err}")
+            .contains("stet may not unset `guarded`: its `set_audience` is `pen:james`"),
+        "{unset_err}"
+    );
+
+    let define_err = define(
+        &conn,
+        &stet,
+        Some("stet"),
+        "guarded",
+        "v2",
+        "pen:stet",
+        "public",
+        "stet claims it",
+    )
+    .expect_err("define is gated by the same set_audience");
+    assert!(
+        format!("{define_err}")
+            .contains("may not redefine `guarded`: its current `set_audience` is `pen:james`"),
+        "{define_err}"
+    );
+
+    let kept = config::get(&conn, &reader(&conn, "james"), "guarded")
+        .unwrap()
+        .expect("the owner's row is untouched");
+    assert_eq!(kept.value, "v1");
+    assert_eq!(kept.set_audience, "pen:james");
+
+    let rewritten = define(
+        &conn,
+        &reader(&conn, "james"),
+        Some("james"),
+        "guarded",
+        "v2",
+        "pen:james",
+        "public",
+        "the owner may still rewrite it",
+    )
+    .unwrap();
+    assert_eq!(rewritten.value, "v2");
+}
+
+#[test]
+fn addressing_reaches_only_self_subtree_and_root() {
+    let (_dir, paths) = temp_store();
+    let conn = ellmephant::db::open(&paths).unwrap();
+    tree(&conn);
+
+    let stet = reader(&conn, "stet");
+    define(
+        &conn,
+        &stet,
+        Some("stet"),
+        "subtree-grant",
+        "x",
+        "pen:stet",
+        "subtree:stet/hand",
+        "a descendant is reachable",
+    )
+    .expect("a pen may name itself and its subtree");
+
+    let anon = Reader::anonymous();
+    let err = define(
+        &conn,
+        &anon,
+        None,
+        "anonymous-grant",
+        "x",
+        "pen:estate",
+        "public",
+        "nobody may grant",
+    )
+    .expect_err("an anonymous reader addresses no pen");
+    assert!(format!("{err}").contains("may not name `estate`"), "{err}");
+
+    define(
+        &conn,
+        &Reader::everything(),
+        None,
+        "root-grant",
+        "x",
+        "pen:cline",
+        "public",
+        "the root's break-glass reaches any pen",
+    )
+    .expect("root may name any existing pen");
 }

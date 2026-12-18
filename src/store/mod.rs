@@ -20,6 +20,7 @@ pub mod mail;
 pub mod maintain;
 pub mod pen;
 pub mod project;
+pub mod record;
 pub mod relation;
 mod rules;
 pub mod session;

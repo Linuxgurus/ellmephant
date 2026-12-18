@@ -345,4 +345,44 @@ pub const ROUTES: &[Route] = &[
         path: "/channels/{channel}/invite",
         tool: "channel_invite",
     },
+    Route {
+        method: "POST",
+        path: "/record",
+        tool: "record_append",
+    },
+    Route {
+        method: "POST",
+        path: "/record/observe",
+        tool: "record_observe",
+    },
+    Route {
+        method: "POST",
+        path: "/record/close",
+        tool: "record_close",
+    },
+    Route {
+        method: "GET",
+        path: "/record",
+        tool: "record_list",
+    },
+    Route {
+        method: "GET",
+        path: "/record/search",
+        tool: "record_search",
+    },
+    Route {
+        method: "GET",
+        path: "/record/latest",
+        tool: "record_latest",
+    },
+    Route {
+        method: "POST",
+        path: "/record/digest",
+        tool: "record_digest",
+    },
+    Route {
+        method: "POST",
+        path: "/record/prune",
+        tool: "record_prune",
+    },
 ];

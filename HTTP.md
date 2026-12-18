@@ -72,7 +72,7 @@ write's reply carries `queued: true|false` to say what happened.
 `400`-class error if the body carries three time-of-day timestamps, or one plus two run markers
 (`EXIT=`, `VERBATIM`, `VISITS=`, …): that is a play-by-play, not a claim, and it belongs on the
 brain's `record` shelf. The refusal names the inferred call —
-`record append source=… kind=… level=… summary="…"` — so the fix is one paste.
+`record_append(source="…", kind="…", level="…", summary="…")` or `record_observe(source="…", subject="…", value="…")` — so the fix is one call.
 
 **The override, on both doors.** JSON sends `"force": true`; a text/markdown body puts `Force: true`
 in its front matter beside `Key:`. The key is consumed by the header parse and is **never** stored —

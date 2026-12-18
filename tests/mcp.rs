@@ -1597,3 +1597,137 @@ async fn an_audit_read_returns_the_body_and_counts_no_visit() {
         text(&bad)
     );
 }
+
+#[tokio::test]
+async fn record_shelf_round_trips_over_the_transport() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = MemoryServer::new(session(dir.path())).with_identity("tester");
+    let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+    let handle = tokio::spawn(async move {
+        server
+            .serve(server_io)
+            .await
+            .expect("serve")
+            .waiting()
+            .await
+            .expect("wait");
+    });
+    let client = ().serve(client_io).await.expect("client handshake");
+
+    let appended = call(
+        &client,
+        "record_append",
+        serde_json::json!({
+            "source": "pr-watch", "kind": "run", "status": "ok",
+            "summary": "zebraunique checked three repos",
+            "trace": "run-1"
+        }),
+    )
+    .await;
+    assert!(!appended.is_error.unwrap_or(false), "{}", text(&appended));
+
+    let found: serde_json::Value = serde_json::from_str(&text(
+        &call(
+            &client,
+            "record_search",
+            serde_json::json!({ "query": "zebraunique" }),
+        )
+        .await,
+    ))
+    .expect("search json");
+    assert_eq!(found.as_array().unwrap().len(), 1);
+
+    let memories: serde_json::Value = serde_json::from_str(&text(
+        &call(
+            &client,
+            "memory_search",
+            serde_json::json!({ "query": "zebraunique" }),
+        )
+        .await,
+    ))
+    .expect("memory search json");
+    assert_eq!(memories["hits"].as_array().unwrap().len(), 0);
+
+    for value in ["dev.199", "dev.200"] {
+        let out = call(
+            &client,
+            "record_observe",
+            serde_json::json!({
+                "source": "deploy", "subject": "brain/image", "value": value
+            }),
+        )
+        .await;
+        assert!(!out.is_error.unwrap_or(false), "{}", text(&out));
+    }
+    let latest: serde_json::Value = serde_json::from_str(&text(
+        &call(
+            &client,
+            "record_latest",
+            serde_json::json!({ "source": "deploy", "subject": "brain/image" }),
+        )
+        .await,
+    ))
+    .expect("latest json");
+    assert_eq!(latest[0]["summary"], "dev.200");
+
+    let zero: serde_json::Value = serde_json::from_str(&text(
+        &call(&client, "record_digest", serde_json::json!({})).await,
+    ))
+    .expect("digest json");
+    assert_eq!(zero["consumed"], 1, "terminal trace drained: {zero}");
+
+    let pruned: serde_json::Value = serde_json::from_str(&text(
+        &call(
+            &client,
+            "record_prune",
+            serde_json::json!({ "apply": true }),
+        )
+        .await,
+    ))
+    .expect("prune json");
+    assert_eq!(pruned["count"], 1);
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn an_unproven_caller_cannot_digest_or_prune_the_record_shelf() {
+    let dir = tempfile::tempdir().unwrap();
+    // No `with_identity`: an in-process transport with no pen is unproven, like a headerless
+    // MCP-over-HTTP request.
+    let server = MemoryServer::new(session(dir.path()));
+    let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+    let handle = tokio::spawn(async move {
+        server
+            .serve(server_io)
+            .await
+            .expect("serve")
+            .waiting()
+            .await
+            .expect("wait");
+    });
+    let client = ().serve(client_io).await.expect("client handshake");
+
+    for (name, args) in [
+        (
+            "record_append",
+            serde_json::json!({ "source": "test", "summary": "untouched" }),
+        ),
+        ("record_digest", serde_json::json!({})),
+        ("record_prune", serde_json::json!({ "apply": true })),
+    ] {
+        let out = call(&client, name, args).await;
+        assert!(
+            out.is_error.unwrap_or(false),
+            "{name} must refuse an unproven caller: {}",
+            text(&out)
+        );
+        assert!(
+            text(&out).contains("proven identity"),
+            "{name} refused, but not at the identity gate: {}",
+            text(&out)
+        );
+    }
+
+    handle.abort();
+}

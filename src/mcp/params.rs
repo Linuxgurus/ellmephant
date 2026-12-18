@@ -239,7 +239,7 @@ pub struct UpsertParams {
     pub version_note: Option<String>,
     #[serde(default)]
     #[schemars(
-        description = "Bypass the write gates: the run-shape gate (`memory_upsert` REFUSES a body that looks like a play-by-play — three timestamps, or one plus two run markers — and names `record append` on the brain instead, because a memory is a claim and an occurrence belongs on the shelf) and the dated-key gate (a NEW key carrying an ISO date is refused, naming an undated key or `record append`). Pass `force: true` when you read that refusal and still mean it."
+        description = "Bypass the write gates: the run-shape gate (`memory_upsert` REFUSES a body that looks like a play-by-play — three timestamps, or one plus two run markers — and names `record_append` instead, because a memory is a claim and an occurrence belongs on the shelf) and the dated-key gate (a NEW key carrying an ISO date is refused, naming an undated key or `record_append`). Pass `force: true` when you read that refusal and still mean it."
     )]
     pub force: Option<bool>,
     #[serde(default)]
@@ -1390,4 +1390,180 @@ impl GarbageParams {
             limit: self.limit.unwrap_or(DEFAULT_LIMIT),
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Record shelf (#342): occurrences and time-sensitive observations, not memories.
+// ---------------------------------------------------------------------------
+
+pub(super) const RECORD_APPEND_DESCRIPTION: &str = "\
+Append ONE occurrence to the record shelf — a run, alert, dispatch, deploy, correction, or any \
+other thing whose value is that it happened. A record is NOT a memory: it is found by time, \
+source and subject (not by meaning), never enters memory search or the link graph, and is a \
+buffer — `record_digest` reports and stamps it consumed, `record_prune` deletes it. Write ONE \
+line in `summary` (<=500 chars); evidence goes in `detail`. Append-only: a correction is a new \
+row. For a current TIME-SENSITIVE VALUE about a subject (PR head, deployed image, count) use \
+`record_observe` instead.";
+
+pub(super) const RECORD_OBSERVE_DESCRIPTION: &str = "\
+Record a time-sensitive OBSERVATION about a subject — the current PR head SHA, deployed image \
+tag, replica count, or any live value that can change without anyone editing a memory. Latest \
+wins by `(source, subject)`; `record_latest` returns the current non-expired observation. Every \
+observation carries `keep_until` (default 7 days) and fades automatically — no memory claim \
+goes stale. Not a memory, not embedded, not semantically searched.";
+
+pub(super) const RECORD_CLOSE_DESCRIPTION: &str = "\
+Close a trace on the record shelf by appending a terminal `resolved` row on the same trace. \
+Refuses a trace with no rows. A trace is also closed for digest once its latest row is terminal \
+(ok/failed/skipped/resolved) or older than `hold_secs`.";
+
+pub(super) const RECORD_LIST_DESCRIPTION: &str = "\
+List record-shelf rows, newest first, filtered by source, kind, subject, trace, status, and a \
+time window. `detail` is omitted unless `detail=true`; expired observations are omitted unless \
+`expired=true`.";
+
+pub(super) const RECORD_SEARCH_DESCRIPTION: &str = "\
+Full-text search over the record shelf (summary/detail/subject). Its own index; it never \
+searches memories and memory search never returns records. Expired observations are omitted \
+unless `expired=true`.";
+
+pub(super) const RECORD_LATEST_DESCRIPTION: &str = "\
+Return the latest non-expired observation per `(source, subject)` — the cheap instrument for \
+live state. Filter by source and/or subject; expired observations are gone.";
+
+pub(super) const RECORD_DIGEST_DESCRIPTION: &str = "\
+Consume the record shelf: return undigested occurrences whose trace is closed (latest row \
+terminal, or older than `hold_secs`, default 86400) and stamp them `digested_at`. A live trace \
+is held and never partially consumed; observations are not digested (they expire by \
+`keep_until`). The reply always reports held rows/traces when zero — a zero with held rows is \
+not a drained shelf.";
+
+pub(super) const RECORD_PRUNE_DESCRIPTION: &str = "\
+Delete digest-stamped occurrences and expired observations from the record shelf. Dry run \
+unless `apply=true`; reports counts by source.";
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordAppendParams {
+    #[schemars(
+        description = "Which producer: alerts | pr-watch | dispatch | recess | cluster-watch | hygiene | maintenance | offsite | task."
+    )]
+    pub source: String,
+    #[schemars(
+        description = "What kind of occurrence: alert | run | dispatch | sitting | pass | deploy | correction | resolved."
+    )]
+    pub kind: Option<String>,
+    #[schemars(description = "debug | info | warn | error | critical (default info).")]
+    pub level: Option<String>,
+    #[schemars(
+        description = "ok | failed | skipped | firing | resolved (nullable). A terminal latest status closes the trace."
+    )]
+    pub status: Option<String>,
+    #[schemars(description = "ONE line, <=500 chars. The evidence goes in `detail`.")]
+    pub summary: String,
+    #[schemars(description = "Evidence / play-by-play. Not returned by list/search unless asked.")]
+    pub detail: Option<String>,
+    #[schemars(description = "Optional machine-readable JSON payload.")]
+    pub payload: Option<String>,
+    #[schemars(description = "What it is about: a host, repo#issue, memory key.")]
+    pub subject: Option<String>,
+    #[schemars(description = "Groups one run/incident across rows; `record_close` closes it.")]
+    pub trace: Option<String>,
+    #[schemars(description = "Idempotency key for a retrying probe; unique per source.")]
+    pub dedupe: Option<String>,
+    #[schemars(description = "The memory key this record produced, if any.")]
+    pub promoted: Option<String>,
+    #[schemars(
+        description = "UTC timestamp after which the row expires and may be pruned (YYYY-MM-DD HH:MM:SS)."
+    )]
+    pub keep_until: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordObserveParams {
+    #[schemars(
+        description = "Which producer/source owns this observation: deploy | pr-watch | config | alerts | task …"
+    )]
+    pub source: String,
+    #[schemars(description = "Stable subject key, e.g. `brain/image`, `pr/192/head`.")]
+    pub subject: String,
+    #[schemars(description = "ONE line: the current value.")]
+    pub value: String,
+    #[schemars(description = "Optional evidence/detail.")]
+    pub detail: Option<String>,
+    #[schemars(
+        description = "UTC timestamp when this observation expires (default now + 7 days)."
+    )]
+    pub keep_until: Option<String>,
+    #[schemars(description = "Idempotency key for a retrying writer; unique per source.")]
+    pub dedupe: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordCloseParams {
+    #[schemars(description = "The trace to close.")]
+    pub trace: String,
+    #[schemars(description = "One-line resolution (default `resolved`).")]
+    pub summary: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordListParams {
+    pub source: Option<String>,
+    pub kind: Option<String>,
+    pub subject: Option<String>,
+    pub trace: Option<String>,
+    pub status: Option<String>,
+    #[schemars(description = "Earliest `at`, inclusive (YYYY-MM-DD or YYYY-MM-DD HH:MM:SS).")]
+    pub since: Option<String>,
+    #[schemars(description = "Latest `at`, inclusive (YYYY-MM-DD or YYYY-MM-DD HH:MM:SS).")]
+    pub until: Option<String>,
+    #[schemars(description = "Rows to return (default 50, max 500).")]
+    pub limit: Option<i64>,
+    #[schemars(description = "Include the evidence `detail` (default false).")]
+    pub detail: Option<bool>,
+    #[schemars(description = "Include expired observations (default false).")]
+    pub expired: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordSearchParams {
+    #[schemars(description = "Words to search over summary/detail/subject.")]
+    pub query: String,
+    pub limit: Option<i64>,
+    pub detail: Option<bool>,
+    #[schemars(description = "Include expired observations (default false).")]
+    pub expired: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordLatestParams {
+    #[schemars(description = "Filter to one source.")]
+    pub source: Option<String>,
+    #[schemars(description = "Filter to one subject.")]
+    pub subject: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordDigestParams {
+    #[schemars(description = "Maximum rows to consume in this call (default 200, max 200).")]
+    pub limit: Option<i64>,
+    #[schemars(
+        description = "A trace whose newest row is older than this many seconds counts as closed (default 86400)."
+    )]
+    pub hold_secs: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordPruneParams {
+    #[schemars(description = "Actually delete (default false = dry run).")]
+    pub apply: Option<bool>,
 }

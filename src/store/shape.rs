@@ -129,7 +129,7 @@ pub fn refusal(hint: &RecordHint, key: &str) -> String {
 which is the shape of a play-by-play (`{}`). A memory is a claim — true until superseded, found by \
 meaning; an occurrence is found by time and source, and it belongs on the shelf the brain keeps for \
 it. Write it there:\n\
-\n    record append source={} kind={} level={} summary=\"{}\"\n\
+\n    record_append(source=\"{}\", kind=\"{}\", level=\"{}\", summary=\"{}\")\n\
 \nand keep `detail` for the play-by-play. If it also carries a claim, write that claim here as one \
 sentence. If this really is a memory, pass `force: true` and it will be written unchanged.\n\
 \nIf the brain you are writing to has no `record` verb yet, pass `force: true` and say why in the \
@@ -151,7 +151,7 @@ mod tests {
         assert_eq!(h.stamps, 3);
         assert!(h.summary.starts_with("EXIT=0"));
         let msg = refusal(&h, "pr-watch-run-2026-11-08");
-        assert!(msg.contains("record append source=pr-watch"));
+        assert!(msg.contains("record_append(source=\"pr-watch\""));
         assert!(msg.contains("force: true"));
         assert!(
             msg.contains("no `record` verb"),
@@ -222,7 +222,7 @@ mod tests {
         let msg = refusal(&h, "task-1");
         let line = msg
             .lines()
-            .find(|l| l.contains("record append"))
+            .find(|l| l.contains("record_append("))
             .expect("the paste line");
         let inner = line.split("summary=").nth(1).unwrap();
         assert_eq!(inner.matches('"').count(), 2, "balanced quotes: {line}");

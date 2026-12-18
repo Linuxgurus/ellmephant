@@ -616,6 +616,8 @@ mod boot;
 pub use boot::*;
 mod mail;
 pub use mail::*;
+mod record;
+pub use record::*;
 mod channel;
 pub use channel::*;
 mod api;

@@ -27,7 +27,8 @@ pub async fn claim_acquire(
     let owner = proven_pen(&caller, json)?;
     // The gate the MCP door has always applied: with `ELLMEPHANT_LEASERS` set, a pen not named
     // there may not take a lease, whichever door it comes through.
-    crate::identity::may_lease(Some(&owner))
+    caller
+        .may_lease()
         .map_err(|e| ApiError::new(json, StatusCode::FORBIDDEN, e))?;
     if let Some(asserted) = doc.get("owner").and_then(|v| v.as_str())
         && !asserted.eq_ignore_ascii_case(&owner)

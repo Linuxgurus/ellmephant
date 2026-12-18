@@ -69,31 +69,34 @@ impl std::error::Error for Refusal {}
 
 /// One connection's authority, resolved once at the door.
 ///
-/// `declared` belongs to the TRANSPORT, never to a request: a stdio process is started as a pen, so
-/// that name is the connection's identity. An HTTP request carries its identity in headers, and a
-/// headerless request is `anonymous` even when the server was built with `with_identity` — the
-/// authorization gate and `whoami` must agree with each other and with REST.
+/// The four states are mutually exclusive, so precedence is structural rather than an implicit
+/// rule over independent flags:
+///
+/// * `Proven` — the request presented a name and proof that verified against the credential store.
+/// * `Declared` — a transport that IS a pen (stdio), with no request-level credentials. Never
+///   layered onto headers: a headerless HTTP request stays `Anonymous` even when the server was
+///   built `with_identity` (soma/ellmephant#248).
+/// * `Denied` — a name was claimed and its proof was missing/wrong, or authentication was
+///   unavailable. A denied claim never falls back to a declared name or anonymous.
+/// * `Anonymous` — no identity was presented.
 #[derive(Debug, Clone, Default)]
-pub struct Caller {
-    proven: Option<crate::names::Pen>,
-    denied: Option<Denied>,
-    declared: Option<crate::names::Pen>,
-    via: Option<crate::names::Pen>,
+pub enum Caller {
+    Proven(crate::names::Pen),
+    Declared(crate::names::Pen),
+    Denied(Denied),
+    #[default]
+    Anonymous,
 }
 
 impl Caller {
     pub fn from_headers(paths: &Paths, headers: &HeaderMap) -> Self {
         match resolve(paths, headers) {
-            Ok(proven) => Caller {
-                proven: proven
-                    .as_deref()
-                    .and_then(|p| crate::names::Pen::new(p).ok()),
-                ..Caller::default()
+            Ok(Some(name)) => match crate::names::Pen::new(&name) {
+                Ok(pen) => Caller::Proven(pen),
+                Err(_) => Caller::Anonymous,
             },
-            Err(denied) => Caller {
-                denied: Some(denied),
-                ..Caller::default()
-            },
+            Ok(None) => Caller::Anonymous,
+            Err(denied) => Caller::Denied(denied),
         }
     }
 
@@ -101,24 +104,26 @@ impl Caller {
     /// `declare` on top of `from_headers`, because that would let a headerless HTTP request inherit
     /// the server's declared name and write as it — the defect in soma/ellmephant#248.
     pub fn transport(declared: Option<&str>) -> Self {
-        Caller {
-            declared: declared.and_then(|p| crate::names::Pen::new(p).ok()),
-            ..Caller::default()
+        declared
+            .and_then(|p| crate::names::Pen::new(p).ok())
+            .map(Caller::Declared)
+            .unwrap_or(Caller::Anonymous)
+    }
+
+    /// The pen this connection writes as, when one is available. `Denied` and `Anonymous` have
+    /// none; the single total rule is the match below.
+    pub fn proven(&self) -> Option<&crate::names::Pen> {
+        match self {
+            Caller::Proven(pen) | Caller::Declared(pen) => Some(pen),
+            Caller::Denied(_) | Caller::Anonymous => None,
         }
     }
 
-    pub fn proven(&self) -> Option<&crate::names::Pen> {
-        self.proven.as_ref().or_else(|| {
-            if self.denied.is_none() {
-                self.declared.as_ref()
-            } else {
-                None
-            }
-        })
-    }
-
     pub fn denied(&self) -> Option<&Denied> {
-        self.denied.as_ref()
+        match self {
+            Caller::Denied(denied) => Some(denied),
+            Caller::Proven(_) | Caller::Declared(_) | Caller::Anonymous => None,
+        }
     }
 
     pub fn pen(&self) -> Result<&crate::names::Pen, Refusal> {
@@ -129,11 +134,11 @@ impl Caller {
     }
 
     pub fn pen_or(&self, missing: &str) -> Result<&crate::names::Pen, Refusal> {
-        if let Some(denied) = &self.denied {
-            return Err(Refusal::Denied(denied.clone()));
+        match self {
+            Caller::Proven(pen) | Caller::Declared(pen) => Ok(pen),
+            Caller::Denied(denied) => Err(Refusal::Denied(denied.clone())),
+            Caller::Anonymous => Err(Refusal::Missing(missing.to_string())),
         }
-        self.proven()
-            .ok_or_else(|| Refusal::Missing(missing.to_string()))
     }
 
     pub fn reader(&self) -> crate::store::audience::Reader {
@@ -143,47 +148,61 @@ impl Caller {
         }
     }
 
-    pub fn via(&self) -> Option<&crate::names::Pen> {
-        self.via.as_ref()
+    /// Lease policy for this caller under the process's `ELLMEPHANT_LEASERS`.
+    pub fn may_lease(&self) -> Result<(), String> {
+        self.may_lease_with(&LeasePolicy::from_env())
     }
 
-    pub fn acting_as(mut self, pen: Option<&str>) -> Self {
-        self.via = pen.and_then(|p| crate::names::Pen::new(p).ok());
-        self
+    /// Lease policy for this caller under an injected policy (used by tests and embedders).
+    pub fn may_lease_with(&self, policy: &LeasePolicy) -> Result<(), String> {
+        policy.check(self.proven().map(crate::names::Pen::as_str))
     }
 }
 
-fn leasers() -> Vec<String> {
-    let Ok(raw) = std::env::var("ELLMEPHANT_LEASERS") else {
-        return Vec::new();
-    };
-    raw.split(',')
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .map(str::to_string)
-        .collect()
+/// Which pens may take a lease. Empty means everyone. Parsed once at the edge, then checked
+/// against the caller's resolved identity.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LeasePolicy {
+    leasers: Vec<String>,
 }
 
-pub fn may_lease(name: Option<&str>) -> Result<(), String> {
-    let leasers = leasers();
-    if leasers.is_empty() {
-        return Ok(());
+impl LeasePolicy {
+    pub fn from_env() -> Self {
+        Self::parse(std::env::var("ELLMEPHANT_LEASERS").ok().as_deref())
     }
-    match name {
-        Some(n) if leasers.iter().any(|l| l.eq_ignore_ascii_case(n)) => Ok(()),
-        Some(n) => Err(format!(
-            "`{n}` may not take a lease: `ELLMEPHANT_LEASERS` does not name it."
-        )),
-        None => Err(
-            "a lease needs a PROVEN identity: send `X-Stet-From` and `X-Stet-Auth` together."
-                .to_string(),
-        ),
+
+    pub fn parse(raw: Option<&str>) -> Self {
+        let leasers = raw
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .collect();
+        Self { leasers }
+    }
+
+    pub fn check(&self, name: Option<&str>) -> Result<(), String> {
+        if self.leasers.is_empty() {
+            return Ok(());
+        }
+        match name {
+            Some(n) if self.leasers.iter().any(|l| l.eq_ignore_ascii_case(n)) => Ok(()),
+            Some(n) => Err(format!(
+                "`{n}` may not take a lease: `ELLMEPHANT_LEASERS` does not name it."
+            )),
+            None => Err(
+                "a lease needs a PROVEN identity: send `X-Stet-From` and `X-Stet-Auth` together."
+                    .to_string(),
+            ),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::names::Pen;
     use axum::http::{HeaderValue, header::HeaderName};
 
     fn headers(from: Option<&str>, auth: Option<&str>) -> HeaderMap {
@@ -294,5 +313,145 @@ mod tests {
         let declared = Caller::transport(Some("James"));
         assert_eq!(declared.proven().unwrap().as_str(), "James");
         assert_eq!(declared.pen().unwrap().as_str(), "James");
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum PenOutcome {
+        Pen,
+        Missing,
+        Denied,
+    }
+
+    #[test]
+    fn the_four_caller_states_have_one_precedence_table() {
+        let james = Pen::new("James").unwrap();
+        let denied = Denied::Forged("James".into());
+        let cases = [
+            (
+                "proven",
+                Caller::Proven(james.clone()),
+                Some("James"),
+                None,
+                PenOutcome::Pen,
+                Some("james"),
+            ),
+            (
+                "declared",
+                Caller::Declared(james.clone()),
+                Some("James"),
+                None,
+                PenOutcome::Pen,
+                Some("james"),
+            ),
+            (
+                "denied",
+                Caller::Denied(denied.clone()),
+                None,
+                Some(&denied),
+                PenOutcome::Denied,
+                None,
+            ),
+            (
+                "anonymous",
+                Caller::Anonymous,
+                None,
+                None,
+                PenOutcome::Missing,
+                None,
+            ),
+        ];
+        for (state, caller, proven, expected_denied, pen_outcome, reader_pen) in cases {
+            assert_eq!(
+                caller.proven().map(Pen::as_str),
+                proven,
+                "{state}: proven()"
+            );
+            assert_eq!(caller.denied(), expected_denied, "{state}: denied()");
+            match pen_outcome {
+                PenOutcome::Pen => assert_eq!(
+                    caller.pen().unwrap().as_str(),
+                    proven.unwrap(),
+                    "{state}: pen()"
+                ),
+                PenOutcome::Missing => {
+                    assert!(matches!(caller.pen(), Err(Refusal::Missing(_))), "{state}")
+                }
+                PenOutcome::Denied => {
+                    assert!(matches!(caller.pen(), Err(Refusal::Denied(_))), "{state}")
+                }
+            }
+            assert_eq!(caller.reader().pen_name(), reader_pen, "{state}: reader()");
+        }
+    }
+
+    #[test]
+    fn denied_never_falls_back_to_anonymous_or_declared() {
+        // A forged name on an HTTP request is Denied, not Anonymous — collapsing it was the bug
+        // fixed for #231.
+        let (_dir, paths, _secret) = store();
+        let forged = Caller::from_headers(&paths, &headers(Some("James"), Some("hunter2")));
+        assert!(matches!(forged, Caller::Denied(Denied::Forged(_))));
+        assert!(matches!(
+            forged.pen(),
+            Err(Refusal::Denied(Denied::Forged(_)))
+        ));
+        assert_eq!(forged.proven(), None);
+        assert_eq!(forged.reader().pen_name(), None);
+
+        // Empty/blank transport declarations collapse to Anonymous, not a named state.
+        assert!(matches!(Caller::transport(None), Caller::Anonymous));
+        assert!(matches!(Caller::transport(Some("  ")), Caller::Anonymous));
+        assert!(matches!(Caller::default(), Caller::Anonymous));
+    }
+
+    #[test]
+    fn lease_policy_is_table_driven_over_the_four_states() {
+        let james = Pen::new("James").unwrap();
+        let denied = Caller::Denied(Denied::Unavailable("db down".into()));
+        let policy = LeasePolicy::parse(Some(" james , STET "));
+        let open = LeasePolicy::default();
+        let cases = [
+            (
+                "proven permitted",
+                Caller::Proven(james.clone()),
+                &policy,
+                true,
+            ),
+            (
+                "declared permitted",
+                Caller::Declared(james.clone()),
+                &policy,
+                true,
+            ),
+            ("denied refused", denied, &policy, false),
+            ("anonymous refused", Caller::Anonymous, &policy, false),
+            (
+                "proven not named",
+                Caller::Proven(Pen::new("other").unwrap()),
+                &policy,
+                false,
+            ),
+            (
+                "empty policy allows proven",
+                Caller::Proven(james.clone()),
+                &open,
+                true,
+            ),
+            (
+                "empty policy allows anonymous",
+                Caller::Anonymous,
+                &open,
+                true,
+            ),
+        ];
+        for (label, caller, policy, allowed) in cases {
+            assert_eq!(
+                caller.may_lease_with(policy).is_ok(),
+                allowed,
+                "{label}: {:?}",
+                caller.may_lease_with(policy)
+            );
+        }
+        assert!(policy.check(Some("james")).is_ok() && policy.check(Some("Stet")).is_ok());
     }
 }

@@ -1,9 +1,12 @@
 //! One definition of a pen's identity and its place in the tree.
 //!
-//! Every table used to carry its own `SELECT … FROM pen WHERE lower(name) = lower(?1)`, and two
-//! modules carried the same ancestor walk. The rows are one shape and the questions are four:
-//! find by name, find by id, the enforcer's identity (a finger answers as its parent), and "is
-//! this pen below that one". They live here so a new table cannot answer one of them differently.
+//! Every table used to carry its own `SELECT … FROM pen WHERE lower(name) = lower(?1)`, and
+//! modules carried their own recursive walks. The rows are one shape and the questions are:
+//! find by name, find by id, the enforcer's identity (a finger answers as its parent), and
+//! everything about ancestry. `PenTree` owns the recursive walks so a new caller cannot answer
+//! them differently or grow a sixth copy of the same CTE.
+
+use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -85,22 +88,99 @@ pub fn owner(conn: &Connection, name: Option<&str>) -> Result<Option<i64>> {
         .optional()?)
 }
 
-/// Is `ancestor` a STRICT ancestor of `descendant`? Self is not below self; callers compare ids
-/// first when self should count. One recursive query, the same shape the audience reader uses.
-pub fn is_below(conn: &Connection, ancestor: i64, descendant: i64) -> Result<bool> {
-    Ok(conn
-        .query_row(
-            "WITH RECURSIVE up(id, parent_id) AS (
-                 SELECT id, parent_id FROM pen WHERE id = ?2
+/// One owner for the pen tree's recursive questions: who is above a row, what is below it, and
+/// whether one row sits above another. `UNION` in every walk keeps a cycle from looping forever.
+#[derive(Debug, Clone, Copy)]
+pub struct PenTree<'a> {
+    conn: &'a Connection,
+}
+
+impl<'a> PenTree<'a> {
+    pub fn new(conn: &'a Connection) -> Self {
+        Self { conn }
+    }
+
+    /// The row at `id` and every row above it, nearest first. Missing rows yield an empty walk.
+    fn up_rows(&self, id: i64) -> Result<Vec<Row>> {
+        let mut stmt = self.conn.prepare(
+            "WITH RECURSIVE up(id) AS (
+                 SELECT id FROM pen WHERE id = ?1
                  UNION
-                 SELECT p.id, p.parent_id FROM pen p JOIN up u ON p.id = u.parent_id
+                 SELECT p.parent_id FROM pen p JOIN up u ON p.id = u.id
+                  WHERE p.parent_id IS NOT NULL
              )
-             SELECT 1 FROM up WHERE parent_id = ?1 LIMIT 1",
-            params![ancestor, descendant],
-            |r| r.get::<_, i64>(0),
-        )
-        .optional()?
-        .is_some())
+             SELECT p.id, p.name, p.kind, p.parent_id, p.ceased_at
+               FROM pen p JOIN up u ON p.id = u.id",
+        )?;
+        let rows = stmt
+            .query_map(params![id], row_of)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut by_id: HashMap<i64, Row> = rows.into_iter().map(|r| (r.id, r)).collect();
+        let mut out = Vec::new();
+        let mut cur = Some(id);
+        while let Some(id) = cur {
+            let Some(row) = by_id.remove(&id) else {
+                break;
+            };
+            cur = row.parent;
+            out.push(row);
+        }
+        Ok(out)
+    }
+
+    /// The STRICT ancestors of `row`, nearest first. Self is not its own ancestor unless a cycle
+    /// brings the walk back round to it, in which case the row appears once, as the old walk did.
+    pub fn ancestors(&self, row: &Row) -> Result<Vec<Row>> {
+        let mut up = self.up_rows(row.id)?;
+        if up.first().is_some_and(|r| r.id == row.id) {
+            up.remove(0);
+        }
+        Ok(up)
+    }
+
+    /// Every row strictly below `row`. A cycle that reaches back to `row` counts it too, matching
+    /// the recursive subtree query this replaces.
+    pub fn descendants(&self, row: &Row) -> Result<Vec<Row>> {
+        let mut stmt = self.conn.prepare(
+            "WITH RECURSIVE sub(id) AS (
+                 SELECT id FROM pen WHERE parent_id = ?1
+                 UNION
+                 SELECT c.id FROM pen c JOIN sub s ON c.parent_id = s.id
+             )
+             SELECT p.id, p.name, p.kind, p.parent_id, p.ceased_at
+               FROM pen p JOIN sub s ON p.id = s.id",
+        )?;
+        let rows = stmt
+            .query_map(params![row.id], row_of)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Is `ancestor` a STRICT ancestor of `descendant`? Self is not below self; callers compare ids
+    /// first when self should count. In a cycle, an ancestor that comes back round counts, exactly
+    /// as the previous `up` walk answered.
+    pub fn is_below(&self, ancestor: i64, descendant: i64) -> Result<bool> {
+        Ok(self
+            .up_rows(descendant)?
+            .iter()
+            .any(|r| r.parent == Some(ancestor)))
+    }
+
+    /// The stored name of the pen with this id, or `None` when no row has it.
+    pub fn name_of(&self, id: i64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT name FROM pen WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+}
+
+/// Is `ancestor` a STRICT ancestor of `descendant`? Kept for callers that only need the predicate;
+/// the walk lives in `PenTree`.
+pub fn is_below(conn: &Connection, ancestor: i64, descendant: i64) -> Result<bool> {
+    PenTree::new(conn).is_below(ancestor, descendant)
 }
 
 #[cfg(test)]
@@ -167,5 +247,32 @@ mod tests {
         // A cycle makes "strict" meaningless; the walk must simply end. The old loop returned
         // true here too when the ancestor came back round.
         assert!(is_below(&conn, 1, 1).unwrap());
+    }
+
+    #[test]
+    fn the_tree_walks_ancestors_descendants_and_names() {
+        let conn = conn();
+        let tree = PenTree::new(&conn);
+        let finger = row(&conn, "finger").unwrap();
+        let up: Vec<i64> = tree
+            .ancestors(&finger)
+            .unwrap()
+            .iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(up, vec![4, 2, 1], "parent first, root last");
+        let estate = row(&conn, "estate").unwrap();
+        assert!(tree.ancestors(&estate).unwrap().is_empty());
+        let mut down: Vec<i64> = tree
+            .descendants(&estate)
+            .unwrap()
+            .iter()
+            .map(|r| r.id)
+            .collect();
+        down.sort();
+        assert_eq!(down, vec![2, 3, 4, 5], "everything strictly below");
+        assert!(tree.descendants(&finger).unwrap().is_empty());
+        assert_eq!(tree.name_of(4).unwrap().as_deref(), Some("hand"));
+        assert_eq!(tree.name_of(99).unwrap(), None);
     }
 }

@@ -297,9 +297,15 @@ fn guard_addressed_author(conn: &Connection, key: &str, mem: &Memory) -> Result<
         return Ok(());
     }
 
+    // This comparison chooses prose only, never permission: the refusal above is already
+    // decided by `may_read_audience` on the NEW audience. Here we ask the same trusted
+    // predicate about the OLD audience only to say whether the row was already unreadable
+    // to its author or whether this write is what traps it.
     let was_trapped = stored_audience
         .as_deref()
-        .map(|a| !a.trim().is_empty() && a != audience::PUBLIC)
+        .filter(|old| !old.trim().is_empty())
+        .map(|old| may_read_audience(conn, author, old).map(|readable| !readable))
+        .transpose()?
         .unwrap_or(false);
     let audience_changed = !same_audience(stored_audience.as_deref(), &mem.audience);
     Err(Error::Invalid(format!(
@@ -323,6 +329,8 @@ fn guard_addressed_author(conn: &Connection, key: &str, mem: &Memory) -> Result<
         } else if was_trapped {
             "This write did not create that state — the row was already unreadable to the pen \
              that wrote it, and this write does not change the audience."
+        } else if audience_changed {
+            "This write changes the audience, and the new one excludes its author."
         } else {
             ""
         }

@@ -2043,6 +2043,55 @@ fn a_write_that_changes_a_trapped_rows_audience_says_the_new_one_still_excludes_
 }
 
 #[test]
+fn a_first_time_trap_says_would_be_and_that_the_write_changes_the_audience() {
+    let (_dir, conn) = subtree();
+    let embedder = HashEmbedder::new(DIM);
+    row_with_audience(
+        &conn,
+        &embedder,
+        "first-trap",
+        "cline",
+        "pen:james,pen:cline",
+    );
+
+    let patch = store::Patch {
+        keep_until: None,
+        key: Some("first-trap".into()),
+        acted_by: Some("cline".into()),
+        audience: Some("pen:james".into()),
+        ..Default::default()
+    };
+    let err = format!("{}", store::merge(&conn, &patch).unwrap_err());
+    assert!(
+        err.contains("would be"),
+        "the row was readable to its author before this write: {err}"
+    );
+    assert!(
+        !err.contains("IS ALREADY"),
+        "a first-time trap must not be reported as already trapped: {err}"
+    );
+    assert!(
+        err.contains("changes the audience"),
+        "the write is what moved the audience: {err}"
+    );
+    assert!(
+        !err.contains("was already unreadable"),
+        "the old row was readable to the author: {err}"
+    );
+    let stored: String = conn
+        .query_row(
+            "SELECT audience FROM memory WHERE key = 'first-trap'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("read stored audience");
+    assert_eq!(
+        stored, "pen:james,pen:cline",
+        "refusal stands and the row was not written"
+    );
+}
+
+#[test]
 fn a_legacy_anonymous_row_can_be_made_private_by_the_pen_that_answers_for_it() {
     let (_dir, conn) = subtree();
     let embedder = HashEmbedder::new(DIM);

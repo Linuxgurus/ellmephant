@@ -11,7 +11,7 @@ use serde::Deserialize;
 use crate::config::{Config, Paths};
 use crate::error::Error;
 use crate::model;
-use crate::search::{Bundle, Field, MatchMode};
+use crate::search::{Bundle, MatchMode};
 use crate::store::session::Session;
 use crate::store::{self, project};
 
@@ -457,7 +457,7 @@ mod tests {
         }
 
         assert!(props.contains_key("fields"), "search must expose `fields`");
-        let field_vals: Vec<&str> = one_of(&tools, "memory_search", "FieldParam")
+        let field_vals: Vec<&str> = one_of(&tools, "memory_search", "Field")
             .iter()
             .filter_map(|v| v.get("const"))
             .filter_map(|v| v.as_str())

@@ -1,4 +1,5 @@
 use super::*;
+use crate::wire::search::Field;
 
 pub(super) const REEMBED_DESCRIPTION: &str = "\
 Queue every stored document that needs (re-)embedding, and rebuild the derived index. Needed when \
@@ -303,7 +304,7 @@ pub struct SemanticSearchParams {
     #[schemars(
         description = "Extra hit fields for live hits (tombstones always return `type`, `key`, `distance`, `deleted_at`)."
     )]
-    pub fields: Vec<FieldParam>,
+    pub fields: Vec<Field>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -433,73 +434,7 @@ pub struct SearchParams {
     #[schemars(
         description = "Extra hit fields to return, alongside the always-present `key` and `via`. Omit for the lean default (`key` + `via`); `via` may be named but is always returned. E.g. `[\"title\",\"tags\",\"distance\"]`."
     )]
-    pub fields: Vec<FieldParam>,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[schemars(
-    description = "A hit field a caller can request on `memory_search` (the `fields` selection). `key` is always\nreturned, so naming it here is a harmless no-op."
-)]
-pub enum FieldParam {
-    #[schemars(description = "Slug.")]
-    Key,
-    #[schemars(description = "Which leg(s) found the row — always returned; naming it is a no-op.")]
-    Via,
-    #[schemars(description = "Salient line.")]
-    Title,
-    #[schemars(description = "Attached tags.")]
-    Tags,
-    #[schemars(description = "Embedded-document length (chars).")]
-    Chars,
-    #[schemars(description = "Cosine distance (semantic ranking only).")]
-    Distance,
-    #[schemars(
-        description = "BM25 for the lexical leg (lower is better, like distance — a different unit)."
-    )]
-    Score,
-    #[schemars(
-        description = "Lifetime `memory_get` count. A fetch counter, not interest: hygiene sweeps increment it."
-    )]
-    Visits,
-    #[schemars(description = "Deliberate upvotes. The only judgement a pen ever recorded.")]
-    TimesUseful,
-    #[schemars(description = "Row creation timestamp.")]
-    Created,
-    #[schemars(description = "Row last-write timestamp.")]
-    Updated,
-    #[schemars(description = "Version snapshots held for this row.")]
-    Versions,
-    #[schemars(description = "Number of distinct memories that link TO this row.")]
-    InLinks,
-    #[schemars(
-        description = "Number of distinct MEMORY targets this row links to. A `[[prj:…]]` link is a project edge and is not counted — the same memory-only rule as `in_links`."
-    )]
-    OutLinks,
-    #[schemars(description = "Whether a project preloads this row.")]
-    InPreload,
-}
-
-impl FieldParam {
-    pub(super) fn to_field(self) -> Field {
-        match self {
-            FieldParam::Key => Field::Key,
-            FieldParam::Via => Field::Via,
-            FieldParam::Title => Field::Title,
-            FieldParam::Tags => Field::Tags,
-            FieldParam::Chars => Field::Chars,
-            FieldParam::Distance => Field::Distance,
-            FieldParam::Score => Field::Score,
-            FieldParam::Visits => Field::Visits,
-            FieldParam::TimesUseful => Field::TimesUseful,
-            FieldParam::Created => Field::Created,
-            FieldParam::Updated => Field::Updated,
-            FieldParam::Versions => Field::Versions,
-            FieldParam::InLinks => Field::InLinks,
-            FieldParam::OutLinks => Field::OutLinks,
-            FieldParam::InPreload => Field::InPreload,
-        }
-    }
+    pub fields: Vec<Field>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]

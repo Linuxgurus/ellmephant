@@ -55,8 +55,7 @@ pub use telemetry::{UsefulSweep, record_useful, record_useful_many, record_visit
 pub use write::{MAX_BODY_CHARS, PROTECTED, add, live_version, merge};
 
 pub(in crate::store) use write::{
-    guard_audience, guard_protected, guard_protected_lease, may_read_audience, may_write,
-    write_links,
+    guard_protected, guard_protected_lease, may_read_audience, may_write, write_links,
 };
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

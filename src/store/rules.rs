@@ -1,7 +1,17 @@
-use super::{Memory, Patch, guard_audience, guard_protected};
-use super::{key, shape};
+use super::pen_life::may_act_as;
+use super::{Memory, Patch, guard_protected};
+use super::{audience, key, may_read_audience, pen, shape};
 use crate::error::{Error, Result};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension, params};
+
+/// A rule's position relative to `may_write`, the one boundary in the pipeline.
+/// `Pre` rules read only the patch; the boundary authorises the caller; `Post`
+/// rules may read the stored row. The runner asserts the list never goes back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Phase {
+    Pre,
+    Post,
+}
 
 pub(crate) struct WriteCtx<'a> {
     pub(crate) conn: &'a Connection,
@@ -10,11 +20,16 @@ pub(crate) struct WriteCtx<'a> {
     pub(crate) existing: Option<&'a Memory>,
     pub(crate) was_tags: &'a [String],
     pub(crate) writer: Option<&'a str>,
+    /// The composed document, present for Post rules only. It is a pure
+    /// function of `existing` and `patch` (already validated), so a Post rule
+    /// still decides from the same two inputs rather than from database reads.
+    pub(crate) next: Option<&'a Memory>,
 }
 
 pub(crate) struct Rule {
     pub(crate) name: &'static str,
     pub(crate) why: &'static str,
+    pub(crate) phase: Phase,
     pub(crate) run: fn(&WriteCtx<'_>) -> Result<()>,
 }
 
@@ -24,12 +39,13 @@ impl std::fmt::Debug for Rule {
     }
 }
 
-pub(crate) static RULES_PRE: &[Rule] = &[
+pub(crate) static RULES: &[Rule] = &[
     Rule {
         name: "shape",
         why: "★ THE DOOR THAT STOPS THE TAP (#217). A body whose SHAPE is a run record is refused, \
               and the refusal names the verb and arguments it inferred. `force: true` writes it \
               anyway: an agent that read the refusal may still be right.",
+        phase: Phase::Pre,
         run: shape_gate,
     },
     Rule {
@@ -38,6 +54,7 @@ pub(crate) static RULES_PRE: &[Rule] = &[
               ADDRESS (#340). Refuse an ISO date in a NEW key, naming the undated key + date in \
               body/source, `record_append` for an occurrence, and `memory_merge` for an existing \
               dated claim. Create-only: an existing legacy dated row can still be patched.",
+        phase: Phase::Pre,
         run: dated_key_gate,
     },
     Rule {
@@ -51,6 +68,7 @@ pub(crate) static RULES_PRE: &[Rule] = &[
               that INTRODUCES a banner is refused too, because create-then-patch walked the \
               create-only version of this rule in one call, and a row that already carries one can \
               still be patched, including to remove it.",
+        phase: Phase::Pre,
         run: banner_gate,
     },
     Rule {
@@ -60,6 +78,7 @@ pub(crate) static RULES_PRE: &[Rule] = &[
               one and dropping the other silently made a row invisible to the pen that wrote it. \
               Only `private: true` contradicts an audience: `private: false` says \"not private\", \
               and any audience satisfies that.",
+        phase: Phase::Pre,
         run: contradiction_gate,
     },
     Rule {
@@ -68,16 +87,16 @@ pub(crate) static RULES_PRE: &[Rule] = &[
               addresses the row to the pen that ACTS; `as:` credits a different pen. Both cannot be \
               true, and the failure was ugly rather than refused: the CREDITED pen could no longer \
               read words it was credited for. Like the rule above, this reads only the patch.",
+        phase: Phase::Pre,
         run: actor_not_credit_gate,
     },
-];
-
-pub(crate) static RULES_POST: &[Rule] = &[
+    // ─── boundary: may_write runs once between the phases ───
     Rule {
         name: "protected",
         why: "A `protected` memory is writable only under a live lease on its own key, and a write \
               that would ADD or REMOVE the tag passes the same gate — so a stranger can neither \
               ratchet a memory shut nor quietly unlock one.",
+        phase: Phase::Post,
         run: protected_gate,
     },
     Rule {
@@ -85,6 +104,7 @@ pub(crate) static RULES_POST: &[Rule] = &[
         why: "The audience is a boundary, not a preference, and boundaries are not editable by the \
               party they exclude. This must come after `protected` and after authority, or a pen \
               that cannot read a row can learn it is private by being told so.",
+        phase: Phase::Post,
         run: audience_gate,
     },
     Rule {
@@ -93,12 +113,34 @@ pub(crate) static RULES_POST: &[Rule] = &[
               title or body blank is refused rather than written: \"empty\" here means the caller \
               named the field and gave it nothing. It reads the row because a patch may omit a \
               field to keep the stored one — which is why it is POST, not PRE.",
+        phase: Phase::Post,
         run: field_gate,
+    },
+    Rule {
+        name: "credit",
+        why: "★ CREDITING ANOTHER PEN IS LENDING, NOT NAMING (#195): `as: <pen>` writes another \
+              pen's words, so the acting pen needs a live lend (`may_act_as`). This is authority \
+              after the boundary, stated once instead of twice in the two add paths.",
+        phase: Phase::Post,
+        run: credit_gate,
+    },
+    Rule {
+        name: "addressed-author",
+        why: "★ A ROW ADDRESSED TO OTHERS MUST HAVE AN AUTHOR WHO CAN READ IT. An attributable \
+              audience needs an author named, not anonymous on a new row, and included in that \
+              audience; otherwise nobody who answers for the row can read it. It reads the \
+              stored row and the composed document so the message can say WAS ALREADY vs WOULD BE.",
+        phase: Phase::Post,
+        run: addressed_author_gate,
     },
 ];
 
-pub(crate) fn run(rules: &'static [Rule], ctx: &WriteCtx<'_>) -> Result<()> {
-    for rule in rules {
+/// Run the rules of one phase in the declared order. The order itself is
+/// asserted here, once, so a future rule inserted in the wrong phase fails a
+/// test instead of becoming a review catch.
+pub(crate) fn run(phase: Phase, ctx: &WriteCtx<'_>) -> Result<()> {
+    assert_phase_order();
+    for rule in RULES.iter().filter(|rule| rule.phase == phase) {
         if let Err(e) = (rule.run)(ctx) {
             tracing::debug!(
                 rule = rule.name,
@@ -109,6 +151,50 @@ pub(crate) fn run(rules: &'static [Rule], ctx: &WriteCtx<'_>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn assert_phase_order() {
+    let mut seen_post = false;
+    for rule in RULES {
+        match rule.phase {
+            Phase::Pre => assert!(
+                !seen_post,
+                "`{}` is a Pre rule after a Post rule — the phase list stopped being ordered",
+                rule.name
+            ),
+            Phase::Post => seen_post = true,
+        }
+    }
+}
+
+pub(in crate::store) fn check_addressed_author(
+    conn: &Connection,
+    key: &str,
+    next: &Memory,
+    existing: Option<&Memory>,
+) -> Result<()> {
+    let stored_audience = existing.map(|old| old.audience.as_str());
+    let stored_author = existing.and_then(|old| old.asserted_by.as_deref());
+    addressed_author(conn, key, next, stored_audience, stored_author)
+}
+
+fn addressed_author_gate(ctx: &WriteCtx<'_>) -> Result<()> {
+    let next = ctx
+        .next
+        .expect("the composed document is built before Post rules");
+    check_addressed_author(ctx.conn, ctx.key, next, ctx.existing)
+}
+
+fn credit_gate(ctx: &WriteCtx<'_>) -> Result<()> {
+    match (
+        ctx.patch.asserted_by.as_deref(),
+        ctx.patch.acted_by.as_deref(),
+    ) {
+        (Some(credited), Some(proven)) if !credited.eq_ignore_ascii_case(proven) => {
+            may_act_as(ctx.conn, proven, credited)
+        }
+        _ => Ok(()),
+    }
 }
 
 fn shape_gate(ctx: &WriteCtx<'_>) -> Result<()> {
@@ -195,8 +281,168 @@ fn protected_gate(ctx: &WriteCtx<'_>) -> Result<()> {
     guard_protected(ctx.conn, ctx.key, ctx.was_tags, ctx.patch, ctx.writer)
 }
 
+fn answers_for(conn: &Connection, key: &str, caller: Option<&str>) -> Result<bool> {
+    let Some(caller) = caller else {
+        return Ok(false);
+    };
+    let owner: Option<Option<i64>> = conn
+        .query_row(
+            "SELECT owner FROM memory WHERE key = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(Some(owner_id)) = owner else {
+        return Ok(false);
+    };
+    let Some(caller_exact) = pen::id(conn, caller)? else {
+        return Ok(false);
+    };
+    Ok(caller_exact == owner_id || pen::owner(conn, Some(caller))? == Some(owner_id))
+}
+
 fn audience_gate(ctx: &WriteCtx<'_>) -> Result<()> {
-    guard_audience(ctx.conn, ctx.existing, ctx.patch, ctx.writer)
+    let Some(old) = ctx.existing else {
+        return Ok(());
+    };
+    if old.audience == audience::PUBLIC {
+        return Ok(());
+    }
+    if ctx.patch.private.is_none() && ctx.patch.audience.is_none() {
+        return Ok(());
+    }
+    if answers_for(ctx.conn, &old.key, ctx.writer)? {
+        return Ok(());
+    }
+    let writer = ctx.writer.unwrap_or_default();
+    let addressed_exactly = audience::parse(&old.audience)
+        .is_some_and(|targets| targets.iter().any(|t| t.token() == audience::pen(writer)));
+    if addressed_exactly {
+        return Ok(());
+    }
+    let unchanged = ctx
+        .patch
+        .audience
+        .as_deref()
+        .is_some_and(|next| audience::same(Some(&old.audience), next));
+    if unchanged {
+        return Ok(());
+    }
+    Err(Error::Invalid(format!(
+        "`{}` is private to another pen: its audience is not yours to change. A row you cannot read \
+         is not a row you may publish.",
+        old.key
+    )))
+}
+
+/// The three refusal cases are one table: the same addressed audience must
+/// name an author, may not let a new row claim the anonymous exemption, and
+/// must include that author in readable terms.
+fn addressed_author(
+    conn: &Connection,
+    key: &str,
+    mem: &Memory,
+    stored_audience: Option<&str>,
+    stored_author: Option<&str>,
+) -> Result<()> {
+    let addressed = !mem.audience.trim().is_empty() && mem.audience != audience::PUBLIC;
+    if !addressed {
+        return Ok(());
+    }
+    let is_anonymous =
+        |a: &str| a.trim().is_empty() || a.eq_ignore_ascii_case(crate::identity::ANONYMOUS);
+    let legacy_unattributed = stored_author.is_some_and(is_anonymous);
+    let author = mem
+        .asserted_by
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty());
+
+    enum Case {
+        NoAuthor,
+        AnonymousNew,
+        AuthorExcluded,
+    }
+    let case = match author {
+        None => Case::NoAuthor,
+        Some(a) if is_anonymous(a) && !legacy_unattributed => Case::AnonymousNew,
+        Some(_) if may_read_or_legacy(conn, author, legacy_unattributed, &mem.audience)? => {
+            return Ok(());
+        }
+        Some(_) => Case::AuthorExcluded,
+    };
+    match case {
+        Case::NoAuthor => Err(Error::Invalid(format!(
+            "`{}` is addressed to others but names no author. An unattributed row has nobody to read \
+             it, and the store's own default (`anonymous`) would make it the exact state the audience \
+             rule exists to prevent. Name the pen that writes it, or pass `as: <pen>` with a live lend.",
+            key
+        ))),
+        Case::AnonymousNew => Err(Error::Invalid(format!(
+            "`{}` would be addressed to others only while its author claims to be unattributed \
+             (`{}`). An unattributed row has nobody to read it: name the pen that writes it, or pass \
+             `as: <pen>` with a live lend so the row is theirs.",
+            key,
+            mem.asserted_by.as_deref().unwrap_or("")
+        ))),
+        Case::AuthorExcluded => {
+            let author = author.unwrap_or_default();
+            // This comparison chooses prose only, never permission: the refusal above is already
+            // decided by `may_read_audience` on the NEW audience. Here we ask the same trusted
+            // predicate about the OLD audience only to say whether the row was already unreadable
+            // to its author or whether this write is what traps it.
+            let was_trapped = stored_audience
+                .filter(|old| !old.trim().is_empty())
+                .map(|old| may_read_audience(conn, author, old).map(|readable| !readable))
+                .transpose()?
+                .unwrap_or(false);
+            let audience_changed = !audience::same(stored_audience, &mem.audience);
+            Err(Error::Invalid(format!(
+                "`{}` {} invisible to its own author: the audience is `{}` and does not include \
+                 `{author}`. {}\n\nAdd `pen:{author}` — or `subtree:<one of {author}'s ancestors>` if \
+                 it is for a branch — or make it `public`. If this is genuinely a note FOR someone else \
+                 and not for you, credit them (`as: <pen>`, which needs a live lend) so the row is \
+                 theirs and the rule has an author who can read it. A row may be addressed to others; \
+                 it may not be addressed to others ONLY, because then nobody who answers for it can \
+                 read it.",
+                key,
+                if was_trapped {
+                    "IS ALREADY"
+                } else {
+                    "would be"
+                },
+                mem.audience,
+                if was_trapped && audience_changed {
+                    "The row was already unreadable to the pen that wrote it; this write changes the \
+                     audience, but the new one excludes the author too."
+                } else if was_trapped {
+                    "This write did not create that state — the row was already unreadable to the pen \
+                     that wrote it, and this write does not change the audience."
+                } else if audience_changed {
+                    "This write changes the audience, and the new one excludes its author."
+                } else {
+                    ""
+                }
+            )))
+        }
+    }
+}
+
+fn may_read_or_legacy(
+    conn: &Connection,
+    author: Option<&str>,
+    legacy_unattributed: bool,
+    audience: &str,
+) -> Result<bool> {
+    let Some(author) = author else {
+        return Ok(false);
+    };
+    let is_anonymous =
+        |a: &str| a.trim().is_empty() || a.eq_ignore_ascii_case(crate::identity::ANONYMOUS);
+    if is_anonymous(author) && legacy_unattributed {
+        return Ok(true);
+    }
+    may_read_audience(conn, author, audience)
 }
 
 fn field_gate(ctx: &WriteCtx<'_>) -> Result<()> {
@@ -237,14 +483,19 @@ fn field_gate(ctx: &WriteCtx<'_>) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn names(rules: &'static [Rule]) -> Vec<&'static str> {
-        rules.iter().map(|r| r.name).collect()
+    fn names(phase: Phase) -> Vec<&'static str> {
+        RULES
+            .iter()
+            .filter(|r| r.phase == phase)
+            .map(|r| r.name)
+            .collect()
     }
 
     #[test]
     fn the_lists_are_in_the_documented_order() {
+        assert_phase_order();
         assert_eq!(
-            names(RULES_PRE),
+            names(Phase::Pre),
             vec![
                 "shape",
                 "dated-key",
@@ -253,22 +504,34 @@ mod tests {
                 "actor-not-credit"
             ]
         );
-        assert_eq!(names(RULES_POST), vec!["protected", "audience", "field"]);
+        assert_eq!(
+            names(Phase::Post),
+            vec![
+                "protected",
+                "audience",
+                "field",
+                "credit",
+                "addressed-author"
+            ]
+        );
     }
 
     #[test]
-    fn no_rule_appears_in_both_lists() {
-        for pre in names(RULES_PRE) {
-            assert!(
-                !names(RULES_POST).contains(&pre),
-                "`{pre}` is in both lists, so the split by what-it-reads is not a split"
-            );
+    fn no_rule_appears_twice() {
+        for (i, rule) in RULES.iter().enumerate() {
+            for other in &RULES[i + 1..] {
+                assert!(
+                    rule.name != other.name,
+                    "`{}` appears twice, so the phase split is not a split",
+                    rule.name
+                );
+            }
         }
     }
 
     #[test]
     fn every_rule_says_why_it_exists() {
-        for rule in RULES_PRE.iter().chain(RULES_POST.iter()) {
+        for rule in RULES {
             assert!(
                 rule.why.len() > 40,
                 "`{}` has no real rationale — a later reader will not know whether it may move it",

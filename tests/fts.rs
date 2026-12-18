@@ -1,3 +1,4 @@
+use ellmephant::names::Key;
 mod common;
 
 use common::temp_store;
@@ -7,7 +8,7 @@ use ellmephant::store::{self, Memory};
 
 fn mem(key: &str, title: &str, body: &str) -> Memory {
     Memory {
-        key: key.to_string(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
         title: title.to_string(),
         body: body.to_string(),
         ..Default::default()
@@ -45,7 +46,7 @@ fn an_insert_is_searchable_by_its_words() {
         .expect("all")
         .into_iter()
         .filter(|m| hits.iter().any(|h| m.id == Some(h.id)))
-        .map(|m| m.key)
+        .map(|m| m.key.to_string())
         .collect::<Vec<_>>();
     assert!(keys.contains(&"pr53-verification".to_string()), "{keys:?}");
 }
@@ -63,7 +64,7 @@ fn an_update_is_found_by_its_new_text_and_not_its_old() {
 
     let patch = store::Patch {
         keep_until: None,
-        key: Some("colours".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("colours").unwrap()),
         body: Some("the archive is coloured green now".into()),
         ..Default::default()
     };
@@ -90,7 +91,7 @@ fn a_delete_leaves_nothing_searchable() {
     )
     .expect("add");
     assert_eq!(fts::search(&conn, "survive", 10).expect("search").len(), 1);
-    store::delete(&conn, "gone", None).expect("delete");
+    store::delete(&conn, &Key::new("gone").unwrap(), None).expect("delete");
     assert!(
         fts::search(&conn, "survive", 10)
             .expect("search")
@@ -107,7 +108,7 @@ fn a_title_edit_is_searchable_by_the_new_title() {
     assert_eq!(fts::search(&conn, "headline", 10).expect("search").len(), 1);
     let patch = store::Patch {
         keep_until: None,
-        key: Some("t".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("t").unwrap()),
         title: Some("Fresh headline".into()),
         ..Default::default()
     };

@@ -47,7 +47,11 @@ impl Embedder for CountingEmbedder {
 
 fn memory(key: &str, title: &str, body: &str, tags: &[&str]) -> Memory {
     Memory {
-        key: key.to_string(),
+        key: if key.is_empty() {
+            ellmephant::names::Key::default()
+        } else {
+            TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap()
+        },
         title: title.to_string(),
         body: body.to_string(),
         source: Some("tests/store.rs".to_string()),
@@ -149,13 +153,16 @@ fn delete_removes_row_and_every_derived_index() {
     )
     .expect("add");
 
-    assert!(store::delete(&conn, "anchor", None).unwrap(), "row existed");
+    assert!(
+        store::delete(&conn, &ellmephant::names::Key::new("anchor").unwrap(), None).unwrap(),
+        "row existed"
+    );
     assert_eq!(count(&conn, "SELECT count(*) FROM memory"), 0);
     assert_eq!(vec::count(&conn).unwrap(), 0, "vector gone");
     assert_eq!(count(&conn, "SELECT count(*) FROM memory_link"), 0);
 
     assert!(
-        !store::delete(&conn, "anchor", None).unwrap(),
+        !store::delete(&conn, &ellmephant::names::Key::new("anchor").unwrap(), None).unwrap(),
         "second delete is a no-op"
     );
 }
@@ -219,15 +226,24 @@ fn visit_and_useful_counters_bump_by_key() {
     let got = store::get(&conn, "a").unwrap().unwrap();
     assert_eq!((got.visits, got.times_useful), (0, 0));
 
-    assert_eq!(store::record_visit(&conn, "a").unwrap(), 1);
-    assert_eq!(store::record_visit(&conn, "a").unwrap(), 2);
-    assert_eq!(store::record_useful(&conn, "a").unwrap(), 1);
+    assert_eq!(
+        store::record_visit(&conn, &ellmephant::names::Key::new("a").unwrap()).unwrap(),
+        1
+    );
+    assert_eq!(
+        store::record_visit(&conn, &ellmephant::names::Key::new("a").unwrap()).unwrap(),
+        2
+    );
+    assert_eq!(
+        store::record_useful(&conn, &ellmephant::names::Key::new("a").unwrap()).unwrap(),
+        1
+    );
 
     let got = store::get(&conn, "a").unwrap().unwrap();
     assert_eq!((got.visits, got.times_useful), (2, 1));
 
-    assert!(store::record_visit(&conn, "ghost").is_err());
-    assert!(store::record_useful(&conn, "ghost").is_err());
+    assert!(store::record_visit(&conn, &ellmephant::names::Key::new("ghost").unwrap()).is_err());
+    assert!(store::record_useful(&conn, &ellmephant::names::Key::new("ghost").unwrap()).is_err());
 }
 
 #[test]
@@ -238,15 +254,16 @@ fn record_useful_many_sweeps_known_keys_and_reports_the_rest() {
     common::add_now(&conn, &embedder, &memory("a", "A", "body a", &["k8s"])).unwrap();
     common::add_now(&conn, &embedder, &memory("b", "B", "body b", &["k8s"])).unwrap();
 
-    let keys = vec!["a".to_string(), "ghost".to_string(), "b".to_string()];
+    let k = |name: &str| ellmephant::names::Key::new(name).unwrap();
+    let keys = vec![k("a"), k("ghost"), k("b")];
     let (upvoted, missing) = store::record_useful_many(&conn, &keys).unwrap();
 
-    assert_eq!(upvoted, vec![("a".to_string(), 1), ("b".to_string(), 1)]);
-    assert_eq!(missing, vec!["ghost".to_string()]);
+    assert_eq!(upvoted, vec![(k("a"), 1), (k("b"), 1)]);
+    assert_eq!(missing, vec![k("ghost")]);
 
-    let again = vec!["a".to_string()];
+    let again = vec![k("a")];
     let (upvoted, missing) = store::record_useful_many(&conn, &again).unwrap();
-    assert_eq!(upvoted, vec![("a".to_string(), 2)]);
+    assert_eq!(upvoted, vec![(k("a"), 2)]);
     assert!(missing.is_empty());
 }
 
@@ -256,8 +273,8 @@ fn upsert_preserves_counters() {
     let conn = db::open(&paths).expect("open");
     let embedder = CountingEmbedder::new();
     common::add_now(&conn, &embedder, &memory("a", "A", "body a", &["k8s"])).unwrap();
-    store::record_visit(&conn, "a").unwrap();
-    store::record_useful(&conn, "a").unwrap();
+    store::record_visit(&conn, &ellmephant::names::Key::new("a").unwrap()).unwrap();
+    store::record_useful(&conn, &ellmephant::names::Key::new("a").unwrap()).unwrap();
 
     common::add_now(&conn, &embedder, &memory("a", "A2", "body a2", &["k8s"])).unwrap();
     let got = store::get(&conn, "a").unwrap().unwrap();

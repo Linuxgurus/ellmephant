@@ -2,6 +2,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
+use crate::names::Pen;
 
 use super::pen;
 
@@ -42,7 +43,7 @@ fn refuse_root(stored: &str, parent: Option<i64>) -> Result<()> {
     Ok(())
 }
 
-pub fn issue(conn: &Connection, pen: &str, issued_by: Option<&str>) -> Result<String> {
+pub fn issue(conn: &Connection, pen: &Pen, issued_by: Option<&Pen>) -> Result<String> {
     let pen::Row {
         id,
         name: stored,
@@ -55,7 +56,7 @@ pub fn issue(conn: &Connection, pen: &str, issued_by: Option<&str>) -> Result<St
             "{stored} has been retired: a pen that has ceased cannot hold a credential"
         )));
     }
-    refuse_root(&stored, parent)?;
+    refuse_root(stored.as_str(), parent)?;
     let exists: Option<i64> = conn
         .query_row(
             "SELECT pen_id FROM pen_credential WHERE pen_id = ?1",
@@ -80,7 +81,7 @@ pub fn issue(conn: &Connection, pen: &str, issued_by: Option<&str>) -> Result<St
     Ok(secret)
 }
 
-pub fn rotate(conn: &Connection, caller: Option<&str>, target: &str) -> Result<String> {
+pub fn rotate(conn: &Connection, caller: Option<&Pen>, target: &Pen) -> Result<String> {
     let pen::Row {
         id,
         name: stored,
@@ -93,7 +94,7 @@ pub fn rotate(conn: &Connection, caller: Option<&str>, target: &str) -> Result<S
             "{stored} has been retired: a pen that has ceased cannot hold a credential"
         )));
     }
-    refuse_root(&stored, parent)?;
+    refuse_root(stored.as_str(), parent)?;
     let by = match caller {
         Some(name) => {
             let caller_id = pen::require(conn, name)?;
@@ -119,7 +120,7 @@ pub fn rotate(conn: &Connection, caller: Option<&str>, target: &str) -> Result<S
     Ok(secret)
 }
 
-pub fn verify(conn: &Connection, claimed: &str, proof: &str) -> Result<Option<String>> {
+pub fn verify(conn: &Connection, claimed: &Pen, proof: &str) -> Result<Option<Pen>> {
     let row: Option<(String, String)> = conn
         .query_row(
             "SELECT p.name, c.hash
@@ -134,7 +135,11 @@ pub fn verify(conn: &Connection, claimed: &str, proof: &str) -> Result<Option<St
     let Some((stored, hash)) = row else {
         return Ok(None);
     };
-    Ok(same(digest(proof).as_bytes(), hash.as_bytes()).then_some(stored))
+    if same(digest(proof).as_bytes(), hash.as_bytes()) {
+        Ok(Some(Pen::new(&stored)?))
+    } else {
+        Ok(None)
+    }
 }
 
 pub fn import_env(conn: &Connection) -> Result<usize> {
@@ -204,7 +209,8 @@ fn import_pair(tx: &Connection, pair: &str, tally: &mut ImportTally) -> Result<(
 /// Returns the pen to credential, creating or re-parenting one when the store
 /// predates the pen tree. `None` means this name cannot be credentialed safely.
 fn resolve_import_pen(tx: &Connection, name: &str) -> Result<Option<i64>> {
-    match pen::find(tx, name)? {
+    let pen_name = Pen::new(name)?;
+    match pen::find(tx, &pen_name)? {
         Some(pen::Row {
             ceased: Some(_), ..
         }) => {

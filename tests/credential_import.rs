@@ -1,4 +1,5 @@
 use ellmephant::config::Paths;
+use ellmephant::names::Pen;
 use ellmephant::store::credential;
 
 #[test]
@@ -15,17 +16,22 @@ fn env_pairs_are_imported_once_and_a_deleted_credential_stays_deleted() {
 
     let conn = ellmephant::db::open(&paths).unwrap();
     assert_eq!(
-        credential::verify(&conn, "import-tester", "import-secret-1").unwrap(),
-        Some("import-tester".to_string()),
+        credential::verify(
+            &conn,
+            &Pen::new("import-tester").unwrap(),
+            "import-secret-1"
+        )
+        .unwrap(),
+        Some(Pen::new("import-tester").unwrap()),
         "a name with no pen row is attached under the root and its secret hashed"
     );
     assert_eq!(
-        credential::verify(&conn, "IMPORT-PEER", "import-secret-2").unwrap(),
-        Some("import-peer".to_string()),
+        credential::verify(&conn, &Pen::new("IMPORT-PEER").unwrap(), "import-secret-2").unwrap(),
+        Some(Pen::new("import-peer").unwrap()),
         "case folds, and the stored spelling wins"
     );
     assert_eq!(
-        credential::verify(&conn, "estate", "root-secret").unwrap(),
+        credential::verify(&conn, &Pen::new("estate").unwrap(), "root-secret").unwrap(),
         None,
         "the import refuses the root even when the environment names it"
     );
@@ -61,13 +67,18 @@ fn env_pairs_are_imported_once_and_a_deleted_credential_stays_deleted() {
 
     let conn = ellmephant::db::open(&paths).unwrap();
     assert_eq!(
-        credential::verify(&conn, "import-tester", "import-secret-1").unwrap(),
+        credential::verify(
+            &conn,
+            &Pen::new("import-tester").unwrap(),
+            "import-secret-1"
+        )
+        .unwrap(),
         None,
         "a later boot must never resurrect a revoked credential"
     );
     assert_eq!(
-        credential::verify(&conn, "import-peer", "import-secret-2").unwrap(),
-        Some("import-peer".to_string())
+        credential::verify(&conn, &Pen::new("import-peer").unwrap(), "import-secret-2").unwrap(),
+        Some(Pen::new("import-peer").unwrap())
     );
 
     unsafe { std::env::remove_var(credential::BOOT_ENV) };

@@ -10,7 +10,7 @@ const DIM: usize = 4;
 
 fn memory(key: &str, body: &str) -> Memory {
     Memory {
-        key: key.to_string(),
+        key: ellmephant::names::Key::new(key).unwrap(),
         title: format!("{key} title"),
         body: body.to_string(),
         tags: vec!["keep-this-tag".into()],
@@ -51,14 +51,25 @@ fn a_peer_folds_without_write_authority_and_the_source_survives() {
     own(&conn, "keeper", "pen-a");
     own(&conn, "duplicate", "pen-b");
 
-    let refused = links::merge_into(&conn, "duplicate", "keeper", Some("pen-b"))
-        .expect_err("a peer has no write authority on the survivor");
+    let refused = links::merge_into(
+        &conn,
+        &ellmephant::names::Key::new("duplicate").unwrap(),
+        &ellmephant::names::Key::new("keeper").unwrap(),
+        Some(&ellmephant::names::Pen::new("pen-b").unwrap()),
+    )
+    .expect_err("a peer has no write authority on the survivor");
     assert!(
         format!("{refused}").contains("owner") || format!("{refused}").contains("may not"),
         "{refused}"
     );
 
-    let out = links::fold_into(&conn, "duplicate", "keeper", Some("pen-b")).expect("fold");
+    let out = links::fold_into(
+        &conn,
+        &ellmephant::names::Key::new("duplicate").unwrap(),
+        &ellmephant::names::Key::new("keeper").unwrap(),
+        Some(&ellmephant::names::Pen::new("pen-b").unwrap()),
+    )
+    .expect("fold");
     assert!(out.changed);
     assert_eq!(out.into, "keeper");
     assert_eq!(out.from, "duplicate");
@@ -101,8 +112,20 @@ fn the_fold_works_in_both_directions() {
     own(&conn, "a", "pen-a");
     own(&conn, "b", "pen-b");
 
-    links::fold_into(&conn, "b", "a", Some("pen-b")).expect("b -> a");
-    links::fold_into(&conn, "a", "b", Some("pen-a")).expect("a -> b");
+    links::fold_into(
+        &conn,
+        &ellmephant::names::Key::new("b").unwrap(),
+        &ellmephant::names::Key::new("a").unwrap(),
+        Some(&ellmephant::names::Pen::new("pen-b").unwrap()),
+    )
+    .expect("b -> a");
+    links::fold_into(
+        &conn,
+        &ellmephant::names::Key::new("a").unwrap(),
+        &ellmephant::names::Key::new("b").unwrap(),
+        Some(&ellmephant::names::Pen::new("pen-a").unwrap()),
+    )
+    .expect("a -> b");
 
     assert!(
         store::get(&conn, "a")
@@ -135,7 +158,13 @@ fn a_fold_that_has_nothing_to_add_writes_nothing() {
     own(&conn, "keeper", "pen-a");
     own(&conn, "duplicate", "pen-b");
     let before = store::get(&conn, "keeper").unwrap().unwrap();
-    let out = links::fold_into(&conn, "duplicate", "keeper", Some("pen-b")).expect("fold");
+    let out = links::fold_into(
+        &conn,
+        &ellmephant::names::Key::new("duplicate").unwrap(),
+        &ellmephant::names::Key::new("keeper").unwrap(),
+        Some(&ellmephant::names::Pen::new("pen-b").unwrap()),
+    )
+    .expect("fold");
     assert!(!out.changed);
     assert!(out.integrated.is_empty());
     let after = store::get(&conn, "keeper").unwrap().unwrap();
@@ -168,8 +197,13 @@ fn you_may_not_fold_a_row_you_cannot_read() {
     )
     .unwrap();
 
-    let err = links::fold_into(&conn, "duplicate", "keeper", Some("pen-b"))
-        .expect_err("cannot append to a row you cannot read");
+    let err = links::fold_into(
+        &conn,
+        &ellmephant::names::Key::new("duplicate").unwrap(),
+        &ellmephant::names::Key::new("keeper").unwrap(),
+        Some(&ellmephant::names::Pen::new("pen-b").unwrap()),
+    )
+    .expect_err("cannot append to a row you cannot read");
     assert!(format!("{err}").contains("audience"), "{err}");
     assert_eq!(
         store::get(&conn, "keeper").unwrap().unwrap().body,
@@ -187,8 +221,13 @@ fn an_unproven_caller_cannot_fold_even_a_public_row() {
     seed(&conn, &embedder, "duplicate", "other words");
     own(&conn, "keeper", "pen-a");
 
-    let err = links::fold_into(&conn, "duplicate", "keeper", None)
-        .expect_err("an append must name the pen doing it");
+    let err = links::fold_into(
+        &conn,
+        &ellmephant::names::Key::new("duplicate").unwrap(),
+        &ellmephant::names::Key::new("keeper").unwrap(),
+        None,
+    )
+    .expect_err("an append must name the pen doing it");
     assert!(format!("{err}").contains("must name"), "{err}");
 
     let keeper = store::get(&conn, "keeper").unwrap().unwrap();
@@ -207,7 +246,31 @@ fn a_missing_row_is_a_refusal_not_a_silent_no_op() {
     let embedder = HashEmbedder::new(DIM);
     seed(&conn, &embedder, "keeper", "here");
 
-    assert!(links::fold_into(&conn, "ghost", "keeper", Some("pen-a")).is_err());
-    assert!(links::fold_into(&conn, "keeper", "ghost", Some("pen-a")).is_err());
-    assert!(links::fold_into(&conn, "keeper", "keeper", Some("pen-a")).is_err());
+    assert!(
+        links::fold_into(
+            &conn,
+            &ellmephant::names::Key::new("ghost").unwrap(),
+            &ellmephant::names::Key::new("keeper").unwrap(),
+            Some(&ellmephant::names::Pen::new("pen-a").unwrap())
+        )
+        .is_err()
+    );
+    assert!(
+        links::fold_into(
+            &conn,
+            &ellmephant::names::Key::new("keeper").unwrap(),
+            &ellmephant::names::Key::new("ghost").unwrap(),
+            Some(&ellmephant::names::Pen::new("pen-a").unwrap())
+        )
+        .is_err()
+    );
+    assert!(
+        links::fold_into(
+            &conn,
+            &ellmephant::names::Key::new("keeper").unwrap(),
+            &ellmephant::names::Key::new("keeper").unwrap(),
+            Some(&ellmephant::names::Pen::new("pen-a").unwrap())
+        )
+        .is_err()
+    );
 }

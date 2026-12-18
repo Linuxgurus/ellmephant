@@ -309,7 +309,7 @@ mod tests {
 
     fn mem(key: &str, body: &str) -> Memory {
         Memory {
-            key: key.to_string(),
+            key: crate::names::Key::new(key).unwrap(),
             title: key.to_string(),
             body: body.to_string(),
             ..Default::default()
@@ -672,7 +672,7 @@ mod tests {
         let tagged = crate::store::merge(
             &conn,
             &crate::store::Patch {
-                key: Some("a".into()),
+                key: Some(crate::names::Key::new("a").unwrap()),
                 tags: Some(vec!["k8s".into()]),
                 ..Default::default()
             },
@@ -684,7 +684,7 @@ mod tests {
         let edited = crate::store::merge(
             &conn,
             &crate::store::Patch {
-                key: Some("a".into()),
+                key: Some(crate::names::Key::new("a").unwrap()),
                 body: Some("changed".into()),
                 ..Default::default()
             },

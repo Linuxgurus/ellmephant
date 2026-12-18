@@ -22,7 +22,7 @@ impl MemoryServer {
         Parameters(p): Parameters<UpsertParams>,
     ) -> std::result::Result<String, String> {
         let claimed = p.as_pen.clone();
-        let patch = p.into_patch();
+        let patch = p.into_patch()?;
         let caller = caller_of(&ctx, self.declared.as_deref(), &self.paths)
             .pen()
             .map_err(|r| r.to_string())?
@@ -91,7 +91,7 @@ impl MemoryServer {
             .pen()
             .map_err(|r| r.to_string())?
             .clone();
-        let key = p.key;
+        let key = crate::names::Key::new(&p.key).map_err(|e| e.to_string())?;
         let rm_key = key.clone();
         if let Some(remaining) = self
             .with_store("memory_delete", move |s| {
@@ -176,6 +176,7 @@ impl MemoryServer {
         let pen = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
         match (p.key, p.orphans.unwrap_or(false)) {
             (Some(key), false) => {
+                let key = crate::names::Key::new(&key).map_err(|e| e.to_string())?;
                 let done = self
                     .with_store("memory_history_erase", move |s| {
                         s.erase_history(&key).map(|n| (key.clone(), n))
@@ -225,7 +226,7 @@ impl MemoryServer {
             .pen()
             .map_err(|r| r.to_string())?
             .clone();
-        let key = p.key;
+        let key = crate::names::Key::slug(&p.key);
         let line = p.line;
         let force = p.force.unwrap_or(false);
         let log_key = key.clone();
@@ -264,8 +265,8 @@ impl MemoryServer {
             .pen()
             .map_err(|r| r.to_string())?
             .clone();
-        let from = p.from;
-        let into = p.into;
+        let from = crate::names::Key::slug(&p.from);
+        let into = crate::names::Key::slug(&p.into);
         let log_from = from.clone();
         let log_into = into.clone();
         let out = self
@@ -304,8 +305,8 @@ impl MemoryServer {
             .pen()
             .map_err(|r| r.to_string())?
             .clone();
-        let from = p.from;
-        let into = p.into;
+        let from = crate::names::Key::slug(&p.from);
+        let into = crate::names::Key::slug(&p.into);
         let log_from = from.clone();
         let log_into = into.clone();
         let out = self
@@ -341,10 +342,13 @@ impl MemoryServer {
         Parameters(p): Parameters<AdoptParams>,
     ) -> std::result::Result<String, String> {
         let who = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        let pen = crate::names::Pen::new(&who).map_err(|e| e.to_string())?;
-        let key = p.key;
+        let pen = who.clone();
+        let key = crate::names::Key::new(&p.key).map_err(|e| e.to_string())?;
         let force = p.force.unwrap_or(false);
-        let owner = p.to.unwrap_or_else(|| who.clone());
+        let owner = match p.to {
+            Some(name) => crate::names::Pen::new(&name).map_err(|e| e.to_string())?,
+            None => who.clone(),
+        };
         let adopting = key.clone();
         let target = owner.clone();
         self.with_store("memory_adopt", move |s| {
@@ -419,8 +423,14 @@ impl MemoryServer {
             .pen()
             .map_err(|r| r.to_string())?
             .clone();
+        let keys = p
+            .keys
+            .iter()
+            .map(|k| crate::names::Key::new(k))
+            .collect::<crate::error::Result<Vec<_>>>()
+            .map_err(|e| e.to_string())?;
         let cmd = crate::ops::Triage {
-            keys: p.keys,
+            keys,
             verdict: p.verdict,
             note: p.note,
         };
@@ -462,9 +472,11 @@ impl MemoryServer {
             .pen()
             .map_err(|r| r.to_string())?
             .clone();
+        let key = crate::names::Key::slug(&p.key);
+        let new_key = crate::names::Key::slug(&p.new_key);
         let out = self
             .with_store("memory_rename", move |s| {
-                crate::ops::memory_rename(s, &caller, &p.key, &p.new_key)
+                crate::ops::memory_rename(s, &caller, &key, &new_key)
             })
             .await?;
         tracing::info!(

@@ -2,6 +2,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::names::Pen;
 
 pub const MAX_BODY_BYTES: usize = 1 << 20;
 
@@ -11,7 +12,7 @@ pub const MAX_WAIT_SECONDS: u64 = 25;
 pub struct Envelope {
     pub seq: i64,
     pub at: String,
-    pub sender: String,
+    pub sender: Pen,
     pub subject: String,
     pub encoding: String,
     pub bytes: i64,
@@ -19,7 +20,7 @@ pub struct Envelope {
     #[serde(default)]
     pub read: bool,
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub sent_by: Option<String>,
+    pub sent_by: Option<Pen>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub sent_under: Option<String>,
 }
@@ -28,21 +29,21 @@ pub struct Envelope {
 pub struct Letter {
     #[serde(flatten)]
     pub envelope: Envelope,
-    pub recipient: String,
+    pub recipient: Pen,
     pub body: String,
 }
 
 pub fn send(
     conn: &Connection,
-    proven: &str,
-    sender: &str,
-    recipient: &str,
+    proven: &Pen,
+    sender: &Pen,
+    recipient: &Pen,
     subject: &str,
     body: &str,
     encoding: &str,
 ) -> Result<Envelope> {
-    let sender = sender.trim();
-    let recipient = recipient.trim().to_ascii_lowercase();
+    let sender = sender.clone();
+    let recipient = Pen::new(&recipient.to_ascii_lowercase())?;
     let encoding = encoding.trim();
     let encoding = if encoding.is_empty() {
         "text"
@@ -50,22 +51,12 @@ pub fn send(
         encoding
     };
 
-    if sender.is_empty() {
-        return Err(Error::Invalid(
-            "`sender` cannot be empty: say who is writing".into(),
-        ));
-    }
-    may_send_as(conn, proven, sender)?;
-    let sent_under = if proven.eq_ignore_ascii_case(sender) {
+    may_send_as(conn, proven, &sender)?;
+    let sent_under = if proven.is(sender.as_str()) {
         None
     } else {
-        grant_at(conn, sender, proven, "send")?
+        grant_at(conn, &sender, proven, "send")?
     };
-    if recipient.is_empty() {
-        return Err(Error::Invalid(
-            "`recipient` cannot be empty: address a SELF (`stet`, `twine`), never a finger".into(),
-        ));
-    }
     if body.trim().is_empty() {
         return Err(Error::Invalid("`body` cannot be empty".into()));
     }
@@ -101,7 +92,7 @@ pub fn send(
 /// view: the whole subject is in `mail_get`.
 pub fn index(
     conn: &Connection,
-    recipient: &str,
+    recipient: &Pen,
     before: Option<i64>,
     count: usize,
 ) -> Result<Vec<Envelope>> {
@@ -115,11 +106,7 @@ pub fn index(
           ORDER BY seq DESC LIMIT ?3",
     )?;
     let rows = stmt.query_map(
-        params![
-            recipient.trim().to_ascii_lowercase(),
-            before.unwrap_or(i64::MAX),
-            count as i64
-        ],
+        params![recipient.key(), before.unwrap_or(i64::MAX), count as i64],
         envelope_row,
     )?;
     Ok(rows
@@ -133,7 +120,7 @@ pub fn index(
 /// or sender. A view, never a receipt: search must not move the `read` flag.
 pub fn search(
     conn: &Connection,
-    recipient: &str,
+    recipient: &Pen,
     needle: &str,
     before: Option<i64>,
     count: usize,
@@ -152,7 +139,7 @@ pub fn search(
     let rows = stmt.query_map(
         params![
             terms,
-            recipient.trim().to_ascii_lowercase(),
+            recipient.key(),
             before.unwrap_or(i64::MAX),
             count as i64
         ],
@@ -215,10 +202,10 @@ fn search_terms(needle: &str) -> Result<String> {
 /// The key lookup: one letter, body whole, and the flag set as it is delivered.
 /// Idempotent — fetching twice marks it once. The box is the recipient's, so a
 /// `seq` from another pen's spool is not found, never merely unreadable.
-pub fn get(conn: &mut Connection, recipient: &str, seq: i64) -> Result<(Option<Letter>, i64)> {
-    let recipient = recipient.trim().to_ascii_lowercase();
+pub fn get(conn: &mut Connection, recipient: &Pen, seq: i64) -> Result<(Option<Letter>, i64)> {
+    let recipient = Pen::new(&recipient.to_ascii_lowercase())?;
     let tx = conn.transaction()?;
-    let mut letter = read(&tx, seq)?.filter(|l| l.recipient.eq_ignore_ascii_case(&recipient));
+    let mut letter = read(&tx, seq)?.filter(|l| l.recipient.is(recipient.as_str()));
     if letter.is_some() {
         tx.execute(
             "UPDATE mail SET read = 1 WHERE seq = ?1 AND read = 0",
@@ -239,10 +226,10 @@ pub fn get(conn: &mut Connection, recipient: &str, seq: i64) -> Result<(Option<L
 /// the queue is empty) and the box's remaining unread count.
 pub fn next(
     conn: &mut Connection,
-    recipient: &str,
+    recipient: &Pen,
     after: Option<i64>,
 ) -> Result<(Option<Letter>, i64)> {
-    let recipient = recipient.trim().to_ascii_lowercase();
+    let recipient = Pen::new(&recipient.to_ascii_lowercase())?;
     let tx = conn.transaction()?;
     let seq: Option<i64> = tx
         .query_row(
@@ -277,10 +264,10 @@ pub fn mark_read(conn: &Connection, seq: i64) -> Result<usize> {
 }
 
 /// A LETTER COUNT: how many letters in this box are still marked unread.
-pub fn unread(conn: &Connection, recipient: &str) -> Result<i64> {
+pub fn unread(conn: &Connection, recipient: &Pen) -> Result<i64> {
     Ok(conn.query_row(
         "SELECT COUNT(*) FROM mail WHERE recipient = ?1 AND read = 0",
-        params![recipient.trim().to_ascii_lowercase()],
+        params![recipient.key()],
         |r| r.get(0),
     )?)
 }
@@ -325,10 +312,10 @@ pub fn prune(conn: &Connection, keep_days: i64) -> Result<usize> {
     )?)
 }
 
-pub fn head(conn: &Connection, recipient: &str) -> Result<i64> {
+pub fn head(conn: &Connection, recipient: &Pen) -> Result<i64> {
     Ok(conn.query_row(
         "SELECT COALESCE(MAX(seq), 0) FROM mail WHERE recipient = ?1",
-        params![recipient.trim().to_ascii_lowercase()],
+        params![recipient.key()],
         |r| r.get(0),
     )?)
 }
@@ -341,8 +328,8 @@ const SCOPES: [&str; 1] = ["send"];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Surrogate {
-    pub grantor: String,
-    pub surrogate: String,
+    pub grantor: Pen,
+    pub surrogate: Pen,
     pub scopes: String,
     pub granted_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -370,19 +357,13 @@ fn scopes_valid(scopes: &str) -> Option<String> {
 
 pub fn grant(
     conn: &Connection,
-    grantor: &str,
-    surrogate: &str,
+    grantor: &Pen,
+    surrogate: &Pen,
     scopes: &str,
     expires_at: Option<&str>,
     note: Option<&str>,
 ) -> Result<Surrogate> {
-    let (grantor, surrogate) = (grantor.trim(), surrogate.trim());
-    if grantor.is_empty() || surrogate.is_empty() {
-        return Err(Error::Invalid(
-            "a grant needs a grantor and a surrogate".into(),
-        ));
-    }
-    if grantor.eq_ignore_ascii_case(surrogate) {
+    if grantor.is(surrogate.as_str()) {
         return Err(Error::Invalid(
             "a pen does not need a grant to speak as itself".into(),
         ));
@@ -425,22 +406,22 @@ pub fn grant(
     .map_err(Into::into)
 }
 
-pub fn revoke(conn: &Connection, grantor: &str, surrogate: &str) -> Result<usize> {
+pub fn revoke(conn: &Connection, grantor: &Pen, surrogate: &Pen) -> Result<usize> {
     Ok(conn.execute(
         "UPDATE mail_surrogate SET revoked_at = datetime('now')
           WHERE lower(grantor) = lower(?1) AND lower(surrogate) = lower(?2)
             AND revoked_at IS NULL",
-        params![grantor.trim(), surrogate.trim()],
+        params![grantor, surrogate],
     )?)
 }
 
-pub fn surrogates_of(conn: &Connection, surrogate: &str) -> Result<Vec<Surrogate>> {
+pub fn surrogates_of(conn: &Connection, surrogate: &Pen) -> Result<Vec<Surrogate>> {
     let mut stmt = conn.prepare(
         "SELECT grantor, surrogate, scopes, granted_at, expires_at, revoked_at, note
            FROM mail_surrogate WHERE lower(surrogate) = lower(?1)
           ORDER BY grantor",
     )?;
-    let rows = stmt.query_map(params![surrogate.trim()], |r| {
+    let rows = stmt.query_map(params![surrogate], |r| {
         Ok(Surrogate {
             grantor: r.get(0)?,
             surrogate: r.get(1)?,
@@ -456,8 +437,8 @@ pub fn surrogates_of(conn: &Connection, surrogate: &str) -> Result<Vec<Surrogate
 
 fn grant_at(
     conn: &Connection,
-    grantor: &str,
-    surrogate: &str,
+    grantor: &Pen,
+    surrogate: &Pen,
     scope: &str,
 ) -> Result<Option<String>> {
     Ok(conn
@@ -468,18 +449,18 @@ fn grant_at(
                 AND revoked_at IS NULL
                 AND (expires_at IS NULL OR datetime(expires_at) > datetime('now'))
                 AND instr(',' || replace(scopes, ' ', '') || ',', ',' || ?3 || ',') > 0",
-            params![grantor.trim(), surrogate.trim(), scope],
+            params![grantor, surrogate, scope],
             |r| r.get(0),
         )
         .optional()?)
 }
 
-fn live_grant(conn: &Connection, grantor: &str, surrogate: &str, scope: &str) -> Result<bool> {
+fn live_grant(conn: &Connection, grantor: &Pen, surrogate: &Pen, scope: &str) -> Result<bool> {
     Ok(grant_at(conn, grantor, surrogate, scope)?.is_some())
 }
 
-pub fn may_send_as(conn: &Connection, proven: &str, sender: &str) -> Result<()> {
-    if proven.eq_ignore_ascii_case(sender) {
+pub fn may_send_as(conn: &Connection, proven: &Pen, sender: &Pen) -> Result<()> {
+    if proven.is(sender.as_str()) {
         return Ok(());
     }
     if live_grant(conn, sender, proven, "send")? {
@@ -492,8 +473,8 @@ pub fn may_send_as(conn: &Connection, proven: &str, sender: &str) -> Result<()> 
 }
 
 /// One owner per spool: no grant may open another pen's letters.
-pub fn may_open_box(reader: &str, requested: &str) -> Result<()> {
-    if reader.eq_ignore_ascii_case(requested.trim()) {
+pub fn may_open_box(reader: &Pen, requested: &Pen) -> Result<()> {
+    if reader.is(requested.as_str()) {
         return Ok(());
     }
     Err(Error::Forbidden(format!(
@@ -501,6 +482,6 @@ pub fn may_open_box(reader: &str, requested: &str) -> Result<()> {
     )))
 }
 
-pub fn may_read_box(_conn: &Connection, reader: &str, requested: &str) -> Result<bool> {
-    Ok(reader.eq_ignore_ascii_case(requested))
+pub fn may_read_box(_conn: &Connection, reader: &Pen, requested: &Pen) -> Result<bool> {
+    Ok(reader.is(requested.as_str()))
 }

@@ -260,10 +260,14 @@ pub struct UpsertParams {
 }
 
 impl UpsertParams {
-    pub(super) fn into_patch(self) -> store::Patch {
-        store::Patch {
+    pub(super) fn into_patch(self) -> std::result::Result<store::Patch, String> {
+        let audience = self
+            .audience
+            .map(|a| crate::names::Audience::new(&a).map_err(|e| e.to_string()))
+            .transpose()?;
+        Ok(store::Patch {
             acted_by: None,
-            key: self.key,
+            key: self.key.map(|k| crate::names::Key::slug(&k)),
             title: self.title,
             body: self.body,
             source: self.source,
@@ -271,13 +275,13 @@ impl UpsertParams {
             origin: self.origin,
             tags: self.tags,
             private: self.private,
-            audience: self.audience,
+            audience,
             keep_until: self.keep_until,
             from_record: self.from_record,
             version_note: self.version_note,
             expected_version: self.expected_version,
             force: self.force.unwrap_or(false),
-        }
+        })
     }
 }
 

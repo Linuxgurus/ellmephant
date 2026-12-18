@@ -18,7 +18,7 @@ pub async fn mail_send(
             "refused: sending mail needs a proven pen — send `X-Stet-From` and `X-Stet-Auth` \
              (a body `sender` is a claim, not a proof)",
         )
-        .map(ToString::to_string)
+        .cloned()
         .map_err(|r| refusal_response(json, r, StatusCode::FORBIDDEN))?;
     let doc = match json_body(&headers, body).await {
         Ok(Some(v)) => v,
@@ -36,10 +36,20 @@ pub async fn mail_send(
     };
     let subject = field("subject").unwrap_or_default();
     let encoding = field("encoding").unwrap_or_else(|| "text".to_string());
-    let to = recipient.clone();
+    let sender = crate::names::Pen::new(&sender).map_err(|e| ApiError::bad(json, e.to_string()))?;
+    let recipient_pen =
+        crate::names::Pen::new(&recipient).map_err(|e| ApiError::bad(json, e.to_string()))?;
+    let to = recipient_pen.clone();
     match server
         .with_store("mail_send", move |s| {
-            s.mail_send(&proven, &sender, &recipient, &subject, &letter, &encoding)
+            s.mail_send(
+                &proven,
+                &sender,
+                &recipient_pen,
+                &subject,
+                &letter,
+                &encoding,
+            )
         })
         .await
     {
@@ -63,10 +73,10 @@ pub async fn mail_send(
 pub(super) fn mail_reader_identity(
     caller: &crate::identity::Caller,
     json: bool,
-) -> ApiResult<String> {
+) -> ApiResult<crate::names::Pen> {
     caller
         .pen_or("refused: reading mail needs a proven pen — send `X-Stet-From` and `X-Stet-Auth`")
-        .map(ToString::to_string)
+        .cloned()
         .map_err(|r| refusal_response(json, r, StatusCode::FORBIDDEN))
 }
 
@@ -406,9 +416,11 @@ pub async fn mail_surrogate_list(
         .maybe("surrogate")
         .map(ToString::to_string)
         .unwrap_or_else(|| who.as_str().to_string());
+    let subject_pen =
+        crate::names::Pen::new(&subject).map_err(|e| ApiError::bad(json, e.to_string()))?;
     match server
         .with_read("mail_surrogate_list", reader_from(&caller), move |s| {
-            s.mail_surrogates_of(&subject)
+            s.mail_surrogates_of(&subject_pen)
         })
         .await
     {

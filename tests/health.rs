@@ -12,7 +12,7 @@ const DIM: usize = 16;
 
 fn memory(key: &str, body: &str, tags: &[&str]) -> Memory {
     Memory {
-        key: key.to_string(),
+        key: ellmephant::names::Key::new(key).unwrap(),
         title: format!("Title {key}"),
         body: body.to_string(),
         tags: tags.iter().map(|s| s.to_string()).collect(),
@@ -96,8 +96,8 @@ fn the_five_numbers_match_the_fixture() {
         [],
     )
     .expect("age two rows");
-    store::record_visit(&conn, "note-dst").unwrap();
-    store::record_visit(&conn, "note-dst").unwrap();
+    store::record_visit(&conn, &ellmephant::names::Key::new("note-dst").unwrap()).unwrap();
+    store::record_visit(&conn, &ellmephant::names::Key::new("note-dst").unwrap()).unwrap();
 
     common::in_tx(&conn, |tx| {
         for (i, id) in ids.iter().enumerate() {
@@ -165,7 +165,11 @@ fn cold30_is_null_and_suppressed_when_no_row_is_older_than_30_days() {
     let embedder = HashEmbedder::new(DIM);
     add(&conn, &embedder, &memory("fresh", "fresh body", &[]));
 
-    let h = health::compute_seen(&conn, &Reader::pen("stet")).expect("health");
+    let h = health::compute_seen(
+        &conn,
+        &Reader::pen(&ellmephant::names::Pen::new("stet").unwrap()),
+    )
+    .expect("health");
     assert_eq!(h.cold30_population, 0);
     assert!(
         h.cold30.is_none(),
@@ -204,7 +208,11 @@ fn a_second_pens_private_row_does_not_move_the_callers_numbers() {
         &memory("public-b", "public body b", &["pub"]),
     );
 
-    let before = health::compute_seen(&conn, &Reader::pen("stet")).expect("health before");
+    let before = health::compute_seen(
+        &conn,
+        &Reader::pen(&ellmephant::names::Pen::new("stet").unwrap()),
+    )
+    .expect("health before");
     assert_eq!(before.rows, 2);
     assert_eq!(before.scope, "visible");
 
@@ -212,15 +220,15 @@ fn a_second_pens_private_row_does_not_move_the_callers_numbers() {
         &conn,
         &store::Patch {
             keep_until: None,
-            key: Some("james-private".into()),
+            key: Some(ellmephant::names::Key::new("james-private").unwrap()),
             title: Some("james only".into()),
             body: Some(
                 "private body that is very much longer than the public ones and links [[public-a]]"
                     .into(),
             ),
             private: Some(true),
-            acted_by: Some("james".into()),
-            asserted_by: Some("james".into()),
+            acted_by: Some(ellmephant::names::Pen::new("james").unwrap()),
+            asserted_by: Some(ellmephant::names::Pen::new("james").unwrap()),
             tags: Some(vec!["james-tag".into()]),
             ..Default::default()
         },
@@ -228,7 +236,11 @@ fn a_second_pens_private_row_does_not_move_the_callers_numbers() {
     .expect("private write");
     common::settle(&conn, &embedder);
 
-    let after_stet = health::compute_seen(&conn, &Reader::pen("stet")).expect("health after");
+    let after_stet = health::compute_seen(
+        &conn,
+        &Reader::pen(&ellmephant::names::Pen::new("stet").unwrap()),
+    )
+    .expect("health after");
     assert_eq!(
         serde_json::to_value(&before).unwrap(),
         serde_json::to_value(&after_stet).unwrap(),
@@ -236,7 +248,11 @@ fn a_second_pens_private_row_does_not_move_the_callers_numbers() {
     );
     assert_eq!(after_stet.scope, "visible");
 
-    let james = health::compute_seen(&conn, &Reader::pen("james")).expect("health as james");
+    let james = health::compute_seen(
+        &conn,
+        &Reader::pen(&ellmephant::names::Pen::new("james").unwrap()),
+    )
+    .expect("health as james");
     assert_eq!(james.rows, after_stet.rows + 1);
     assert!(james.body_chars > after_stet.body_chars);
     assert!(james.tag_distinct > after_stet.tag_distinct);
@@ -257,12 +273,12 @@ fn a_visible_row_linking_to_a_private_target_is_not_woven() {
         &conn,
         &store::Patch {
             keep_until: None,
-            key: Some("james-private".into()),
+            key: Some(ellmephant::names::Key::new("james-private").unwrap()),
             title: Some("james only".into()),
             body: Some("private target body".into()),
             private: Some(true),
-            acted_by: Some("james".into()),
-            asserted_by: Some("james".into()),
+            acted_by: Some(ellmephant::names::Pen::new("james").unwrap()),
+            asserted_by: Some(ellmephant::names::Pen::new("james").unwrap()),
             ..Default::default()
         },
     )
@@ -280,7 +296,11 @@ fn a_visible_row_linking_to_a_private_target_is_not_woven() {
         &memory("public-other", "unrelated body", &[]),
     );
 
-    let before = health::compute_seen(&conn, &Reader::pen("stet")).expect("health before");
+    let before = health::compute_seen(
+        &conn,
+        &Reader::pen(&ellmephant::names::Pen::new("stet").unwrap()),
+    )
+    .expect("health before");
     assert_eq!(
         before.rows, 2,
         "the target is private, so only the two public rows are visible"
@@ -298,19 +318,23 @@ fn a_visible_row_linking_to_a_private_target_is_not_woven() {
         &conn,
         &store::Patch {
             keep_until: None,
-            key: Some("james-private".into()),
+            key: Some(ellmephant::names::Key::new("james-private").unwrap()),
             title: Some("james only, rewritten".into()),
             body: Some("a different private target body".into()),
             private: Some(true),
-            acted_by: Some("james".into()),
-            asserted_by: Some("james".into()),
+            acted_by: Some(ellmephant::names::Pen::new("james").unwrap()),
+            asserted_by: Some(ellmephant::names::Pen::new("james").unwrap()),
             ..Default::default()
         },
     )
     .expect("private rewrite");
     common::settle(&conn, &embedder);
 
-    let after = health::compute_seen(&conn, &Reader::pen("stet")).expect("health after");
+    let after = health::compute_seen(
+        &conn,
+        &Reader::pen(&ellmephant::names::Pen::new("stet").unwrap()),
+    )
+    .expect("health after");
     assert_eq!(
         serde_json::to_value(&before).unwrap(),
         serde_json::to_value(&after).unwrap(),
@@ -323,7 +347,11 @@ fn an_empty_store_suppresses_every_ratio() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");
 
-    let h = health::compute_seen(&conn, &Reader::pen("stet")).expect("health");
+    let h = health::compute_seen(
+        &conn,
+        &Reader::pen(&ellmephant::names::Pen::new("stet").unwrap()),
+    )
+    .expect("health");
     assert_eq!(h.rows, 0);
     assert!(h.log_share.is_none(), "{h:?}");
     assert!(h.woven.is_none(), "{h:?}");

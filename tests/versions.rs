@@ -1,3 +1,4 @@
+use ellmephant::names::Key;
 mod common;
 
 use common::{count, temp_store};
@@ -9,7 +10,7 @@ const DIM: usize = 8;
 
 fn memory(key: &str, title: &str, body: &str) -> Memory {
     Memory {
-        key: key.into(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key).unwrap(),
         title: title.into(),
         body: body.into(),
         ..Default::default()
@@ -49,7 +50,7 @@ fn a_document_change_snapshots_the_state_it_replaces() -> Result<()> {
 
     let patch = Patch {
         keep_until: None,
-        key: Some("v1".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("v1").unwrap()),
         tags: Some(vec!["filed".into()]),
         ..Default::default()
     };
@@ -85,7 +86,7 @@ fn history_survives_a_delete_so_erasure_is_a_policy() -> Result<()> {
     common::add_now(&conn, &embedder, &memory("gone", "Title", "second"))?;
     assert_eq!(count(&conn, "SELECT count(*) FROM memory_version"), 1);
 
-    assert!(store::delete(&conn, "gone", None)?);
+    assert!(store::delete(&conn, &Key::new("gone").unwrap(), None)?);
     assert_eq!(count(&conn, "SELECT count(*) FROM memory"), 0);
 
     assert_eq!(count(&conn, "SELECT count(*) FROM memory_version"), 2);
@@ -114,7 +115,7 @@ fn the_index_finds_history_whose_row_is_gone() -> Result<()> {
     common::add_now(&conn, &embedder, &memory("kept", "Kept", "second"))?;
     common::add_now(&conn, &embedder, &memory("gone", "Gone", "first"))?;
     common::add_now(&conn, &embedder, &memory("gone", "Gone", "second"))?;
-    assert!(store::delete(&conn, "gone", None)?);
+    assert!(store::delete(&conn, &Key::new("gone").unwrap(), None)?);
 
     let idx = store::version::index(&conn)?;
     assert_eq!(idx.len(), 2, "two keys hold history");
@@ -148,7 +149,7 @@ fn a_version_carries_why_the_change_was_made() -> Result<()> {
     let why = "SPEC §7 changed: the old wording promised a guarantee the store does not make";
     let patch = Patch {
         keep_until: None,
-        key: Some("noted".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("noted").unwrap()),
         body: Some("second".into()),
         version_note: Some(why.into()),
         ..Default::default()
@@ -161,7 +162,7 @@ fn a_version_carries_why_the_change_was_made() -> Result<()> {
 
     let note_only = Patch {
         keep_until: None,
-        key: Some("noted".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("noted").unwrap()),
         version_note: Some("a note with nothing to version".into()),
         ..Default::default()
     };

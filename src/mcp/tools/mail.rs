@@ -33,8 +33,9 @@ impl MemoryServer {
         let sender = if sender.is_empty() {
             proven.clone()
         } else {
-            sender.to_string()
+            crate::names::Pen::new(sender).map_err(|e| e.to_string())?
         };
+        let recipient = crate::names::Pen::new(&recipient).map_err(|e| e.to_string())?;
         let (log_sender, log_recipient) = (sender.clone(), recipient.clone());
         let out = self
             .with_store("mail_send", move |s| {
@@ -75,8 +76,7 @@ impl MemoryServer {
         ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<MailGrantParams>,
     ) -> std::result::Result<String, String> {
-        let who = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        let caller = crate::names::Pen::new(&who).map_err(|e| e.to_string())?;
+        let caller = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
         let cmd = crate::ops::MailGrant {
             grantor: p.grantor,
             surrogate: p.surrogate,
@@ -110,8 +110,7 @@ impl MemoryServer {
         ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<MailRevokeParams>,
     ) -> std::result::Result<String, String> {
-        let who = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        let caller = crate::names::Pen::new(&who).map_err(|e| e.to_string())?;
+        let caller = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
         let (grantor, surrogate) = (p.grantor, p.surrogate);
         let n = self
             .with_store("mail_surrogate_revoke", move |s| {
@@ -138,7 +137,10 @@ impl MemoryServer {
         Parameters(p): Parameters<MailSurrogatesParams>,
     ) -> std::result::Result<String, String> {
         let caller = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        let subject = p.surrogate.unwrap_or(caller);
+        let subject = match p.surrogate {
+            Some(name) => crate::names::Pen::new(&name).map_err(|e| e.to_string())?,
+            None => caller,
+        };
         let rows = self
             .with_read(
                 "mail_surrogate_list",
@@ -295,13 +297,13 @@ impl MemoryServer {
     /// handed to two callers.
     pub(crate) async fn mail_next_wait(
         &self,
-        who: &str,
+        who: &crate::names::Pen,
         after: Option<i64>,
         wait: u64,
     ) -> crate::error::Result<(Option<crate::store::mail::Letter>, i64)> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait);
         loop {
-            let box_name = who.to_string();
+            let box_name = who.clone();
             let (letter, unread) = self
                 .with_store("mail_next", move |s| s.mail_next(&box_name, after))
                 .await?;
@@ -321,7 +323,10 @@ impl MemoryServer {
         if !err.contains("no such memory") {
             return err;
         }
-        let lookup = key.to_string();
+        let lookup = match crate::names::Key::new(key) {
+            Ok(k) => k,
+            Err(_) => return err,
+        };
         let facts = match self
             .with_read("memory_get", reader.clone(), move |s| s.miss_facts(&lookup))
             .await
@@ -343,7 +348,10 @@ impl MemoryServer {
             "memory_get miss"
         );
         let writer_sees = {
-            let k = key.to_string();
+            let k = match crate::names::Key::new(key) {
+                Ok(k) => k,
+                Err(_) => return err,
+            };
             match tokio::time::timeout(
                 std::time::Duration::from_secs(2),
                 self.with_store("memory_get", move |s| s.exists(&k)),
@@ -359,13 +367,21 @@ impl MemoryServer {
         tracing::warn!(tool = "memory_get", key = %key, writer_sees, "memory_get miss: writer check");
         if writer_sees == "writer-sees-it" {
             if let Some(caller) = reader.pen_name() {
-                let lookup = key.to_string();
+                let lookup = match crate::names::Key::new(key) {
+                    Ok(k) => k,
+                    Err(_) => return err,
+                };
                 if let Ok(Some((owner, audience))) = self
                     .with_read("memory_get", reader.clone(), move |s| s.self_facts(&lookup))
                     .await
                 {
-                    match Self::own_row_miss(key, caller, &owner, &audience, reader.sees(&audience))
-                    {
+                    match Self::own_row_miss(
+                        key,
+                        caller,
+                        owner.as_str(),
+                        audience.as_str(),
+                        reader.sees(&audience),
+                    ) {
                         OwnRowMiss::ExcludedByItsAudience(msg) => return msg,
                         OwnRowMiss::Divergence(msg) => return msg,
                         OwnRowMiss::NotYours => {}

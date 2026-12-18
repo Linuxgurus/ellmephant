@@ -3,6 +3,7 @@
 //! A row-scoped read takes the caller's `Reader` — there is no non-reader convenience wrapper
 //! left to forget. The version-snapshot fallback applies to links and project preload too, not
 //! only to `memory_get`/history.
+use ellmephant::names::{Key, Pen};
 
 use ellmephant::Result;
 use ellmephant::config::{Config, Paths};
@@ -31,11 +32,11 @@ fn seeded(dir: &std::path::Path) -> rusqlite::Connection {
             &conn,
             &store::Patch {
                 keep_until: None,
-                key: Some(key.into()),
+                key: Some(TryInto::<ellmephant::names::Key>::try_into(key).unwrap()),
                 title: Some(key.into()),
                 body: Some(body.into()),
-                acted_by: Some(author.into()),
-                asserted_by: Some(author.into()),
+                acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into(author).unwrap()),
+                asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into(author).unwrap()),
                 private: Some(private),
                 ..Default::default()
             },
@@ -59,11 +60,15 @@ fn seeded(dir: &std::path::Path) -> rusqlite::Connection {
 fn a_deleted_private_row_stays_hidden_on_links_and_preload() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let conn = seeded(dir.path());
-    assert!(store::delete(&conn, "stets-note", Some("stet"))?);
+    assert!(store::delete(
+        &conn,
+        &Key::new("stets-note").unwrap(),
+        Some(&Pen::new("stet").unwrap())
+    )?);
     assert!(store::get(&conn, "stets-note")?.is_none());
 
-    let stet = Reader::pen("stet");
-    let james = Reader::pen("james");
+    let stet = Reader::pen(&ellmephant::names::Pen::new("stet").unwrap());
+    let james = Reader::pen(&ellmephant::names::Pen::new("james").unwrap());
     let resolver = visibility::AudienceResolver::new(&james);
     assert!(
         !resolver.allows(&conn, "stets-note")?,
@@ -107,7 +112,9 @@ fn the_writer_session_defaults_to_public_only() -> Result<()> {
         Session::open(paths.clone(), cfg, spec)?.with_embedder(Box::new(HashEmbedder::new(8)));
     assert_eq!(session.reader(), &Reader::anonymous());
     assert!(
-        !session.reader().sees("pen:stet"),
+        !session
+            .reader()
+            .sees(&ellmephant::names::Audience::new("pen:stet").unwrap()),
         "a writer session must not carry an unscoped reader: a missed with_read would leak"
     );
     Ok(())

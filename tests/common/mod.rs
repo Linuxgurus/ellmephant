@@ -2,6 +2,7 @@
 
 use ellmephant::config::Paths;
 use ellmephant::embed::{Embedder, VecSpec};
+use ellmephant::names::Key;
 use ellmephant::store::{self, Memory};
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -25,7 +26,7 @@ pub fn add_now(
     conn: &Connection,
     embedder: &dyn Embedder,
     mem: &Memory,
-) -> Result<(i64, String), ellmephant::error::Error> {
+) -> Result<(i64, Key), ellmephant::error::Error> {
     let _spec = VecSpec::of(embedder);
     let out = store::add(conn, mem)?;
     settle(conn, embedder);

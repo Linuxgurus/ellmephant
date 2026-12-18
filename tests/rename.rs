@@ -1,4 +1,5 @@
 //! #256 — `memory_rename`: one transaction, same authority as delete, links/preload/triage follow.
+use ellmephant::names::Key;
 
 mod common;
 
@@ -20,11 +21,13 @@ fn open() -> (tempfile::TempDir, Connection) {
 
 fn add(conn: &Connection, key: &str, body: &str, owner: Option<&str>) {
     let mem = Memory {
-        key: key.to_string(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
         title: key.to_string(),
         body: body.to_string(),
-        asserted_by: owner.map(str::to_string),
-        owner: owner.map(str::to_string),
+        asserted_by: (owner.map(str::to_string))
+            .map(|v| TryInto::<ellmephant::names::Pen>::try_into(v).unwrap()),
+        owner: (owner.map(str::to_string))
+            .map(|v| TryInto::<ellmephant::names::Pen>::try_into(v).unwrap()),
         ..Default::default()
     };
     let embedder = HashEmbedder::new(DIM);
@@ -55,7 +58,7 @@ fn rename_is_one_transaction_and_links_preloads_and_triage_follow_it() {
         &conn,
         &Reader::everything(),
         &Pen::new("tester").unwrap(),
-        &["old".to_string(), "other".to_string()],
+        &[Key::new("old").unwrap(), Key::new("other").unwrap()],
         "leave",
         Some("keep both"),
     )
@@ -69,8 +72,13 @@ fn rename_is_one_transaction_and_links_preloads_and_triage_follow_it() {
         )
         .unwrap();
 
-    let out =
-        links::rename_by(&conn, &Pen::new("tester").unwrap(), "old", "renamed").expect("rename");
+    let out = links::rename_by(
+        &conn,
+        &Pen::new("tester").unwrap(),
+        &Key::new("old").unwrap(),
+        &Key::new("renamed").unwrap(),
+    )
+    .expect("rename");
     assert_eq!(out.key, "renamed");
     assert_eq!(
         out.bodies, 1,
@@ -116,7 +124,13 @@ fn rename_refuses_an_existing_target_and_keeps_the_source() {
     let (_dir, conn) = open();
     add(&conn, "one", "first", Some("tester"));
     add(&conn, "two", "second", Some("tester"));
-    let err = links::rename_by(&conn, &Pen::new("tester").unwrap(), "one", "two").unwrap_err();
+    let err = links::rename_by(
+        &conn,
+        &Pen::new("tester").unwrap(),
+        &Key::new("one").unwrap(),
+        &Key::new("two").unwrap(),
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("already exists"), "{err}");
     assert!(store::get(&conn, "one").unwrap().is_some());
     assert!(store::get(&conn, "two").unwrap().is_some());
@@ -138,7 +152,13 @@ fn rename_requires_the_same_authority_as_delete() {
     )
     .unwrap();
     add(&conn, "theirs", "owned by another pen", Some("other"));
-    let err = links::rename_by(&conn, &Pen::new("tester").unwrap(), "theirs", "mine").unwrap_err();
+    let err = links::rename_by(
+        &conn,
+        &Pen::new("tester").unwrap(),
+        &Key::new("theirs").unwrap(),
+        &Key::new("mine").unwrap(),
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("may not write"), "{err}");
     assert!(err.to_string().contains("other"), "names the owner: {err}");
     assert!(store::get(&conn, "theirs").unwrap().is_some());
@@ -150,7 +170,13 @@ fn rename_requires_the_same_authority_as_delete() {
         [],
     )
     .unwrap();
-    let err = links::rename_by(&conn, &Pen::new("tester").unwrap(), "locked", "free").unwrap_err();
+    let err = links::rename_by(
+        &conn,
+        &Pen::new("tester").unwrap(),
+        &Key::new("locked").unwrap(),
+        &Key::new("free").unwrap(),
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("PROTECTED"), "{err}");
     assert!(store::get(&conn, "locked").unwrap().is_some());
 }
@@ -159,7 +185,13 @@ fn rename_requires_the_same_authority_as_delete() {
 fn renaming_to_the_same_key_is_a_noop() {
     let (_dir, conn) = open();
     add(&conn, "same", "body", Some("tester"));
-    let out = links::rename_by(&conn, &Pen::new("tester").unwrap(), "same", "same").unwrap();
+    let out = links::rename_by(
+        &conn,
+        &Pen::new("tester").unwrap(),
+        &Key::new("same").unwrap(),
+        &Key::new("same").unwrap(),
+    )
+    .unwrap();
     assert_eq!((out.bodies, out.edges, out.preloads), (0, 0, 0));
     assert!(store::get(&conn, "same").unwrap().is_some());
 }

@@ -17,8 +17,9 @@ pub async fn memory_get(
         Ok(v) => v.unwrap_or(false),
         Err(msg) => return Err(ApiError::bad(json, msg)),
     };
+    let lookup = crate::names::Key::new(&key).map_err(|e| ApiError::store(json, e))?;
     if let Some(n) = version {
-        let lookup = key.clone();
+        let lookup = lookup.clone();
         return match server
             .with_read("memory_get", reader.clone(), move |s| s.version(&lookup, n))
             .await
@@ -39,7 +40,6 @@ pub async fn memory_get(
             Err(e) => Err(ApiError::store(json, e)),
         };
     }
-    let lookup = key.clone();
     match server
         .with_read("memory_get", reader, move |s| {
             let mem = s.show(&lookup)?;
@@ -117,8 +117,9 @@ pub async fn backlinks(
 ) -> ApiResult<Response> {
     let reader = reader_from(&caller);
     let json = Params::parse(raw.as_deref()).json();
+    let lookup = crate::names::Key::new(&key).map_err(|e| ApiError::store(json, e))?;
     match server
-        .with_read("memory_backlinks", reader, move |s| s.backlinks(&key))
+        .with_read("memory_backlinks", reader, move |s| s.backlinks(&lookup))
         .await
     {
         Ok(rows) => {
@@ -163,7 +164,7 @@ pub async fn history(
     let orphans_only = params.flag("orphans_only");
     match params.maybe("key") {
         Some(key) => {
-            let lookup = key.to_string();
+            let lookup = crate::names::Key::new(key).map_err(|e| ApiError::store(json, e))?;
             match server
                 .with_read("memory_history", reader.clone(), move |s| {
                     s.versions(&lookup)
@@ -425,7 +426,9 @@ pub async fn triage(
                 let Some(key) = value.as_str() else {
                     return Err(ApiError::bad(json, "`keys` must contain two key strings"));
                 };
-                keys.push(key.to_string());
+                keys.push(
+                    crate::names::Key::new(key).map_err(|e| ApiError::bad(json, e.to_string()))?,
+                );
             }
             keys
         }

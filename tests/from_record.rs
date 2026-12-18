@@ -1,4 +1,5 @@
 //! #258 — `from_record`: the promoter's stamp on a memory row.
+use ellmephant::names::{Key, Pen};
 
 mod common;
 
@@ -48,11 +49,11 @@ fn upsert(
     store::merge(
         conn,
         &store::Patch {
-            key: Some(key.to_string()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap()),
             title: Some(title.to_string()),
             body: Some(body.to_string()),
-            acted_by: Some("tester".to_string()),
-            asserted_by: Some("tester".to_string()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("tester").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("tester").unwrap()),
             from_record,
             ..Default::default()
         },
@@ -102,11 +103,11 @@ fn an_unknown_record_id_is_refused_and_writes_nothing() {
     let err = store::merge(
         &conn,
         &store::Patch {
-            key: Some("ghost".to_string()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("ghost").unwrap()),
             title: Some("Ghost".to_string()),
             body: Some("body".to_string()),
-            acted_by: Some("tester".to_string()),
-            asserted_by: Some("tester".to_string()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("tester").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("tester").unwrap()),
             from_record: Some(424242),
             ..Default::default()
         },
@@ -121,11 +122,11 @@ fn an_unknown_record_id_is_refused_and_writes_nothing() {
     let err = store::merge(
         &conn,
         &store::Patch {
-            key: Some("neg".to_string()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("neg").unwrap()),
             title: Some("Neg".to_string()),
             body: Some("body".to_string()),
-            acted_by: Some("tester".to_string()),
-            asserted_by: Some("tester".to_string()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("tester").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("tester").unwrap()),
             from_record: Some(-1),
             ..Default::default()
         },
@@ -149,7 +150,13 @@ fn keeper_keeps_its_own_stamp_on_merge_and_fold() {
         Some(rec_b),
     );
 
-    links::merge_into(&conn, "absorbed", "keeper", Some("tester")).expect("merge");
+    links::merge_into(
+        &conn,
+        &Key::new("absorbed").unwrap(),
+        &Key::new("keeper").unwrap(),
+        Some(&Pen::new("tester").unwrap()),
+    )
+    .expect("merge");
     let keeper = store::get(&conn, "keeper").unwrap().unwrap();
     assert_eq!(
         keeper.from_record,
@@ -160,7 +167,13 @@ fn keeper_keeps_its_own_stamp_on_merge_and_fold() {
 
     // Fold likewise preserves the keeper's stamp.
     upsert(&conn, "folded", "Folded", "a line to fold", Some(rec_b));
-    links::fold_into(&conn, "folded", "keeper", Some("tester")).expect("fold");
+    links::fold_into(
+        &conn,
+        &Key::new("folded").unwrap(),
+        &Key::new("keeper").unwrap(),
+        Some(&Pen::new("tester").unwrap()),
+    )
+    .expect("fold");
     assert_eq!(
         store::get(&conn, "keeper").unwrap().unwrap().from_record,
         Some(rec_a)

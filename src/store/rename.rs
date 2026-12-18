@@ -3,12 +3,12 @@ use serde::Serialize;
 
 use crate::embed::projection;
 use crate::error::{Error, Result};
+use crate::names::{Key, Pen};
 use crate::store::links::{Kind, rewrite_bodies};
-use crate::store::slug;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RenameOutcome {
-    pub key: String,
+    pub key: Key,
     pub bodies: usize,
     pub edges: usize,
     pub preloads: usize,
@@ -24,35 +24,28 @@ fn version_count(conn: &Connection, key: &str) -> Result<i64> {
     )?)
 }
 
-pub fn rename(conn: &Connection, old: &str, new: &str) -> Result<RenameOutcome> {
+pub fn rename(conn: &Connection, old: &Key, new: &Key) -> Result<RenameOutcome> {
     rename_inner(conn, old, new, None)
 }
 
 /// The authorised door: same write authority as `memory_delete` (you cannot rename what you could
 /// not remove) plus the protected-lease guard, all inside the rename transaction.
-pub fn rename_by(
-    conn: &Connection,
-    proven: &crate::names::Pen,
-    old: &str,
-    new: &str,
-) -> Result<RenameOutcome> {
-    let old_slug = slug::slugify(old);
-    let new_slug = slug::slugify(new);
-    if old_slug != new_slug {
-        crate::store::may_write(conn, &old_slug, Some(proven.as_str()))?;
-        crate::store::guard_protected_lease(conn, &old_slug, Some(proven.as_str()))?;
+pub fn rename_by(conn: &Connection, proven: &Pen, old: &Key, new: &Key) -> Result<RenameOutcome> {
+    if old != new {
+        crate::store::may_write(conn, old, Some(proven))?;
+        crate::store::guard_protected_lease(conn, old, Some(proven))?;
     }
-    rename_inner(conn, old, new, Some(proven.as_str()))
+    rename_inner(conn, old, new, Some(proven))
 }
 
 fn rename_inner(
     conn: &Connection,
-    old: &str,
-    new: &str,
-    actor: Option<&str>,
+    old: &Key,
+    new: &Key,
+    actor: Option<&Pen>,
 ) -> Result<RenameOutcome> {
-    let old = slug::slugify(old);
-    let new = slug::slugify(new);
+    let old = Key::slug(old.as_str());
+    let new = Key::slug(new.as_str());
     if old == new {
         return Ok(RenameOutcome {
             key: new,
@@ -72,7 +65,7 @@ fn rename_inner(
         )
         .optional()?;
     let Some((id, title, body)) = row else {
-        return Err(Error::NotFound(old));
+        return Err(Error::NotFound(old.to_string()));
     };
     let taken: Option<i64> = conn
         .query_row("SELECT id FROM memory WHERE key = ?1", params![new], |r| {

@@ -472,7 +472,7 @@ pub fn preload(
     let mut stmt = conn.prepare(&format!(
         "SELECT key, title, body, audience, keep_until FROM memory WHERE key IN ({placeholders})"
     ))?;
-    let rows: HashMap<String, (String, String, String, Option<String>)> = stmt
+    let rows: HashMap<String, (String, String, crate::names::Audience, Option<String>)> = stmt
         .query_map(rusqlite::params_from_iter(keys.iter()), |r| {
             Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
         })?

@@ -1,4 +1,5 @@
 use ellmephant::config::Paths;
+use ellmephant::names::Pen;
 use ellmephant::store::credential;
 
 /// A pre-`pen` store has no tree, so every identity it knew is a ROOT. On upgrade the importer used
@@ -36,8 +37,8 @@ fn pre_tree_roots_are_attached_under_the_store_root_and_credentialed() {
     let conn = ellmephant::db::open(&paths).unwrap();
     for (name, secret) in [("twine", "twine-secret"), ("stet", "stet-secret")] {
         assert_eq!(
-            credential::verify(&conn, name, secret).unwrap(),
-            Some(name.to_string()),
+            credential::verify(&conn, &Pen::new(name).unwrap(), secret).unwrap(),
+            Some(Pen::new(name).unwrap()),
             "{name} must keep its voice across the upgrade, not write as anonymous"
         );
     }

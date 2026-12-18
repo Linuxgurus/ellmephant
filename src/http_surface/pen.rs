@@ -13,7 +13,7 @@ pub async fn pen_lend(
     let caller = match caller
         .pen_or("refused: lending needs a proven pen — send `X-Stet-From` and `X-Stet-Auth`")
     {
-        Ok(name) => name.to_string(),
+        Ok(name) => name.clone(),
         Err(r) => return Err(refusal_response(json, r, StatusCode::UNAUTHORIZED)),
     };
     let bytes = match body_bytes(body).await {
@@ -29,8 +29,9 @@ pub async fn pen_lend(
         Ok(a) => a,
         Err(e) => return Err(ApiError::bad(json, format!("bad JSON: {e}"))),
     };
+    let weak = crate::names::Pen::new(&ask.pen).map_err(|e| ApiError::bad(json, e.to_string()))?;
     match server
-        .with_store("pen_lend", move |s| s.lend(&caller, &ask.pen, ask.secs))
+        .with_store("pen_lend", move |s| s.lend(&caller, &weak, ask.secs))
         .await
     {
         Ok(session) => {
@@ -76,8 +77,10 @@ pub async fn sudo(
         Ok(a) => a,
         Err(e) => return Err(ApiError::bad(json, format!("bad JSON: {e}"))),
     };
+    let powerful =
+        crate::names::Pen::new(&ask.powerful).map_err(|e| ApiError::bad(json, e.to_string()))?;
     match server
-        .with_store("sudo", move |s| s.sudo(&caller, &ask.powerful, ask.secs))
+        .with_store("sudo", move |s| s.sudo(&caller, &powerful, ask.secs))
         .await
     {
         Ok(session) => present(
@@ -103,9 +106,13 @@ pub async fn sudo_sessions(
     let json = Params::parse(raw.as_deref()).json();
     authorize(&state, &headers, json)?;
     let params = Params::parse(raw.as_deref());
-    let pen = params.get("pen").map(ToString::to_string);
+    let pen = params
+        .get("pen")
+        .map(crate::names::Pen::new)
+        .transpose()
+        .map_err(|e| ApiError::bad(json, e.to_string()))?;
     match server
-        .with_store("sudo_sessions", move |s| s.sudo_sessions(pen.as_deref()))
+        .with_store("sudo_sessions", move |s| s.sudo_sessions(pen.as_ref()))
         .await
     {
         Ok(sessions) => present(
@@ -164,9 +171,12 @@ pub async fn sudo_pass(
         Ok(a) => a,
         Err(e) => return Err(ApiError::bad(json, format!("bad JSON: {e}"))),
     };
+    let powerful =
+        crate::names::Pen::new(&ask.powerful).map_err(|e| ApiError::bad(json, e.to_string()))?;
+    let to = crate::names::Pen::new(&ask.pen).map_err(|e| ApiError::bad(json, e.to_string()))?;
     match server
         .with_store("sudo_pass", move |s| {
-            s.sudo_pass(&caller, &ask.powerful, &ask.pen, ask.secs)
+            s.sudo_pass(&caller, &powerful, &to, ask.secs)
         })
         .await
     {
@@ -207,10 +217,10 @@ pub async fn sudo_release(
         Ok(a) => a,
         Err(e) => return Err(ApiError::bad(json, format!("bad JSON: {e}"))),
     };
+    let powerful =
+        crate::names::Pen::new(&ask.powerful).map_err(|e| ApiError::bad(json, e.to_string()))?;
     match server
-        .with_store("sudo_release", move |s| {
-            s.sudo_release(&caller, &ask.powerful)
-        })
+        .with_store("sudo_release", move |s| s.sudo_release(&caller, &powerful))
         .await
     {
         Ok(killed) => present(
@@ -241,7 +251,7 @@ pub async fn pen_mint(
     let caller = match caller
         .pen_or("refused: minting needs a proven pen — send `X-Stet-From` and `X-Stet-Auth`")
     {
-        Ok(name) => name.to_string(),
+        Ok(name) => name.clone(),
         Err(r) => return Err(refusal_response(json, r, StatusCode::UNAUTHORIZED)),
     };
     let bytes = match body_bytes(body).await {
@@ -257,8 +267,9 @@ pub async fn pen_mint(
         Ok(a) => a,
         Err(e) => return Err(ApiError::bad(json, format!("bad JSON: {e}"))),
     };
+    let name = crate::names::Pen::new(&ask.name).map_err(|e| ApiError::bad(json, e.to_string()))?;
     match server
-        .with_store("pen_mint", move |s| s.mint(&caller, &ask.name, &ask.kind))
+        .with_store("pen_mint", move |s| s.mint(&caller, &name, &ask.kind))
         .await
     {
         Ok(minted) => {
@@ -296,7 +307,7 @@ pub async fn pen_rotate(
     let caller = match caller.pen_or(
         "refused: rotating a credential needs a proven pen — send `X-Stet-From` and `X-Stet-Auth`",
     ) {
-        Ok(name) => name.to_string(),
+        Ok(name) => name.clone(),
         Err(r) => return Err(refusal_response(json, r, StatusCode::UNAUTHORIZED)),
     };
     let bytes = match body_bytes(body).await {
@@ -315,7 +326,12 @@ pub async fn pen_rotate(
             Err(e) => return Err(ApiError::bad(json, format!("bad JSON: {e}"))),
         }
     };
-    let target = ask.pen.unwrap_or_else(|| caller.clone());
+    let target = match ask.pen {
+        Some(pen) => {
+            crate::names::Pen::new(&pen).map_err(|e| ApiError::bad(json, e.to_string()))?
+        }
+        None => caller.clone(),
+    };
     let for_store = target.clone();
     match server
         .with_store("pen_rotate", move |s| {
@@ -350,10 +366,12 @@ pub async fn whois(
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
     let json = Params::parse(raw.as_deref()).json();
-    let viewer = caller
-        .proven()
-        .map(ToString::to_string)
-        .unwrap_or_else(|| crate::identity::ANONYMOUS.to_string());
+    let viewer = match caller.proven() {
+        Some(name) => name.clone(),
+        None => crate::names::Pen::new(crate::identity::ANONYMOUS)
+            .map_err(|e| ApiError::bad(json, e.to_string()))?,
+    };
+    let pen = crate::names::Pen::new(&pen).map_err(|e| ApiError::bad(json, e.to_string()))?;
     match server
         .with_read("whois", reader_from(&caller), move |s| {
             s.whois(&viewer, &pen)

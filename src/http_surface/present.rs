@@ -317,7 +317,7 @@ mod tests {
             crate::store::add(
                 &conn,
                 &Memory {
-                    key: key.to_string(),
+                    key: crate::names::Key::new(key).unwrap(),
                     title: key.to_string(),
                     body: body.to_string(),
                     ..Default::default()

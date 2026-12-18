@@ -3,11 +3,12 @@ use serde::Serialize;
 
 use super::values::{Class, Clock, Gate, Membership};
 use crate::error::{Error, Result};
+use crate::names::{ChannelKey, Pen};
 use crate::store::pen;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Breach {
-    pub channel: String,
+    pub channel: ChannelKey,
     pub seq: i64,
     pub gate: String,
     pub since: String,
@@ -17,7 +18,7 @@ pub struct Breach {
     pub lock_max_secs: i64,
 }
 
-pub fn breach(conn: &Connection, pen: &str) -> Result<Option<Breach>> {
+pub fn breach(conn: &Connection, pen: &Pen) -> Result<Option<Breach>> {
     let id = pen::require(conn, pen)?;
     let membership = Membership::sql_predicate("c", "d.pen_id");
     let since = Clock::sql_since("c.clock", "d");
@@ -60,7 +61,7 @@ pub fn breach(conn: &Connection, pen: &str) -> Result<Option<Breach>> {
     Ok(found)
 }
 
-pub fn gate(conn: &Connection, pen: &str, class: Class) -> Result<()> {
+pub fn gate(conn: &Connection, pen: &Pen, class: Class) -> Result<()> {
     match breach(conn, pen) {
         Ok(Some(b)) if class.gated_by(Gate::parse(&b.gate).unwrap_or(Gate::None)) => {
             if b.lock_max_secs > 0 && b.lock_age_secs >= b.lock_max_secs {
@@ -82,7 +83,7 @@ pub fn gate(conn: &Connection, pen: &str, class: Class) -> Result<()> {
                     }
                 }
                 tracing::warn!(
-                    pen,
+                    pen = %pen,
                     channel = %b.channel,
                     seq = b.seq,
                     lock_age_secs = b.lock_age_secs,
@@ -99,7 +100,7 @@ pub fn gate(conn: &Connection, pen: &str, class: Class) -> Result<()> {
         }
         Ok(_) => Ok(()),
         Err(e) => {
-            tracing::warn!(pen, error = %e, "gate could not read its ledger; failing open");
+            tracing::warn!(pen = %pen, error = %e, "gate could not read its ledger; failing open");
             Ok(())
         }
     }

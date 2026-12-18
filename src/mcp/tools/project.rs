@@ -218,6 +218,9 @@ impl MemoryServer {
             read_audience,
             source,
         } = p;
+        let set_audience = crate::names::Audience::new(&set_audience).map_err(|e| e.to_string())?;
+        let read_audience =
+            crate::names::Audience::new(&read_audience).map_err(|e| e.to_string())?;
         let log_key = key.clone();
         let item = self
             .with_store("config_define", move |s| {

@@ -2,10 +2,11 @@ use rusqlite::{Connection, params};
 
 use super::pen;
 use crate::error::{Error, Result};
+use crate::names::Pen;
 
 pub const TREE_ENV: &str = "ELLMEPHANT_PEN_TREE";
 
-pub fn set_parent(conn: &Connection, child: &str, parent: &str) -> Result<()> {
+pub fn set_parent(conn: &Connection, child: &Pen, parent: &Pen) -> Result<()> {
     let child_id = pen::require(conn, child)?;
     let pen::Row {
         parent: child_parent,
@@ -49,10 +50,10 @@ pub fn set_parent(conn: &Connection, child: &str, parent: &str) -> Result<()> {
 pub enum Seeded {
     Attached,
     Already,
-    Disagrees(String),
+    Disagrees(Pen),
 }
 
-pub fn seed_parent(conn: &Connection, child: &str, parent: &str) -> Result<Seeded> {
+pub fn seed_parent(conn: &Connection, child: &Pen, parent: &Pen) -> Result<Seeded> {
     let child_id = pen::require(conn, child)?;
     let pen::Row {
         parent: current,
@@ -60,7 +61,7 @@ pub fn seed_parent(conn: &Connection, child: &str, parent: &str) -> Result<Seede
         ..
     } = pen::by_id(conn, child_id)?;
     if current.is_some() {
-        let current_name: String = conn.query_row(
+        let current_name: Pen = conn.query_row(
             "SELECT name FROM pen WHERE id = ?1",
             params![current],
             |r| r.get(0),
@@ -94,7 +95,12 @@ pub fn load_tree_at_boot(conn: &Connection) -> (usize, usize, usize, usize) {
             rejected += 1;
             continue;
         };
-        match seed_parent(conn, child.trim(), parent.trim()) {
+        let (Ok(child), Ok(parent)) = (Pen::new(child.trim()), Pen::new(parent.trim())) else {
+            tracing::warn!(spec = %entry, "pen tree: malformed pen name");
+            rejected += 1;
+            continue;
+        };
+        match seed_parent(conn, &child, &parent) {
             Ok(Seeded::Attached) => attached += 1,
             Ok(Seeded::Already) => already += 1,
             Ok(Seeded::Disagrees(current)) => {

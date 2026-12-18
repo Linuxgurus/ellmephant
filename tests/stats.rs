@@ -1,3 +1,4 @@
+use ellmephant::names::Key;
 mod common;
 
 use common::temp_store;
@@ -10,7 +11,7 @@ const DIM: usize = 8;
 
 fn memory(key: &str, body: &str, tags: &[&str]) -> Memory {
     Memory {
-        key: key.to_string(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
         title: format!("Title {key}"),
         body: body.to_string(),
         source: Some("tests/stats.rs".to_string()),
@@ -125,12 +126,12 @@ fn telemetry_totals_and_top_useful() {
     common::add_now(&conn, &embedder, &memory("a", "body a", &["k8s"])).expect("add a");
     common::add_now(&conn, &embedder, &memory("b", "body b", &["k8s"])).expect("add b");
 
-    store::record_visit(&conn, "a").unwrap();
-    store::record_visit(&conn, "a").unwrap();
-    store::record_visit(&conn, "b").unwrap();
-    store::record_useful(&conn, "b").unwrap();
-    store::record_useful(&conn, "b").unwrap();
-    store::record_useful(&conn, "a").unwrap();
+    store::record_visit(&conn, &Key::new("a").unwrap()).unwrap();
+    store::record_visit(&conn, &Key::new("a").unwrap()).unwrap();
+    store::record_visit(&conn, &Key::new("b").unwrap()).unwrap();
+    store::record_useful(&conn, &Key::new("b").unwrap()).unwrap();
+    store::record_useful(&conn, &Key::new("b").unwrap()).unwrap();
+    store::record_useful(&conn, &Key::new("a").unwrap()).unwrap();
 
     let s = stats::compute(&conn, &Reader::everything()).expect("stats");
     assert_eq!(s.visits_total, 3);
@@ -149,12 +150,12 @@ fn unvoted_hot_surfaces_read_but_never_marked_useful() {
     common::add_now(&conn, &embedder, &memory("voted", "voted body", &["k8s"])).expect("add voted");
 
     for _ in 0..3 {
-        store::record_visit(&conn, "hot").unwrap();
+        store::record_visit(&conn, &Key::new("hot").unwrap()).unwrap();
     }
-    store::record_visit(&conn, "cold").unwrap();
-    store::record_visit(&conn, "voted").unwrap();
-    store::record_visit(&conn, "voted").unwrap();
-    store::record_useful(&conn, "voted").unwrap();
+    store::record_visit(&conn, &Key::new("cold").unwrap()).unwrap();
+    store::record_visit(&conn, &Key::new("voted").unwrap()).unwrap();
+    store::record_visit(&conn, &Key::new("voted").unwrap()).unwrap();
+    store::record_useful(&conn, &Key::new("voted").unwrap()).unwrap();
 
     let s = stats::compute(&conn, &Reader::everything()).expect("stats");
     assert_eq!(s.unvoted_hot, vec![("hot".to_string(), 3)]);
@@ -293,13 +294,13 @@ fn top_cited_is_reader_scoped_and_hidden_targets_are_unresolved_gap() {
     conn.execute("INSERT INTO pen (name, kind) VALUES ('stet', 'self')", [])
         .expect("pen");
     let mut private_target = memory("secret-target", "private target", &[]);
-    private_target.audience = "pen:stet".to_string();
-    private_target.asserted_by = Some("stet".to_string());
-    private_target.owner = Some("stet".to_string());
+    private_target.audience = ellmephant::names::Audience::new("pen:stet").unwrap();
+    private_target.asserted_by = Some(ellmephant::names::Pen::new("stet").unwrap());
+    private_target.owner = Some(ellmephant::names::Pen::new("stet").unwrap());
     let mut private_ref = memory("secret-ref", "[[target]]", &[]);
-    private_ref.audience = "pen:stet".to_string();
-    private_ref.asserted_by = Some("stet".to_string());
-    private_ref.owner = Some("stet".to_string());
+    private_ref.audience = ellmephant::names::Audience::new("pen:stet").unwrap();
+    private_ref.asserted_by = Some(ellmephant::names::Pen::new("stet").unwrap());
+    private_ref.owner = Some(ellmephant::names::Pen::new("stet").unwrap());
     common::add_now(&conn, &embedder, &memory("target", "public target", &[])).expect("target");
     common::add_now(&conn, &embedder, &memory("ref", "[[target]]", &[])).expect("ref");
     common::add_now(

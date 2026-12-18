@@ -1,3 +1,4 @@
+use ellmephant::names::Pen;
 mod common;
 
 use common::temp_store;
@@ -13,7 +14,7 @@ const DIM: usize = 64;
 
 fn memory(key: &str, title: &str, body: &str, tags: &[&str]) -> Memory {
     Memory {
-        key: key.to_string(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
         title: title.to_string(),
         body: body.to_string(),
         tags: tags.iter().map(|s| s.to_string()).collect(),
@@ -382,7 +383,7 @@ fn wire_json_emits_a_neighbors_table_when_expanded() {
             hop: 1,
             via: "seed".into(),
             memory: Memory {
-                key: "linked".into(),
+                key: TryInto::<ellmephant::names::Key>::try_into("linked").unwrap(),
                 title: "Linked".into(),
                 body: "a snippet".into(),
                 tags: vec!["t".into()],
@@ -737,7 +738,7 @@ fn the_orphan_predicate_lists_what_the_stat_counts_and_retires_a_row_that_gains_
 
     let patch = ellmephant::store::Patch {
         keep_until: None,
-        key: Some("lonely".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("lonely").unwrap()),
         body: Some("now I name [[leaf]]".into()),
         ..Default::default()
     };
@@ -770,7 +771,7 @@ fn the_untagged_predicate_intersects_and_agrees_with_the_stat() {
 
     let patch = ellmephant::store::Patch {
         keep_until: None,
-        key: Some("bare".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("bare").unwrap()),
         tags: Some(vec!["x".into()]),
         ..Default::default()
     };
@@ -1083,11 +1084,11 @@ fn total_counts_only_the_rows_the_reader_can_see() {
         &embedder,
         &ellmephant::store::Patch {
             keep_until: None,
-            key: Some("their-secret".into()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("their-secret").unwrap()),
             title: Some("their secret".into()),
             body: Some("no tag, no edge".into()),
-            acted_by: Some("stet".into()),
-            asserted_by: Some("stet".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
             private: Some(true),
             ..Default::default()
         },
@@ -1097,7 +1098,7 @@ fn total_counts_only_the_rows_the_reader_can_see() {
     let mut q = query(None);
     q.orphans = true;
     q.k = 2;
-    let reader = ellmephant::store::audience::Reader::pen("james");
+    let reader = ellmephant::store::audience::Reader::pen(&Pen::new("james").unwrap());
     let bundle = search::run(&conn, None, &reader, &q).expect("search");
     assert_eq!(bundle.hits.len(), 2, "k still caps the visible listing");
     assert!(

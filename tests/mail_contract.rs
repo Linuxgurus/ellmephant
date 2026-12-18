@@ -1,3 +1,4 @@
+use ellmephant::names::Pen;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -45,7 +46,10 @@ fn provision(dir: &std::path::Path) -> (String, String) {
             [name],
         )
         .expect("seed pen");
-        secrets.push(ellmephant::store::credential::issue(&conn, name, None).expect("issue"));
+        secrets.push(
+            ellmephant::store::credential::issue(&conn, &Pen::new(name).unwrap(), None)
+                .expect("issue"),
+        );
     }
     (secrets[0].clone(), secrets[1].clone())
 }

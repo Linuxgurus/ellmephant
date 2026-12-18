@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
+use crate::names::{Audience, Pen};
 use crate::store::audience::{self, Reader};
 use crate::store::pen;
 
@@ -14,10 +15,10 @@ pub const MAX_VALUE_BYTES: usize = 64 * 1024;
 pub struct Item {
     pub key: String,
     pub value: String,
-    pub set_audience: String,
-    pub read_audience: String,
+    pub set_audience: Audience,
+    pub read_audience: Audience,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub owner: Option<String>,
+    pub owner: Option<Pen>,
     pub updated_at: String,
     pub source: String,
 }
@@ -133,22 +134,19 @@ impl<'a> ConfigGuard<'a> {
         Self { reader }
     }
 
-    fn authorize(&self, old: &Item, verb: WriteVerb, who: Option<&str>) -> Result<()> {
+    fn authorize(&self, old: &Item, verb: WriteVerb, who: Option<&Pen>) -> Result<()> {
         if self.reader.sees(&old.set_audience) {
             return Ok(());
         }
+        let who = who.map(Pen::as_str).unwrap_or_default();
         let message = match verb {
             WriteVerb::Set => format!(
                 "{} may not set `{}`: its `set_audience` is `{}`",
-                who.unwrap_or_default(),
-                old.key,
-                old.set_audience
+                who, old.key, old.set_audience
             ),
             WriteVerb::Unset => format!(
                 "{} may not unset `{}`: its `set_audience` is `{}`",
-                who.unwrap_or_default(),
-                old.key,
-                old.set_audience
+                who, old.key, old.set_audience
             ),
             WriteVerb::Redefine => format!(
                 "may not redefine `{}`: its current `set_audience` is `{}`",
@@ -158,17 +156,18 @@ impl<'a> ConfigGuard<'a> {
         Err(Error::Forbidden(message))
     }
 
-    fn may_address(&self, conn: &Connection, name: &str) -> Result<bool> {
+    fn may_address(&self, conn: &Connection, name: &Pen) -> Result<bool> {
         if self.reader.is_root() {
             return Ok(true);
         }
         let Some(me) = self.reader.pen_name() else {
             return Ok(false);
         };
-        if me.eq_ignore_ascii_case(name) {
+        if me.eq_ignore_ascii_case(name.as_str()) {
             return Ok(true);
         }
-        let Some(me_id) = pen::id(conn, me)? else {
+        let me = Pen::new(me)?;
+        let Some(me_id) = pen::id(conn, &me)? else {
             return Ok(false);
         };
         let Some(target_id) = pen::id(conn, name)? else {
@@ -181,18 +180,18 @@ impl<'a> ConfigGuard<'a> {
 /// The arguments to [`define`]: either create an item or replace one, writing its ACL and reason.
 #[derive(Debug, Clone, Copy)]
 pub struct ConfigSpec<'a> {
-    pub who: Option<&'a str>,
+    pub who: Option<&'a Pen>,
     pub key: &'a str,
     pub value: &'a str,
-    pub set_audience: &'a str,
-    pub read_audience: &'a str,
+    pub set_audience: &'a Audience,
+    pub read_audience: &'a Audience,
     pub source: &'a str,
 }
 
 pub fn set(
     conn: &Connection,
     reader: &Reader,
-    who: &str,
+    who: &Pen,
     key: &str,
     value: &str,
     source: Option<&str>,
@@ -230,7 +229,7 @@ pub fn set(
 /// `read_audience`, owner and `updated_at`, and a SHA-256 of the value — never the value.
 /// **An unset releases the key's NAME**: nothing reserves it, so the next `config_define` of
 /// that key creates a fresh row and owns it, whoever it is.
-pub fn unset(conn: &Connection, reader: &Reader, who: &str, key: &str) -> Result<Option<Item>> {
+pub fn unset(conn: &Connection, reader: &Reader, who: &Pen, key: &str) -> Result<Option<Item>> {
     let key = normalize_key(key)?;
     let tx = conn.unchecked_transaction()?;
     let Some(old) = load(&tx, &key)? else {
@@ -286,9 +285,9 @@ pub fn unset(conn: &Connection, reader: &Reader, who: &str, key: &str) -> Result
 pub fn define(conn: &Connection, reader: &Reader, spec: ConfigSpec<'_>) -> Result<Item> {
     let key = normalize_key(spec.key)?;
     let value = normalize_value(spec.value)?;
-    let set_aud = audience::validated(conn, spec.set_audience)?;
-    let read_aud = audience::validated(conn, spec.read_audience)?;
-    if set_aud == audience::PUBLIC {
+    let set_aud = audience::validated(conn, spec.set_audience.as_str())?;
+    let read_aud = audience::validated(conn, spec.read_audience.as_str())?;
+    if set_aud.is_public() {
         return Err(Error::Invalid(
             "`set_audience` may not be `public`: a value anyone can write is not configuration"
                 .into(),
@@ -304,10 +303,7 @@ pub fn define(conn: &Connection, reader: &Reader, spec: ConfigSpec<'_>) -> Resul
     }
 
     let guard = ConfigGuard::new(reader);
-    let named = audience::parse(&set_aud)
-        .unwrap_or_default()
-        .into_iter()
-        .chain(audience::parse(&read_aud).unwrap_or_default());
+    let named = set_aud.parse().into_iter().chain(read_aud.parse());
     for target in named {
         if !guard.may_address(conn, &target.name)? {
             return Err(Error::Forbidden(format!(

@@ -1,7 +1,8 @@
 use super::pen_life::may_act_as;
 use super::{Memory, Patch, guard_protected};
-use super::{audience, key, may_read_audience, pen, shape};
+use super::{key, may_read_audience, pen, shape};
 use crate::error::{Error, Result};
+use crate::names::Pen;
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// A rule's position relative to `may_write`, the one boundary in the pipeline.
@@ -19,7 +20,7 @@ pub(crate) struct WriteCtx<'a> {
     pub(crate) key: &'a str,
     pub(crate) existing: Option<&'a Memory>,
     pub(crate) was_tags: &'a [String],
-    pub(crate) writer: Option<&'a str>,
+    pub(crate) writer: Option<&'a Pen>,
     /// The composed document, present for Post rules only. It is a pure
     /// function of `existing` and `patch` (already validated), so a Post rule
     /// still decides from the same two inputs rather than from database reads.
@@ -173,8 +174,8 @@ pub(in crate::store) fn check_addressed_author(
     next: &Memory,
     existing: Option<&Memory>,
 ) -> Result<()> {
-    let stored_audience = existing.map(|old| old.audience.as_str());
-    let stored_author = existing.and_then(|old| old.asserted_by.as_deref());
+    let stored_audience = existing.map(|old| &old.audience);
+    let stored_author = existing.and_then(|old| old.asserted_by.as_ref());
     addressed_author(conn, key, next, stored_audience, stored_author)
 }
 
@@ -186,11 +187,8 @@ fn addressed_author_gate(ctx: &WriteCtx<'_>) -> Result<()> {
 }
 
 fn credit_gate(ctx: &WriteCtx<'_>) -> Result<()> {
-    match (
-        ctx.patch.asserted_by.as_deref(),
-        ctx.patch.acted_by.as_deref(),
-    ) {
-        (Some(credited), Some(proven)) if !credited.eq_ignore_ascii_case(proven) => {
+    match (ctx.patch.asserted_by.as_ref(), ctx.patch.acted_by.as_ref()) {
+        (Some(credited), Some(proven)) if credited != proven => {
             may_act_as(ctx.conn, proven, credited)
         }
         _ => Ok(()),
@@ -262,10 +260,10 @@ fn contradiction_gate(ctx: &WriteCtx<'_>) -> Result<()> {
 fn actor_not_credit_gate(ctx: &WriteCtx<'_>) -> Result<()> {
     match (
         ctx.patch.private,
-        ctx.patch.asserted_by.as_deref(),
-        ctx.patch.acted_by.as_deref(),
+        ctx.patch.asserted_by.as_ref(),
+        ctx.patch.acted_by.as_ref(),
     ) {
-        (Some(true), Some(credited), Some(actor)) if !credited.eq_ignore_ascii_case(actor) => {
+        (Some(true), Some(credited), Some(actor)) if !credited.is(actor.as_str()) => {
             Err(Error::Invalid(
                 "`private: true` addresses the row to the pen that ACTS, and `as:` credits a \
                  different pen — they contradict each other. Pass an explicit `audience` (e.g. \
@@ -281,7 +279,7 @@ fn protected_gate(ctx: &WriteCtx<'_>) -> Result<()> {
     guard_protected(ctx.conn, ctx.key, ctx.was_tags, ctx.patch, ctx.writer)
 }
 
-fn answers_for(conn: &Connection, key: &str, caller: Option<&str>) -> Result<bool> {
+fn answers_for(conn: &Connection, key: &str, caller: Option<&Pen>) -> Result<bool> {
     let Some(caller) = caller else {
         return Ok(false);
     };
@@ -305,7 +303,7 @@ fn audience_gate(ctx: &WriteCtx<'_>) -> Result<()> {
     let Some(old) = ctx.existing else {
         return Ok(());
     };
-    if old.audience == audience::PUBLIC {
+    if old.audience.is_public() {
         return Ok(());
     }
     if ctx.patch.private.is_none() && ctx.patch.audience.is_none() {
@@ -314,17 +312,17 @@ fn audience_gate(ctx: &WriteCtx<'_>) -> Result<()> {
     if answers_for(ctx.conn, &old.key, ctx.writer)? {
         return Ok(());
     }
-    let writer = ctx.writer.unwrap_or_default();
-    let addressed_exactly = audience::parse(&old.audience)
-        .is_some_and(|targets| targets.iter().any(|t| t.token() == audience::pen(writer)));
-    if addressed_exactly {
+    if ctx
+        .writer
+        .is_some_and(|writer| old.audience.addresses(writer))
+    {
         return Ok(());
     }
     let unchanged = ctx
         .patch
         .audience
-        .as_deref()
-        .is_some_and(|next| audience::same(Some(&old.audience), next));
+        .as_ref()
+        .is_some_and(|next| next.same(&old.audience));
     if unchanged {
         return Ok(());
     }
@@ -342,20 +340,19 @@ fn addressed_author(
     conn: &Connection,
     key: &str,
     mem: &Memory,
-    stored_audience: Option<&str>,
-    stored_author: Option<&str>,
+    stored_audience: Option<&crate::names::Audience>,
+    stored_author: Option<&Pen>,
 ) -> Result<()> {
-    let addressed = !mem.audience.trim().is_empty() && mem.audience != audience::PUBLIC;
+    let addressed = !mem.audience.is_public();
     if !addressed {
         return Ok(());
     }
     let is_anonymous =
         |a: &str| a.trim().is_empty() || a.eq_ignore_ascii_case(crate::identity::ANONYMOUS);
-    let legacy_unattributed = stored_author.is_some_and(is_anonymous);
-    let author = mem
-        .asserted_by
-        .as_deref()
-        .map(str::trim)
+    let legacy_unattributed = stored_author.is_some_and(|a| is_anonymous(a.as_str()));
+    let author_pen = mem.asserted_by.as_ref();
+    let author = author_pen
+        .map(|a| a.as_str().trim())
         .filter(|a| !a.is_empty());
 
     enum Case {
@@ -366,7 +363,7 @@ fn addressed_author(
     let case = match author {
         None => Case::NoAuthor,
         Some(a) if is_anonymous(a) && !legacy_unattributed => Case::AnonymousNew,
-        Some(_) if may_read_or_legacy(conn, author, legacy_unattributed, &mem.audience)? => {
+        Some(_) if may_read_or_legacy(conn, author_pen, legacy_unattributed, &mem.audience)? => {
             return Ok(());
         }
         Some(_) => Case::AuthorExcluded,
@@ -387,16 +384,13 @@ fn addressed_author(
         ))),
         Case::AuthorExcluded => {
             let author = author.unwrap_or_default();
-            // This comparison chooses prose only, never permission: the refusal above is already
-            // decided by `may_read_audience` on the NEW audience. Here we ask the same trusted
-            // predicate about the OLD audience only to say whether the row was already unreadable
-            // to its author or whether this write is what traps it.
             let was_trapped = stored_audience
-                .filter(|old| !old.trim().is_empty())
-                .map(|old| may_read_audience(conn, author, old).map(|readable| !readable))
+                .map(|old| {
+                    may_read_audience(conn, author_pen.unwrap(), old).map(|readable| !readable)
+                })
                 .transpose()?
                 .unwrap_or(false);
-            let audience_changed = !audience::same(stored_audience, &mem.audience);
+            let audience_changed = !stored_audience.is_some_and(|old| old.same(&mem.audience));
             Err(Error::Invalid(format!(
                 "`{}` {} invisible to its own author: the audience is `{}` and does not include \
                  `{author}`. {}\n\nAdd `pen:{author}` — or `subtree:<one of {author}'s ancestors>` if \
@@ -430,16 +424,16 @@ fn addressed_author(
 
 fn may_read_or_legacy(
     conn: &Connection,
-    author: Option<&str>,
+    author: Option<&Pen>,
     legacy_unattributed: bool,
-    audience: &str,
+    audience: &crate::names::Audience,
 ) -> Result<bool> {
     let Some(author) = author else {
         return Ok(false);
     };
     let is_anonymous =
         |a: &str| a.trim().is_empty() || a.eq_ignore_ascii_case(crate::identity::ANONYMOUS);
-    if is_anonymous(author) && legacy_unattributed {
+    if is_anonymous(author.as_str()) && legacy_unattributed {
         return Ok(true);
     }
     may_read_audience(conn, author, audience)

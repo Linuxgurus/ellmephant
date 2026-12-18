@@ -14,14 +14,19 @@ use rusqlite::Connection;
 const DIM: usize = 64;
 
 fn add(conn: &Connection, key: &str, tags_list: &[&str], owner: &str, audience: &str) {
+    let audience = if audience.is_empty() {
+        ellmephant::names::Audience::public()
+    } else {
+        TryInto::<ellmephant::names::Audience>::try_into(audience.to_string()).unwrap()
+    };
     let mem = Memory {
-        key: key.to_string(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
         title: key.to_string(),
         body: format!("body of {key}"),
         tags: tags_list.iter().map(|s| s.to_string()).collect(),
-        audience: audience.to_string(),
-        asserted_by: Some(owner.to_string()),
-        owner: Some(owner.to_string()),
+        audience,
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into(owner.to_string()).unwrap()),
+        owner: Some(TryInto::<ellmephant::names::Pen>::try_into(owner.to_string()).unwrap()),
         ..Default::default()
     };
     let embedder = HashEmbedder::new(DIM);
@@ -41,7 +46,9 @@ fn merge(
     to: &str,
     dry_run: bool,
 ) -> tags::MergeReport {
-    let reader = Reader::pen(caller).in_tree(conn).with_borrowed(conn);
+    let reader = Reader::pen(&Pen::new(caller).unwrap())
+        .in_tree(conn)
+        .with_borrowed(conn);
     tags::merge_tags(conn, &reader, &Pen::new(caller).unwrap(), from, to, dry_run).expect("merge")
 }
 
@@ -103,7 +110,11 @@ fn collisions_are_visible_scoped() {
     add(&conn, "seen-2", &["hand"], "tester", "");
     add(&conn, "hidden-1", &["hands"], "other", "pen:other");
 
-    let visible = tags::collisions(&conn, &Reader::pen("tester")).unwrap();
+    let visible = tags::collisions(
+        &conn,
+        &Reader::pen(&ellmephant::names::Pen::new("tester").unwrap()),
+    )
+    .unwrap();
     let hands = visible
         .pairs
         .iter()
@@ -237,7 +248,9 @@ fn false_friends_are_refused_and_protected_rows_need_their_lease() {
     add(&conn, "todo-row", &["todos"], "tester", "");
 
     // direct call for the error path: false friends refuse outright
-    let reader = Reader::pen("tester").in_tree(&conn).with_borrowed(&conn);
+    let reader = Reader::pen(&ellmephant::names::Pen::new("tester").unwrap())
+        .in_tree(&conn)
+        .with_borrowed(&conn);
     let err = tags::merge_tags(
         &conn,
         &reader,

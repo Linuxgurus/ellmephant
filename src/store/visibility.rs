@@ -7,6 +7,7 @@
 
 use rusqlite::Connection;
 
+use crate::names::Audience;
 use crate::store::audience::Reader;
 use crate::store::clock;
 
@@ -14,7 +15,7 @@ use crate::store::clock;
 /// the newest version snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudienceRow {
-    pub audience: String,
+    pub audience: Audience,
     pub keep_until: Option<String>,
 }
 
@@ -46,8 +47,8 @@ impl<'a> AudienceResolver<'a> {
                 audience: snap
                     .get("audience")
                     .and_then(|a| a.as_str())
-                    .unwrap_or_default()
-                    .to_string(),
+                    .and_then(|a| Audience::new(a).ok())
+                    .unwrap_or_default(),
                 keep_until: snap
                     .get("keep_until")
                     .and_then(|k| k.as_str())

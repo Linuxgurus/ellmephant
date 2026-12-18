@@ -17,12 +17,12 @@ fn row(conn: &rusqlite::Connection, key: &str, pen: &str, audience: &str) {
         conn,
         &Patch {
             keep_until: None,
-            key: Some(key.into()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into(key).unwrap()),
             title: Some(key.into()),
             body: Some("the facts".into()),
-            acted_by: Some(pen.into()),
-            asserted_by: Some(pen.into()),
-            audience: Some(audience.into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into(pen).unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into(pen).unwrap()),
+            audience: Some(TryInto::<ellmephant::names::Audience>::try_into(audience).unwrap()),
             ..Default::default()
         },
     )
@@ -63,19 +63,34 @@ fn a_pen_name_with_a_wildcard_matches_only_itself() {
     row(&conn, "theirs-percent", "100X", "pen:100X");
 
     assert_eq!(
-        visible(&conn, &Reader::pen("under_score").in_tree(&conn)),
+        visible(
+            &conn,
+            &Reader::pen(&ellmephant::names::Pen::new("under_score").unwrap()).in_tree(&conn)
+        ),
         vec!["mine-subtree", "mine-underscore"],
         "`_` in a pen name is a character, not a wildcard"
     );
     assert_eq!(
-        visible(&conn, &Reader::pen("underXscore").in_tree(&conn)),
+        visible(
+            &conn,
+            &Reader::pen(&ellmephant::names::Pen::new("underXscore").unwrap()).in_tree(&conn)
+        ),
         vec!["theirs-subtree", "theirs-underscore"],
         "and the other side of the pair sees only its own"
     );
     assert_eq!(
-        visible(&conn, &Reader::pen("100%")),
+        visible(
+            &conn,
+            &Reader::pen(&ellmephant::names::Pen::new("100%").unwrap())
+        ),
         vec!["mine-percent"],
         "`%` in a pen name is a character, not a wildcard"
     );
-    assert_eq!(visible(&conn, &Reader::pen("100X")), vec!["theirs-percent"]);
+    assert_eq!(
+        visible(
+            &conn,
+            &Reader::pen(&ellmephant::names::Pen::new("100X").unwrap())
+        ),
+        vec!["theirs-percent"]
+    );
 }

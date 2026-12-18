@@ -4,6 +4,7 @@ use serde::Serialize;
 use super::values::{EMERGENCY, MemberState, Membership, OPS_TEAM};
 use super::{channel_row, keeper};
 use crate::error::{Error, Result};
+use crate::names::{ChannelKey, Pen};
 use crate::store::pen;
 
 pub(super) fn members_of(conn: &Connection, channel: &str) -> Result<Vec<i64>> {
@@ -50,7 +51,7 @@ fn record_membership(
     Ok(())
 }
 
-pub fn join(conn: &Connection, pen: &str, channel: &str) -> Result<()> {
+pub fn join(conn: &Connection, pen: &Pen, channel: &ChannelKey) -> Result<()> {
     let id = pen::require(conn, pen)?;
     let ch = channel_row(conn, channel)?;
     if Membership::parse(&ch.members)?.requires_keeper() && !keeper(pen) {
@@ -67,7 +68,7 @@ pub fn join(conn: &Connection, pen: &str, channel: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn invite(conn: &Connection, actor: &str, pen: &str, channel: &str) -> Result<()> {
+pub fn invite(conn: &Connection, actor: &Pen, pen: &Pen, channel: &ChannelKey) -> Result<()> {
     if !keeper(actor) {
         return Err(Error::Invalid(format!(
             "refused: inviting needs `estate` or `james`; the proven caller is `{actor}`"
@@ -101,7 +102,7 @@ pub fn invite(conn: &Connection, actor: &str, pen: &str, channel: &str) -> Resul
     Ok(())
 }
 
-pub fn leave(conn: &Connection, pen: &str, channel: &str) -> Result<()> {
+pub fn leave(conn: &Connection, pen: &Pen, channel: &ChannelKey) -> Result<()> {
     let id = pen::require(conn, pen)?;
     let ch = channel_row(conn, channel)?;
     if ch.key.eq_ignore_ascii_case(EMERGENCY) {
@@ -134,13 +135,13 @@ pub fn leave(conn: &Connection, pen: &str, channel: &str) -> Result<()> {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Member {
-    pub pen: String,
+    pub pen: Pen,
     pub state: String,
     pub explicit: bool,
     pub since: Option<String>,
 }
 
-pub fn members(conn: &Connection, channel: &str) -> Result<Vec<Member>> {
+pub fn members(conn: &Connection, channel: &ChannelKey) -> Result<Vec<Member>> {
     let row = channel_row(conn, channel)?;
     let membership = Membership::parse(&row.members)?;
     let mut stmt = conn.prepare(
@@ -152,7 +153,7 @@ pub fn members(conn: &Connection, channel: &str) -> Result<Vec<Member>> {
     )?;
     let rows = stmt.query_map(params![row.key], |r| {
         Ok((
-            r.get::<_, String>(0)?,
+            r.get::<_, Pen>(0)?,
             r.get::<_, Option<String>>(1)?,
             r.get::<_, Option<String>>(2)?,
         ))

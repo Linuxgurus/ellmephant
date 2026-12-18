@@ -60,10 +60,11 @@ impl MemoryServer {
         ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<WhoisParams>,
     ) -> std::result::Result<String, String> {
-        let viewer = pen_name(&ctx, self.declared.as_deref(), &self.paths)
-            .unwrap_or_else(|_| crate::identity::ANONYMOUS.to_string());
+        let viewer = pen_name(&ctx, self.declared.as_deref(), &self.paths).unwrap_or_else(|_| {
+            crate::names::Pen::new(crate::identity::ANONYMOUS).expect("anonymous is a valid name")
+        });
         let pen = p.pen;
-        let lookup = pen.clone();
+        let lookup = crate::names::Pen::new(&pen).map_err(|e| e.to_string())?;
         let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let facts = self
             .with_read("whois", reader, move |s| s.whois(&viewer, &lookup))
@@ -90,7 +91,7 @@ impl MemoryServer {
         Parameters(p): Parameters<MintParams>,
     ) -> std::result::Result<String, String> {
         let caller = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        let name = p.name;
+        let name = crate::names::Pen::new(&p.name).map_err(|e| e.to_string())?;
         let kind = p.kind;
         let minted = self
             .with_store("pen_mint", move |s| s.mint(&caller, &name, &kind))
@@ -118,7 +119,10 @@ impl MemoryServer {
         Parameters(p): Parameters<RotateParams>,
     ) -> std::result::Result<String, String> {
         let caller = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        let target = p.pen.unwrap_or_else(|| caller.clone());
+        let target = match p.pen {
+            Some(name) => crate::names::Pen::new(&name).map_err(|e| e.to_string())?,
+            None => caller.clone(),
+        };
         let for_store = target.clone();
         let secret = self
             .with_store("pen_rotate", move |s| {
@@ -148,7 +152,7 @@ impl MemoryServer {
         Parameters(p): Parameters<LendParams>,
     ) -> std::result::Result<String, String> {
         let caller = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        let pen = p.pen;
+        let pen = crate::names::Pen::new(&p.pen).map_err(|e| e.to_string())?;
         let secs = p.secs;
         let session = self
             .with_store("pen_lend", move |s| s.lend(&caller, &pen, secs))
@@ -176,7 +180,7 @@ impl MemoryServer {
         Parameters(p): Parameters<SudoParams>,
     ) -> std::result::Result<String, String> {
         let caller = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        let powerful = p.powerful;
+        let powerful = crate::names::Pen::new(&p.powerful).map_err(|e| e.to_string())?;
         let secs = p.secs;
         let session = self
             .with_store("sudo", move |s| s.sudo(&caller, &powerful, secs))
@@ -204,8 +208,8 @@ impl MemoryServer {
         Parameters(p): Parameters<SudoPassParams>,
     ) -> std::result::Result<String, String> {
         let caller = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        let powerful = p.powerful;
-        let pen = p.pen;
+        let powerful = crate::names::Pen::new(&p.powerful).map_err(|e| e.to_string())?;
+        let pen = crate::names::Pen::new(&p.pen).map_err(|e| e.to_string())?;
         let secs = p.secs;
         let session = self
             .with_store("sudo_pass", move |s| {
@@ -235,11 +239,16 @@ impl MemoryServer {
         Parameters(p): Parameters<SudoReleaseParams>,
     ) -> std::result::Result<String, String> {
         let caller = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        let powerful = p.powerful;
-        let target = p.pen;
+        let powerful = crate::names::Pen::new(&p.powerful).map_err(|e| e.to_string())?;
+        let target = p
+            .pen
+            .as_deref()
+            .map(crate::names::Pen::new)
+            .transpose()
+            .map_err(|e| e.to_string())?;
         let killed = self
             .with_store("sudo_release", move |s| {
-                s.sudo_release_of(&caller, target.as_deref(), &powerful)
+                s.sudo_release_of(&caller, target.as_ref(), &powerful)
             })
             .await?;
         tracing::info!(tool = "sudo_release", killed, "authority released");
@@ -264,9 +273,14 @@ impl MemoryServer {
         _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<SudoSessionsParams>,
     ) -> std::result::Result<String, String> {
-        let pen = p.pen;
+        let pen = p
+            .pen
+            .as_deref()
+            .map(crate::names::Pen::new)
+            .transpose()
+            .map_err(|e| e.to_string())?;
         let sessions = self
-            .with_store("sudo_sessions", move |s| s.sudo_sessions(pen.as_deref()))
+            .with_store("sudo_sessions", move |s| s.sudo_sessions(pen.as_ref()))
             .await?;
         Ok(json_ok(
             serde_json::to_value(&sessions).map_err(|e| e.to_string())?,

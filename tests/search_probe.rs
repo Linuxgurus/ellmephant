@@ -80,7 +80,7 @@ const PROBES: [(&str, &str); 20] = [
 
 fn mem(key: &str) -> Memory {
     Memory {
-        key: key.to_string(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
         title: key.to_string(),
         body: format!("prose about {key}"),
         ..Default::default()

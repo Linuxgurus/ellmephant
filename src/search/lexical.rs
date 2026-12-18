@@ -47,7 +47,7 @@ impl Matcher {
     }
 
     pub fn hits(&self, mem: &Memory) -> bool {
-        [&mem.key, &mem.title, &mem.body]
+        [mem.key.as_str(), mem.title.as_str(), mem.body.as_str()]
             .into_iter()
             .any(|field| self.matches(field))
     }
@@ -59,7 +59,7 @@ mod tests {
 
     fn mem(key: &str, title: &str, body: &str) -> Memory {
         Memory {
-            key: key.to_string(),
+            key: crate::names::Key::slug(key),
             title: title.to_string(),
             body: body.to_string(),
             ..Default::default()
@@ -71,7 +71,12 @@ mod tests {
         let m = Matcher::new("LOCALHOST:8888", MatchMode::Literal).unwrap();
         assert!(m.hits(&mem("k", "t", "bound to localhost:8888")));
         assert!(m.hits(&mem("k", "localhost:8888 notes", "b")));
-        assert!(m.hits(&mem("localhost:8888", "t", "b")));
+        assert!(
+            Matcher::new("LOCALHOST-8888", MatchMode::Literal)
+                .unwrap()
+                .hits(&mem("localhost-8888", "t", "b")),
+            "a key is a slug, so its own characters are searchable"
+        );
         assert!(!m.hits(&mem("k", "t", "nothing here")));
     }
 

@@ -5,14 +5,15 @@ use super::Channel;
 use super::values::{Gate, MemberState, Membership};
 use super::{channel_row, keeper};
 use crate::error::{Error, Result};
+use crate::names::{ChannelKey, Pen};
 use crate::store::pen;
 
 const MIN_KEEP_SECS: i64 = 3600;
 
 pub fn set_retention(
     conn: &Connection,
-    pen: &str,
-    channel: &str,
+    pen: &Pen,
+    channel: &ChannelKey,
     keep_secs: i64,
 ) -> Result<Channel> {
     if keep_secs < 0 {
@@ -54,40 +55,21 @@ pub fn set_retention(
 #[derive(Debug, Clone, Serialize)]
 pub struct Event {
     pub at: String,
-    pub pen: Option<String>,
+    pub pen: Option<Pen>,
     pub action: String,
     pub was: Option<String>,
     pub now: Option<String>,
 }
 
-fn valid_key(key: &str) -> Result<String> {
-    let key = key.trim().to_ascii_lowercase();
-    let ok = !key.is_empty()
-        && key.len() <= 48
-        && key
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
-        && key
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphanumeric());
-    if !ok {
-        return Err(Error::Invalid(format!(
-            "{key:?} is not a channel key: lowercase letters, digits, `_` and `-`, starting with a letter or digit"
-        )));
-    }
-    Ok(key)
-}
-
 pub fn create(
     conn: &Connection,
-    pen: &str,
-    key: &str,
+    pen: &Pen,
+    key: &ChannelKey,
     title: &str,
     members: &str,
     gate: &str,
 ) -> Result<Channel> {
-    let key = valid_key(key)?;
+    let key = key.clone();
     let title = title.trim();
     if title.is_empty() {
         return Err(Error::Invalid("a channel needs a title".into()));
@@ -133,7 +115,7 @@ pub fn create(
     channel_row(conn, &key)
 }
 
-pub fn set_gate(conn: &Connection, pen: &str, channel: &str, gate: &str) -> Result<Channel> {
+pub fn set_gate(conn: &Connection, pen: &Pen, channel: &ChannelKey, gate: &str) -> Result<Channel> {
     let gate = Gate::parse(gate)?;
     if !keeper(pen) {
         return Err(Error::Invalid(format!(
@@ -158,7 +140,7 @@ pub fn set_gate(conn: &Connection, pen: &str, channel: &str, gate: &str) -> Resu
     channel_row(conn, &row.key)
 }
 
-pub fn events(conn: &Connection, channel: &str) -> Result<Vec<Event>> {
+pub fn events(conn: &Connection, channel: &ChannelKey) -> Result<Vec<Event>> {
     let mut stmt = conn.prepare(
         "SELECT e.at, p.name, e.action, e.was, e.now
            FROM channel_event e LEFT JOIN pen p ON p.id = e.pen_id

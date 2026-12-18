@@ -9,6 +9,7 @@ use ellmephant::embed::HashEmbedder;
 use ellmephant::http::{HttpState, LockWatch};
 use ellmephant::mcp::{MemoryServer, http_router};
 use ellmephant::model::Spec;
+use ellmephant::names::{ChannelKey, Pen};
 use ellmephant::store::channel;
 use ellmephant::store::session::Session;
 use rmcp::ServiceExt;
@@ -21,6 +22,14 @@ const TOKEN: &str = "door";
 const PEN: &str = "tester";
 const SENDER: &str = "james";
 const CHANNEL: &str = "ops_team";
+
+fn pen(name: &str) -> Pen {
+    Pen::new(name).unwrap()
+}
+
+fn channel_key(name: &str) -> ChannelKey {
+    ChannelKey::new(name).unwrap()
+}
 
 fn session(dir: &std::path::Path) -> Session {
     let paths = Paths::from_root(dir);
@@ -48,7 +57,8 @@ fn gated_channel(dir: &std::path::Path) -> String {
         )
         .expect("seed pen");
     }
-    let secret = ellmephant::store::credential::issue(&conn, PEN, None).expect("issue credential");
+    let secret =
+        ellmephant::store::credential::issue(&conn, &pen(PEN), None).expect("issue credential");
 
     conn.execute(
         "UPDATE channel
@@ -58,11 +68,30 @@ fn gated_channel(dir: &std::path::Path) -> String {
         [CHANNEL],
     )
     .expect("set policy");
-    channel::invite(&conn, SENDER, SENDER, CHANNEL).expect("sender is a member");
-    channel::invite(&conn, SENDER, PEN, CHANNEL).expect("invite the caller");
-    channel::send(&conn, SENDER, CHANNEL, "we are rolling", None).expect("send");
-    channel::present(&conn, PEN, None).expect("present");
-    channel::gate(&conn, PEN, channel::Class::Record).expect_err("the gate is closed");
+    channel::invite(
+        &conn,
+        &pen(SENDER),
+        &pen(SENDER),
+        &ChannelKey::new(&channel_key(CHANNEL)).unwrap(),
+    )
+    .expect("sender is a member");
+    channel::invite(
+        &conn,
+        &pen(SENDER),
+        &pen(PEN),
+        &ChannelKey::new(&channel_key(CHANNEL)).unwrap(),
+    )
+    .expect("invite the caller");
+    channel::send(
+        &conn,
+        &pen(SENDER),
+        &ChannelKey::new(&channel_key(CHANNEL)).unwrap(),
+        "we are rolling",
+        None,
+    )
+    .expect("send");
+    channel::present(&conn, &pen(PEN), None).expect("present");
+    channel::gate(&conn, &pen(PEN), channel::Class::Record).expect_err("the gate is closed");
     secret
 }
 
@@ -218,9 +247,15 @@ async fn fetching_releases_the_gate_on_both_doors() {
     {
         let paths = Paths::from_root(dir.path());
         let conn = db::open(&paths).expect("open");
-        let got = channel::fetch(&conn, PEN, Some(CHANNEL), 50).expect("fetch");
+        let got = channel::fetch(
+            &conn,
+            &pen(PEN),
+            Some(&ChannelKey::new(&channel_key(CHANNEL)).unwrap()),
+            50,
+        )
+        .expect("fetch");
         assert!(!got.is_empty(), "there was a message to read");
-        channel::gate(&conn, PEN, channel::Class::Record).expect("reading releases it");
+        channel::gate(&conn, &pen(PEN), channel::Class::Record).expect("reading releases it");
     }
 
     let (app, mcp) = doors(dir.path());

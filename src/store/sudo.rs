@@ -1,14 +1,15 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{Error, Result};
+use crate::names::Pen;
 
 use super::pen;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Session {
     pub id: i64,
-    pub powerful: String,
-    pub weak: String,
+    pub powerful: Pen,
+    pub weak: Pen,
     pub expires_at: String,
     pub via: Option<i64>,
     pub source: String,
@@ -18,8 +19,8 @@ pub const MAX_DURATION_SECS: i64 = 86_400;
 
 pub fn grant(
     conn: &Connection,
-    powerful: &str,
-    weak: &str,
+    powerful: &Pen,
+    weak: &Pen,
     max_duration_secs: i64,
     source: &str,
 ) -> Result<()> {
@@ -42,7 +43,7 @@ pub fn grant(
     Ok(())
 }
 
-pub fn revoke(conn: &Connection, powerful: &str, weak: &str) -> Result<usize> {
+pub fn revoke(conn: &Connection, powerful: &Pen, weak: &Pen) -> Result<usize> {
     let (p, w) = (pen::require(conn, powerful)?, pen::require(conn, weak)?);
     let tx = conn.unchecked_transaction()?;
     let killed = tx.execute(
@@ -57,8 +58,8 @@ pub fn revoke(conn: &Connection, powerful: &str, weak: &str) -> Result<usize> {
     Ok(killed)
 }
 
-pub fn lend(conn: &Connection, powerful: &str, weak: &str, secs: i64) -> Result<Session> {
-    if powerful.eq_ignore_ascii_case(weak) {
+pub fn lend(conn: &Connection, powerful: &Pen, weak: &Pen, secs: i64) -> Result<Session> {
+    if powerful.is(weak.as_str()) {
         return Err(Error::Invalid(format!(
             "{powerful} cannot lend to itself: its own authority is not borrowed, it is had"
         )));
@@ -110,15 +111,15 @@ pub fn lend(conn: &Connection, powerful: &str, weak: &str, secs: i64) -> Result<
     )?;
     Ok(Session {
         id,
-        powerful: powerful.to_string(),
-        weak: weak.to_string(),
+        powerful: powerful.clone(),
+        weak: weak.clone(),
         expires_at,
         via: None,
         source: "lend".to_string(),
     })
 }
 
-pub fn sudo(conn: &Connection, weak: &str, powerful: &str, secs: i64) -> Result<Session> {
+pub fn sudo(conn: &Connection, weak: &Pen, powerful: &Pen, secs: i64) -> Result<Session> {
     if weak == powerful {
         return Err(Error::Invalid(format!("{weak} cannot sudo to itself")));
     }
@@ -183,15 +184,15 @@ pub fn sudo(conn: &Connection, weak: &str, powerful: &str, secs: i64) -> Result<
     )?;
     Ok(Session {
         id,
-        powerful: powerful.to_string(),
-        weak: weak.to_string(),
+        powerful: powerful.clone(),
+        weak: weak.clone(),
         expires_at,
         via: None,
         source: "policy".to_string(),
     })
 }
 
-pub fn pass(conn: &Connection, weak: &str, powerful: &str, to: &str, secs: i64) -> Result<Session> {
+pub fn pass(conn: &Connection, weak: &Pen, powerful: &Pen, to: &Pen, secs: i64) -> Result<Session> {
     let parent = live(conn, weak, powerful)?.ok_or_else(|| {
         Error::Invalid(format!(
             "{weak} holds no live {powerful} session to pass: a borrow cannot be lent by one who is not holding it"
@@ -238,15 +239,15 @@ pub fn pass(conn: &Connection, weak: &str, powerful: &str, to: &str, secs: i64) 
     )?;
     Ok(Session {
         id,
-        powerful: powerful.to_string(),
-        weak: to.to_string(),
+        powerful: powerful.clone(),
+        weak: to.clone(),
         expires_at,
         via: Some(parent.id),
         source: parent.source,
     })
 }
 
-pub fn live(conn: &Connection, weak: &str, powerful: &str) -> Result<Option<Session>> {
+pub fn live(conn: &Connection, weak: &Pen, powerful: &Pen) -> Result<Option<Session>> {
     let Ok(w) = pen::require(conn, weak) else {
         return Ok(None);
     };
@@ -262,8 +263,8 @@ pub fn live(conn: &Connection, weak: &str, powerful: &str) -> Result<Option<Sess
             |r| {
                 Ok(Session {
                     id: r.get(0)?,
-                    powerful: powerful.to_string(),
-                    weak: weak.to_string(),
+                    powerful: powerful.clone(),
+                    weak: weak.clone(),
                     expires_at: r.get(1)?,
                     via: r.get(2)?,
                     source: r.get(3)?,
@@ -273,7 +274,7 @@ pub fn live(conn: &Connection, weak: &str, powerful: &str) -> Result<Option<Sess
         .optional()?)
 }
 
-pub fn release_by(conn: &Connection, caller: &str, weak: &str, powerful: &str) -> Result<usize> {
+pub fn release_by(conn: &Connection, caller: &Pen, weak: &Pen, powerful: &Pen) -> Result<usize> {
     let caller_id = pen::require(conn, caller)?;
     let weak_id = pen::require(conn, weak)?;
     if caller_id != weak_id && !pen::PenTree::new(conn).is_below(caller_id, weak_id)? {
@@ -284,7 +285,7 @@ pub fn release_by(conn: &Connection, caller: &str, weak: &str, powerful: &str) -
     release(conn, weak, powerful)
 }
 
-pub fn release(conn: &Connection, weak: &str, powerful: &str) -> Result<usize> {
+pub fn release(conn: &Connection, weak: &Pen, powerful: &Pen) -> Result<usize> {
     let w = pen::require(conn, weak)?;
     let p = pen::require(conn, powerful)?;
     let tx = conn.unchecked_transaction()?;
@@ -301,7 +302,7 @@ pub fn release(conn: &Connection, weak: &str, powerful: &str) -> Result<usize> {
     Ok(killed)
 }
 
-pub fn release_all(conn: &Connection, weak: &str) -> Result<usize> {
+pub fn release_all(conn: &Connection, weak: &Pen) -> Result<usize> {
     let w = pen::require(conn, weak)?;
     let tx = conn.unchecked_transaction()?;
     let killed = tx.execute(
@@ -317,7 +318,7 @@ pub fn release_all(conn: &Connection, weak: &str) -> Result<usize> {
     Ok(killed)
 }
 
-pub fn held(conn: &Connection, weak: &str) -> Result<Vec<Session>> {
+pub fn held(conn: &Connection, weak: &Pen) -> Result<Vec<Session>> {
     let Ok(w) = pen::require(conn, weak) else {
         return Ok(Vec::new());
     };
@@ -331,7 +332,7 @@ pub fn held(conn: &Connection, weak: &str) -> Result<Vec<Session>> {
         Ok(Session {
             id: r.get(0)?,
             powerful: r.get(1)?,
-            weak: weak.to_string(),
+            weak: weak.clone(),
             expires_at: r.get(2)?,
             via: r.get(3)?,
             source: r.get(4)?,
@@ -341,7 +342,7 @@ pub fn held(conn: &Connection, weak: &str) -> Result<Vec<Session>> {
         .map_err(Into::into)
 }
 
-pub fn reachable(conn: &Connection, weak: &str) -> Result<Vec<(i64, String, String)>> {
+pub fn reachable(conn: &Connection, weak: &Pen) -> Result<Vec<(i64, Pen, String)>> {
     let mut out = Vec::new();
     for s in held(conn, weak)? {
         let pid = match pen::row(conn, &s.powerful) {
@@ -365,7 +366,7 @@ pub fn reachable(conn: &Connection, weak: &str) -> Result<Vec<(i64, String, Stri
     Ok(out)
 }
 
-pub fn live_sessions(conn: &Connection, weak: Option<&str>) -> Result<Vec<Session>> {
+pub fn live_sessions(conn: &Connection, weak: Option<&Pen>) -> Result<Vec<Session>> {
     if let Some(w) = weak {
         return held(conn, w);
     }
@@ -402,7 +403,10 @@ pub fn load(conn: &Connection, spec: &str, source: &str) -> (usize, Vec<String>)
             rejected.push(format!("{entry}: expected `powerful>weak:seconds`"));
             continue;
         };
-        let (powerful, weak) = (powerful.trim(), weak.trim());
+        let (Ok(powerful), Ok(weak)) = (Pen::new(powerful), Pen::new(weak)) else {
+            rejected.push(format!("{entry}: malformed pen name"));
+            continue;
+        };
         let Ok(secs) = secs.trim().parse::<i64>() else {
             rejected.push(format!(
                 "{entry}: `{}` is not a number of seconds",
@@ -410,7 +414,7 @@ pub fn load(conn: &Connection, spec: &str, source: &str) -> (usize, Vec<String>)
             ));
             continue;
         };
-        match grant(conn, powerful, weak, secs, source) {
+        match grant(conn, &powerful, &weak, secs, source) {
             Ok(()) => loaded += 1,
             Err(e) => rejected.push(format!("{entry}: {e}")),
         }

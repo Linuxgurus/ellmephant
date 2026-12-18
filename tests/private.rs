@@ -1,5 +1,6 @@
 use ellmephant::config::Paths;
 use ellmephant::db;
+use ellmephant::names::{Key, Pen};
 use ellmephant::search::{self, Query};
 use ellmephant::store::audience::Reader;
 use ellmephant::{Result, store};
@@ -10,11 +11,11 @@ fn seeded(dir: &std::path::Path) -> rusqlite::Connection {
         &conn,
         &store::Patch {
             keep_until: None,
-            key: Some("open-note".into()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("open-note").unwrap()),
             title: Some("open note".into()),
             body: Some("public facts".into()),
-            acted_by: Some("stet".into()),
-            asserted_by: Some("stet".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
             ..Default::default()
         },
     )
@@ -23,11 +24,11 @@ fn seeded(dir: &std::path::Path) -> rusqlite::Connection {
         &conn,
         &store::Patch {
             keep_until: None,
-            key: Some("stets-note".into()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("stets-note").unwrap()),
             title: Some("stet's own".into()),
             body: Some("private facts".into()),
-            acted_by: Some("stet".into()),
-            asserted_by: Some("stet".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
             private: Some(true),
             ..Default::default()
         },
@@ -37,11 +38,11 @@ fn seeded(dir: &std::path::Path) -> rusqlite::Connection {
         &conn,
         &store::Patch {
             keep_until: None,
-            key: Some("points-at-it".into()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("points-at-it").unwrap()),
             title: Some("points".into()),
             body: Some("see [[stets-note]]".into()),
-            acted_by: Some("james".into()),
-            asserted_by: Some("james".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("james").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("james").unwrap()),
             ..Default::default()
         },
     )
@@ -72,7 +73,7 @@ fn a_private_write_needs_a_proven_pen() {
         &conn,
         &store::Patch {
             keep_until: None,
-            key: Some("nobody".into()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("nobody").unwrap()),
             title: Some("t".into()),
             body: Some("b".into()),
             private: Some(true),
@@ -125,10 +126,20 @@ fn search_shows_it_to_the_author_and_nobody_else() -> Result<()> {
         usage: false,
     };
 
-    let author = keys(&search::run(&conn, None, &Reader::pen("stet"), &q)?);
+    let author = keys(&search::run(
+        &conn,
+        None,
+        &Reader::pen(&ellmephant::names::Pen::new("stet").unwrap()),
+        &q,
+    )?);
     assert!(author.contains(&"stets-note".to_string()), "{author:?}");
 
-    let other = keys(&search::run(&conn, None, &Reader::pen("james"), &q)?);
+    let other = keys(&search::run(
+        &conn,
+        None,
+        &Reader::pen(&ellmephant::names::Pen::new("james").unwrap()),
+        &q,
+    )?);
     assert!(!other.contains(&"stets-note".to_string()), "{other:?}");
 
     let penless = keys(&search::run(&conn, None, &Reader::anonymous(), &q)?);
@@ -144,8 +155,8 @@ fn a_tag_filter_does_not_answer_questions_about_hidden_rows() -> Result<()> {
         &conn,
         &store::Patch {
             keep_until: None,
-            key: Some("stets-note".into()),
-            acted_by: Some("stet".into()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("stets-note").unwrap()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
             tags: Some(vec!["private-topic".into()]),
             ..Default::default()
         },
@@ -184,7 +195,12 @@ fn a_tag_filter_does_not_answer_questions_about_hidden_rows() -> Result<()> {
         min_age_days: None,
         usage: false,
     };
-    let peek = search::run(&conn, None, &Reader::pen("james"), &q)?;
+    let peek = search::run(
+        &conn,
+        None,
+        &Reader::pen(&ellmephant::names::Pen::new("james").unwrap()),
+        &q,
+    )?;
     assert!(
         peek.hits.is_empty(),
         "a filter must not confirm it: {peek:?}"
@@ -197,17 +213,25 @@ fn backlinks_and_history_do_not_name_it() -> Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let conn = seeded(dir.path());
 
-    let others = store::links::backlinks(&conn, "stets-note", &Reader::pen("james"))?;
+    let others = store::links::backlinks(
+        &conn,
+        &Key::new("stets-note").unwrap(),
+        &Reader::pen(&ellmephant::names::Pen::new("james").unwrap()),
+    )?;
     assert!(others.is_empty(), "{others:?}");
-    let mine = store::links::backlinks(&conn, "stets-note", &Reader::pen("stet"))?;
+    let mine = store::links::backlinks(
+        &conn,
+        &Key::new("stets-note").unwrap(),
+        &Reader::pen(&ellmephant::names::Pen::new("stet").unwrap()),
+    )?;
     assert_eq!(mine.len(), 1, "{mine:?}");
 
     store::merge(
         &conn,
         &store::Patch {
             keep_until: None,
-            key: Some("stets-note".into()),
-            acted_by: Some("stet".into()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("stets-note").unwrap()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
             body: Some("private facts, revised".into()),
             ..Default::default()
         },
@@ -221,8 +245,14 @@ fn backlinks_and_history_do_not_name_it() -> Result<()> {
 fn stats_counts_only_what_the_reader_may_see() -> Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let conn = seeded(dir.path());
-    let all = store::stats::compute(&conn, &Reader::pen("stet"))?;
-    let some = store::stats::compute(&conn, &Reader::pen("james"))?;
+    let all = store::stats::compute(
+        &conn,
+        &Reader::pen(&ellmephant::names::Pen::new("stet").unwrap()),
+    )?;
+    let some = store::stats::compute(
+        &conn,
+        &Reader::pen(&ellmephant::names::Pen::new("james").unwrap()),
+    )?;
     let none = store::stats::compute(&conn, &Reader::anonymous())?;
     assert_eq!(all.memories, 3);
     assert_eq!(some.memories, 2, "another pen must not count it");
@@ -242,10 +272,10 @@ fn another_pen_cannot_publish_what_it_cannot_read() -> Result<()> {
         &conn,
         &store::Patch {
             keep_until: None,
-            key: Some("stets-note".into()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("stets-note").unwrap()),
             private: Some(false),
-            acted_by: Some("james".into()),
-            asserted_by: Some("james".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("james").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("james").unwrap()),
             ..Default::default()
         },
     )
@@ -279,14 +309,14 @@ fn project_preload_omits_what_the_reader_cannot_see() -> Result<()> {
         &conn,
         "prj",
         store::project::Hydrate::None,
-        &Reader::pen("stet"),
+        &Reader::pen(&ellmephant::names::Pen::new("stet").unwrap()),
     )?;
     assert_eq!(mine.len(), 2);
     let theirs = store::project::preload(
         &conn,
         "prj",
         store::project::Hydrate::None,
-        &Reader::pen("james"),
+        &Reader::pen(&ellmephant::names::Pen::new("james").unwrap()),
     )?;
     assert_eq!(theirs.len(), 1, "the private entry is absent, not null");
     assert_eq!(theirs[0].key, "open-note");
@@ -347,29 +377,33 @@ fn an_ancestor_does_not_read_a_descendants_private_row_but_a_share_reaches() -> 
     let conn = seeded(dir.path());
     tree(&conn);
 
-    let parent = Reader::pen("james").in_tree(&conn);
+    let parent = Reader::pen(&ellmephant::names::Pen::new("james").unwrap()).in_tree(&conn);
     assert!(
-        !parent.sees("pen:stet"),
+        !parent.sees(&ellmephant::names::Audience::new("pen:stet").unwrap()),
         "an ancestor is not implied any more"
     );
     let hits = keys(&search::run(&conn, None, &parent, &all_q())?);
     assert!(!hits.contains(&"stets-note".to_string()), "{hits:?}");
 
-    let shared = Reader::pen("james").in_tree(&conn);
-    assert!(shared.sees("subtree:james"), "a share aimed at my branch");
+    let shared = Reader::pen(&ellmephant::names::Pen::new("james").unwrap()).in_tree(&conn);
     assert!(
-        !shared.sees("subtree:estate-other"),
+        shared.sees(&ellmephant::names::Audience::new("subtree:james").unwrap()),
+        "a share aimed at my branch"
+    );
+    assert!(
+        !shared.sees(&ellmephant::names::Audience::new("subtree:estate-other").unwrap()),
         "and only the addresses I actually hold"
     );
-    let sibling = Reader::pen("cline").in_tree(&conn);
+    let sibling = Reader::pen(&ellmephant::names::Pen::new("cline").unwrap()).in_tree(&conn);
     assert!(
-        !sibling.sees("subtree:stet"),
+        !sibling.sees(&ellmephant::names::Audience::new("subtree:stet").unwrap()),
         "another branch is another branch"
     );
 
-    let stranger = Reader::pen("estate-other").in_tree(&conn);
+    let stranger =
+        Reader::pen(&ellmephant::names::Pen::new("estate-other").unwrap()).in_tree(&conn);
     assert_eq!(stranger.down(), 0, "a pen with no row reaches nothing");
-    assert!(!stranger.sees("pen:stet"));
+    assert!(!stranger.sees(&ellmephant::names::Audience::new("pen:stet").unwrap()));
     Ok(())
 }
 
@@ -379,15 +413,18 @@ fn the_root_reads_everything_and_the_predicate_agrees_with_sees() -> Result<()> 
     let conn = seeded(dir.path());
     tree(&conn);
 
-    let root = Reader::pen("estate").as_root();
-    assert!(root.sees("pen:stet"), "the root reads every address");
-    assert!(root.sees("subtree:james,pen:hands"));
+    let root = Reader::pen(&ellmephant::names::Pen::new("estate").unwrap()).as_root();
+    assert!(
+        root.sees(&ellmephant::names::Audience::new("pen:stet").unwrap()),
+        "the root reads every address"
+    );
+    assert!(root.sees(&ellmephant::names::Audience::new("subtree:james,pen:hands").unwrap()));
     assert!(
         root.visible_ids(&conn)?.is_none(),
         "the root hides nothing, which `None` states the strong way"
     );
 
-    let james = Reader::pen("james").in_tree(&conn);
+    let james = Reader::pen(&ellmephant::names::Pen::new("james").unwrap()).in_tree(&conn);
     let hidden = james.visible_ids(&conn)?.expect("a pen hides a row or two");
     let id: i64 = conn.query_row("SELECT id FROM memory WHERE key = 'stets-note'", [], |r| {
         r.get(0)
@@ -397,7 +434,7 @@ fn the_root_reads_everything_and_the_predicate_agrees_with_sees() -> Result<()> 
         "the SQL side refuses what `sees` refuses"
     );
 
-    assert!(Reader::anonymous().sees("public"));
+    assert!(Reader::anonymous().sees(&ellmephant::names::Audience::new("public").unwrap()));
     Ok(())
 }
 
@@ -407,25 +444,28 @@ fn reading_a_descendants_private_row_is_recorded() -> Result<()> {
     let conn = seeded(dir.path());
     tree(&conn);
 
-    let parent = Reader::pen("james").in_tree(&conn);
+    let parent = Reader::pen(&ellmephant::names::Pen::new("james").unwrap()).in_tree(&conn);
     let _ = store::get(&conn, "stets-note")?;
     let hits = keys(&search::run(&conn, None, &parent, &all_q())?);
     drop(hits);
 
     assert!(
-        parent.crosses("subtree:james"),
+        parent.crosses(&ellmephant::names::Audience::new("subtree:james").unwrap()),
         "a share aimed at my branch is a boundary I cross"
     );
     assert!(
-        !Reader::pen("stet").crosses("pen:stet"),
+        !Reader::pen(&ellmephant::names::Pen::new("stet").unwrap())
+            .crosses(&ellmephant::names::Audience::new("pen:stet").unwrap()),
         "a pen does not cross its own boundary"
     );
     assert!(
-        !Reader::pen("cline").in_tree(&conn).crosses("pen:stet"),
+        !Reader::pen(&ellmephant::names::Pen::new("cline").unwrap())
+            .in_tree(&conn)
+            .crosses(&ellmephant::names::Audience::new("pen:stet").unwrap()),
         "a sibling crosses nothing"
     );
     assert!(
-        !parent.crosses("public"),
+        !parent.crosses(&ellmephant::names::Audience::new("public").unwrap()),
         "a public row is nobody's boundary"
     );
     Ok(())
@@ -439,14 +479,14 @@ fn a_recorded_boundary_read_says_who_and_which_row() -> Result<()> {
 
     store::audit::record(
         &conn,
-        "james",
-        Some("stets-note"),
+        &Pen::new("james").unwrap(),
+        Some(&Key::new("stets-note").unwrap()),
         store::audit::Why::Subtree,
         None,
     );
     store::audit::record(
         &conn,
-        "james",
+        &Pen::new("james").unwrap(),
         None,
         store::audit::Why::Search,
         Some("1 of 3 hit(s): stets-note"),
@@ -479,8 +519,8 @@ fn retention_runs_without_a_bell() -> Result<()> {
         let conn = db::open(&paths)?;
         store::audit::record(
             &conn,
-            "someone",
-            Some("a-key"),
+            &Pen::new("someone").unwrap(),
+            Some(&Key::new("a-key").unwrap()),
             store::audit::Why::Subtree,
             None,
         );

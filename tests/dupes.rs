@@ -9,7 +9,7 @@ use ellmephant::store::{Memory, dupes};
 
 fn memory(key: &str, title: &str, body: &str) -> Memory {
     Memory {
-        key: key.to_string(),
+        key: ellmephant::names::Key::new(key).unwrap(),
         title: title.to_string(),
         body: body.to_string(),
         ..Default::default()

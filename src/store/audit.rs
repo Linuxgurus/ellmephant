@@ -1,6 +1,7 @@
 use rusqlite::{Connection, params};
 
 use crate::error::Result;
+use crate::names::{Key, Pen};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Why {
@@ -21,7 +22,7 @@ impl Why {
     }
 }
 
-pub fn record(conn: &Connection, pen: &str, key: Option<&str>, why: Why, detail: Option<&str>) {
+pub fn record(conn: &Connection, pen: &Pen, key: Option<&Key>, why: Why, detail: Option<&str>) {
     let written = conn.execute(
         "INSERT INTO private_read (pen, key, reason, detail) VALUES (?1, ?2, ?3, ?4)",
         params![pen, key, why.as_str(), detail],
@@ -31,7 +32,7 @@ pub fn record(conn: &Connection, pen: &str, key: Option<&str>, why: Why, detail:
     }
 }
 
-pub type BoundaryRead = (String, String, Option<String>, String, Option<String>);
+pub type BoundaryRead = (String, Pen, Option<Key>, String, Option<String>);
 
 pub fn recent(conn: &Connection, limit: i64) -> Result<Vec<BoundaryRead>> {
     let mut stmt = conn.prepare(

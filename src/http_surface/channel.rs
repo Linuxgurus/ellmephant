@@ -1,7 +1,7 @@
 use super::*;
 
-pub(super) fn proven(caller: &crate::identity::Caller) -> Option<String> {
-    caller.proven().map(ToString::to_string)
+pub(super) fn proven(caller: &crate::identity::Caller) -> Option<crate::names::Pen> {
+    caller.proven().cloned()
 }
 
 pub async fn channel_list(
@@ -16,11 +16,11 @@ pub async fn channel_list(
     let out = server
         .with_read("channel_list", reader, move |s| {
             let channels = s.channels()?;
-            let unread = match caller.as_deref() {
+            let unread = match caller.as_ref() {
                 Some(p) => s.channel_unread(p)?,
                 None => Vec::new(),
             };
-            let breach = match caller.as_deref() {
+            let breach = match caller.as_ref() {
                 Some(p) => s.channel_breach(p)?,
                 None => None,
             };
@@ -79,7 +79,8 @@ pub async fn channel_history(
         .maybe("limit")
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(50);
-    let key = channel.clone();
+    let key =
+        crate::names::ChannelKey::new(&channel).map_err(|e| ApiError::bad(json, e.to_string()))?;
     match server
         .with_read("channel_history", reader_from(&caller), move |s| {
             s.channel_history(&key, since, limit)
@@ -180,7 +181,9 @@ pub async fn channel_send(
         ));
     };
     let reply_to = doc.get("reply_to").and_then(|v| v.as_i64());
-    let (who, chan) = (pen.clone(), channel.clone());
+    let chan =
+        crate::names::ChannelKey::new(&channel).map_err(|e| ApiError::bad(json, e.to_string()))?;
+    let who = pen.clone();
     match server
         .with_store("channel_send", move |s| {
             s.channel_send(&who, &chan, &text, reply_to)
@@ -214,12 +217,13 @@ pub async fn channel_fetch(
     let channel = doc
         .get("channel")
         .and_then(|v| v.as_str())
-        .map(ToString::to_string);
+        .map(|c| crate::names::ChannelKey::new(c).map_err(|e| ApiError::bad(json, e.to_string())))
+        .transpose()?;
     let limit = doc.get("limit").and_then(|v| v.as_i64()).unwrap_or(50);
     let who = pen.clone();
     match server
         .with_store("channel_fetch", move |s| {
-            s.channel_fetch(&who, channel.as_deref(), limit)
+            s.channel_fetch(&who, channel.as_ref(), limit)
         })
         .await
     {
@@ -317,7 +321,9 @@ async fn channel_membership(
     let json = Params::parse(raw.as_deref()).json();
     authorize(&state, &headers, json)?;
     let pen = proven_pen(&caller, json)?;
-    let (who, chan) = (pen.clone(), channel.clone());
+    let chan =
+        crate::names::ChannelKey::new(&channel).map_err(|e| ApiError::bad(json, e.to_string()))?;
+    let who = pen.clone();
     let Some(server) = state.server() else {
         return Err(ApiError::internal(json, "server not attached"));
     };
@@ -429,7 +435,8 @@ pub async fn channel_members(
 ) -> ApiResult<Response> {
     let json = Params::parse(raw.as_deref()).json();
     proven_pen(&caller, json)?;
-    let key = channel.clone();
+    let key =
+        crate::names::ChannelKey::new(&channel).map_err(|e| ApiError::bad(json, e.to_string()))?;
     match server
         .with_read("channel_members", reader_from(&caller), move |s| {
             s.channel_members(&key)
@@ -486,7 +493,9 @@ pub async fn channel_create(
     };
     let members = field("members").unwrap_or_else(|| "open".to_string());
     let gate = field("gate").unwrap_or_else(|| "none".to_string());
-    let (who, key, title2) = (pen.clone(), channel.clone(), title.clone());
+    let key =
+        crate::names::ChannelKey::new(&channel).map_err(|e| ApiError::bad(json, e.to_string()))?;
+    let (who, title2) = (pen.clone(), title.clone());
     match server
         .with_store("channel_create", move |s| {
             s.channel_create(&who, &key, &title2, &members, &gate)
@@ -534,7 +543,9 @@ pub async fn channel_set_gate(
             "`gate` is required",
         ));
     };
-    let (who, chan) = (pen.clone(), channel.clone());
+    let chan =
+        crate::names::ChannelKey::new(&channel).map_err(|e| ApiError::bad(json, e.to_string()))?;
+    let who = pen.clone();
     match server
         .with_store("channel_set_gate", move |s| {
             s.channel_set_gate(&who, &chan, &gate)
@@ -560,7 +571,8 @@ pub async fn channel_events(
 ) -> ApiResult<Response> {
     let json = Params::parse(raw.as_deref()).json();
     proven_pen(&caller, json)?;
-    let key = channel.clone();
+    let key =
+        crate::names::ChannelKey::new(&channel).map_err(|e| ApiError::bad(json, e.to_string()))?;
     match server
         .with_read("channel_events", reader_from(&caller), move |s| {
             s.channel_events(&key)
@@ -582,7 +594,7 @@ pub async fn channel_events(
                             format!(
                                 "{} {} {} {} -> {}",
                                 e.at,
-                                e.pen.clone().unwrap_or_else(|| "-".into()),
+                                e.pen.as_deref().unwrap_or("-"),
                                 e.action,
                                 e.was.clone().unwrap_or_else(|| "-".into()),
                                 e.now.clone().unwrap_or_else(|| "-".into())
@@ -621,7 +633,9 @@ pub async fn channel_set_retention(
             "`keep_secs` is required",
         ));
     };
-    let (who, chan) = (pen.clone(), channel.clone());
+    let chan =
+        crate::names::ChannelKey::new(&channel).map_err(|e| ApiError::bad(json, e.to_string()))?;
+    let who = pen.clone();
     match server
         .with_store("channel_set_retention", move |s| {
             s.channel_set_retention(&who, &chan, keep)
@@ -665,11 +679,11 @@ pub async fn channel_prune(
     let only = doc
         .get("channel")
         .and_then(|v| v.as_str())
-        .map(ToString::to_string);
-    let actor = crate::names::Pen::new(&caller).expect("proven pen");
+        .map(|c| crate::names::ChannelKey::new(c).map_err(|e| ApiError::bad(json, e.to_string())))
+        .transpose()?;
     match server
         .with_store("channel_prune", move |s| {
-            crate::ops::channel_prune(s, &actor, only.as_deref())
+            crate::ops::channel_prune(s, &caller, only.as_ref())
         })
         .await
     {
@@ -719,7 +733,10 @@ pub async fn channel_invite(
             "`pen` is required",
         ));
     };
-    let (who, chan, target) = (actor.clone(), channel.clone(), guest.clone());
+    let chan =
+        crate::names::ChannelKey::new(&channel).map_err(|e| ApiError::bad(json, e.to_string()))?;
+    let target = crate::names::Pen::new(&guest).map_err(|e| ApiError::bad(json, e.to_string()))?;
+    let who = actor.clone();
     match server
         .with_store("channel_invite", move |s| {
             s.channel_invite(&who, &target, &chan)

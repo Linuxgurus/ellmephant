@@ -1,5 +1,6 @@
 use super::Session;
 use crate::error::Result;
+use crate::names::{Audience, Pen};
 use crate::store::{self, config};
 
 impl Session {
@@ -13,7 +14,7 @@ impl Session {
 
     pub fn config_set(
         &self,
-        who: &str,
+        who: &Pen,
         key: &str,
         value: &str,
         source: Option<&str>,
@@ -24,7 +25,7 @@ impl Session {
         config::set(&self.conn, &reader, who, key, value, source)
     }
 
-    pub fn config_unset(&self, who: &str, key: &str) -> Result<Option<config::Item>> {
+    pub fn config_unset(&self, who: &Pen, key: &str) -> Result<Option<config::Item>> {
         let reader = store::audience::Reader::pen(who)
             .in_tree(&self.conn)
             .with_borrowed(&self.conn);
@@ -33,11 +34,11 @@ impl Session {
 
     pub fn config_define(
         &self,
-        who: &str,
+        who: &Pen,
         key: &str,
         value: &str,
-        set_audience: &str,
-        read_audience: &str,
+        set_audience: &Audience,
+        read_audience: &Audience,
         source: &str,
     ) -> Result<config::Item> {
         let reader = store::audience::Reader::pen(who)

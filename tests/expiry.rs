@@ -1,3 +1,4 @@
+use ellmephant::names::{Key, Pen};
 mod common;
 
 use common::temp_store;
@@ -16,11 +17,11 @@ const FUTURE: &str = "2999-01-01 00:00:00";
 
 fn memory(key: &str, body: &str, keep_until: Option<&str>) -> Memory {
     Memory {
-        key: key.to_string(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
         title: key.to_string(),
         body: body.to_string(),
-        asserted_by: Some("stet".to_string()),
-        audience: "public".to_string(),
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+        audience: TryInto::<ellmephant::names::Audience>::try_into("public").unwrap(),
         keep_until: keep_until.map(str::to_string),
         ..Default::default()
     }
@@ -86,14 +87,17 @@ fn an_expired_row_is_absent_at_the_instant_not_at_the_sweep() -> Result<()> {
     drop(conn);
     let session = session(&paths);
     assert!(
-        matches!(session.fetch("doomed"), Err(Error::NotFound(_))),
+        matches!(
+            session.fetch(&Key::new("doomed").unwrap()),
+            Err(Error::NotFound(_))
+        ),
         "memory_get answers NotFound"
     );
     assert!(
-        session.version("doomed", 1).is_err(),
+        session.version(&Key::new("doomed").unwrap(), 1).is_err(),
         "a past version is not a loophole"
     );
-    assert_eq!(session.fetch("keeper")?.key, "keeper");
+    assert_eq!(session.fetch(&Key::new("keeper").unwrap())?.key, "keeper");
 
     let conn = db::open(&paths)?;
     assert_eq!(
@@ -145,9 +149,9 @@ fn the_deadline_rides_in_the_version_and_extending_is_re_asserting() -> Result<(
     store::merge(
         &conn,
         &Patch {
-            key: Some("row".into()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("row").unwrap()),
             body: Some("second".into()),
-            acted_by: Some("stet".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
             keep_until: None,
             ..Default::default()
         },
@@ -170,8 +174,8 @@ fn the_deadline_rides_in_the_version_and_extending_is_re_asserting() -> Result<(
     store::merge(
         &conn,
         &Patch {
-            key: Some("row".into()),
-            acted_by: Some("stet".into()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("row").unwrap()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
             keep_until: Some("2999-02-01 00:00:00".into()),
             ..Default::default()
         },
@@ -188,8 +192,8 @@ fn the_deadline_rides_in_the_version_and_extending_is_re_asserting() -> Result<(
     let bare = store::merge(
         &conn,
         &Patch {
-            key: Some("row".into()),
-            acted_by: Some("stet".into()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("row").unwrap()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
             keep_until: Some("2999-02-02".into()),
             ..Default::default()
         },
@@ -214,7 +218,12 @@ fn a_merge_or_fold_takes_the_earlier_deadline() -> Result<()> {
     );
     seed(&conn, &embedder, &memory("permanent", "line two", None));
 
-    store::links::merge_into(&conn, "short", "permanent", Some("stet"))?;
+    store::links::merge_into(
+        &conn,
+        &Key::new("short").unwrap(),
+        &Key::new("permanent").unwrap(),
+        Some(&Pen::new("stet").unwrap()),
+    )?;
     assert_eq!(
         store::get(&conn, "permanent")?
             .expect("survivor")
@@ -236,10 +245,10 @@ fn a_write_after_the_deadline_starts_a_new_row_with_no_history() -> Result<()> {
     store::merge(
         &conn,
         &Patch {
-            key: Some("row".into()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("row").unwrap()),
             title: Some("row".into()),
             body: Some("the new text".into()),
-            acted_by: Some("stet".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
             ..Default::default()
         },
     )?;

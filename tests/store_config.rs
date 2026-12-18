@@ -19,7 +19,8 @@ fn tree(conn: &rusqlite::Connection) {
 }
 
 fn reader(conn: &rusqlite::Connection, name: &str) -> Reader {
-    Reader::pen(name).in_tree(conn).with_borrowed(conn)
+    let pen = ellmephant::names::Pen::new(name).unwrap();
+    Reader::pen(&pen).in_tree(conn).with_borrowed(conn)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -33,15 +34,18 @@ fn define(
     read_audience: &str,
     source: &str,
 ) -> ellmephant::error::Result<config::Item> {
+    let who = who.map(ellmephant::names::Pen::new).transpose()?;
+    let set_audience = ellmephant::names::Audience::new(set_audience)?;
+    let read_audience = ellmephant::names::Audience::new(read_audience)?;
     config::define(
         conn,
         reader,
         config::ConfigSpec {
-            who,
+            who: who.as_ref(),
             key,
             value,
-            set_audience,
-            read_audience,
+            set_audience: &set_audience,
+            read_audience: &read_audience,
             source,
         },
     )
@@ -115,7 +119,7 @@ fn set_is_gated_by_the_written_audience() {
     let err = config::set(
         &conn,
         &reader(&conn, "stet"),
-        "stet",
+        &ellmephant::names::Pen::new("stet").unwrap(),
         "recess_daily_grant",
         "9h",
         None,
@@ -126,7 +130,7 @@ fn set_is_gated_by_the_written_audience() {
     let changed = config::set(
         &conn,
         &reader(&conn, "james"),
-        "james",
+        &ellmephant::names::Pen::new("james").unwrap(),
         "recess_daily_grant",
         "90m",
         Some("James adjusted it"),
@@ -257,7 +261,15 @@ fn write_implies_read_the_setter_is_told_what_it_wrote() {
         "the reader boundary holds for a pen that is not a reader"
     );
 
-    let written = config::set(&conn, &stet, "stet", "maintained", "new", None).unwrap();
+    let written = config::set(
+        &conn,
+        &stet,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "maintained",
+        "new",
+        None,
+    )
+    .unwrap();
     assert_eq!(written.value, "new", "a writer learns the value it wrote");
     assert_eq!(
         written.read_audience, "pen:james",
@@ -278,7 +290,7 @@ fn set_cannot_invent_an_item() {
     let err = config::set(
         &conn,
         &Reader::everything(),
-        "james",
+        &ellmephant::names::Pen::new("james").unwrap(),
         "never-defined",
         "v",
         None,
@@ -308,7 +320,7 @@ fn unset_removes_the_row_and_the_absence_is_the_requested_state() {
     let removed = config::unset(
         &conn,
         &reader(&conn, "james"),
-        "james",
+        &ellmephant::names::Pen::new("james").unwrap(),
         "recess_daily_grant",
     )
     .expect("the writer may retire its own item")
@@ -331,7 +343,7 @@ fn unset_removes_the_row_and_the_absence_is_the_requested_state() {
         config::unset(
             &conn,
             &reader(&conn, "james"),
-            "james",
+            &ellmephant::names::Pen::new("james").unwrap(),
             "recess_daily_grant"
         )
         .unwrap()
@@ -358,8 +370,13 @@ fn unset_is_gated_by_the_written_audience() {
     )
     .unwrap();
 
-    let err = config::unset(&conn, &reader(&conn, "stet"), "stet", "recess_daily_grant")
-        .expect_err("reading a grant is not a licence to remove it");
+    let err = config::unset(
+        &conn,
+        &reader(&conn, "stet"),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "recess_daily_grant",
+    )
+    .expect_err("reading a grant is not a licence to remove it");
     assert!(format!("{err}").contains("may not unset"), "{err}");
     assert!(
         config::get(&conn, &reader(&conn, "stet"), "recess_daily_grant")
@@ -390,7 +407,7 @@ fn a_subtree_grant_can_be_withdrawn_by_the_subtree_it_addresses() {
     let removed = config::unset(
         &conn,
         &reader(&conn, "stet/hand"),
-        "stet/hand",
+        &ellmephant::names::Pen::new("stet/hand").unwrap(),
         "hand_policy",
     )
     .expect("a subtree grant is the widest write boundary, and removal follows the same gate")
@@ -422,9 +439,14 @@ fn key_folding_applies_to_unset_as_to_get() {
     .unwrap();
 
     assert!(
-        config::unset(&conn, &Reader::everything(), "estate", "recess_daily_time")
-            .unwrap()
-            .is_some(),
+        config::unset(
+            &conn,
+            &Reader::everything(),
+            &ellmephant::names::Pen::new("estate").unwrap(),
+            "recess_daily_time"
+        )
+        .unwrap()
+        .is_some(),
         "a key is an address: the fold that finds it also removes it"
     );
 }
@@ -517,7 +539,7 @@ fn unset_leaves_a_durable_record_of_what_it_removed_without_the_value() {
     let removed = config::unset(
         &conn,
         &reader(&conn, "james"),
-        "james",
+        &ellmephant::names::Pen::new("james").unwrap(),
         "recess_daily_grant",
     )
     .unwrap()
@@ -578,7 +600,13 @@ fn unset_releases_the_key_name_to_whoever_defines_it_next() {
         "James owns this row",
     )
     .unwrap();
-    config::unset(&conn, &reader(&conn, "james"), "james", "hand_policy").unwrap();
+    config::unset(
+        &conn,
+        &reader(&conn, "james"),
+        &ellmephant::names::Pen::new("james").unwrap(),
+        "hand_policy",
+    )
+    .unwrap();
 
     let reclaimed = define(
         &conn,
@@ -613,16 +641,28 @@ fn all_three_write_verbs_share_one_authorization_gate() {
     .unwrap();
 
     let stet = reader(&conn, "stet");
-    let set_err = config::set(&conn, &stet, "stet", "guarded", "v2", None)
-        .expect_err("set is gated by set_audience");
+    let set_err = config::set(
+        &conn,
+        &stet,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "guarded",
+        "v2",
+        None,
+    )
+    .expect_err("set is gated by set_audience");
     assert!(
         format!("{set_err}")
             .contains("stet may not set `guarded`: its `set_audience` is `pen:james`"),
         "{set_err}"
     );
 
-    let unset_err = config::unset(&conn, &stet, "stet", "guarded")
-        .expect_err("unset is gated by the same set_audience");
+    let unset_err = config::unset(
+        &conn,
+        &stet,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "guarded",
+    )
+    .expect_err("unset is gated by the same set_audience");
     assert!(
         format!("{unset_err}")
             .contains("stet may not unset `guarded`: its `set_audience` is `pen:james`"),

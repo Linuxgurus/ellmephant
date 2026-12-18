@@ -4,6 +4,7 @@ use serde::Serialize;
 use super::delete::delete_rows;
 use super::write::may_read_audience;
 use crate::error::{Error, Result};
+use crate::names::{Audience, Key, Pen};
 use crate::store::{audience, pen, relation, sudo, version};
 
 pub(in crate::store) fn log_pen_event(
@@ -34,7 +35,7 @@ fn row_owner(conn: &Connection, key: &str) -> Result<Option<i64>> {
         .flatten())
 }
 
-fn row_audience(conn: &Connection, key: &str) -> Result<Option<String>> {
+fn row_audience(conn: &Connection, key: &str) -> Result<Option<Audience>> {
     Ok(conn
         .query_row(
             "SELECT audience FROM memory WHERE key = ?1",
@@ -44,8 +45,8 @@ fn row_audience(conn: &Connection, key: &str) -> Result<Option<String>> {
         .optional()?)
 }
 
-fn is_private_audience(audience: &str) -> bool {
-    audience != audience::PUBLIC
+fn is_private_audience(audience: &Audience) -> bool {
+    !audience.is_public()
 }
 
 /// The one place a row's owner is written and the change is entered in the pen ledger.
@@ -88,11 +89,11 @@ fn release_row(
     log_pen_event(conn, key, action, Some(pen_id), from, None, Some(detail))
 }
 
-pub fn adopt(conn: &Connection, key: &str, pen: &str, force: bool) -> Result<()> {
+pub fn adopt(conn: &Connection, key: &Key, pen: &Pen, force: bool) -> Result<()> {
     assign(conn, key, pen, pen, force)
 }
 
-pub fn assign(conn: &Connection, key: &str, actor: &str, to: &str, force: bool) -> Result<()> {
+pub fn assign(conn: &Connection, key: &Key, actor: &Pen, to: &Pen, force: bool) -> Result<()> {
     let audience = row_audience(conn, key)?.ok_or_else(|| Error::NotFound(key.to_string()))?;
     if !may_read_audience(conn, actor, &audience)? {
         return Err(Error::Invalid(format!(
@@ -108,7 +109,7 @@ pub fn assign(conn: &Connection, key: &str, actor: &str, to: &str, force: bool) 
         pen::id(conn, actor)?.ok_or_else(|| Error::Invalid(format!("no pen named {actor}")))?;
     let actor_owns = pen::owner(conn, Some(actor))?
         .ok_or_else(|| Error::Invalid(format!("no pen named {actor}")))?;
-    let root = crate::store::sudo::live(conn, actor, "estate")?.is_some();
+    let root = crate::store::sudo::live(conn, actor, &Pen::new("estate")?)?.is_some();
     let tree = pen::PenTree::new(conn);
     if actor_owns != to_id && !root && !tree.is_below(actor_id, to_id)? {
         return Err(Error::Invalid(format!(
@@ -140,7 +141,7 @@ pub fn assign(conn: &Connection, key: &str, actor: &str, to: &str, force: bool) 
     move_owner(conn, key, to_id, action, actor_id, from, None)
 }
 
-pub fn disclaim(conn: &Connection, key: &str, pen: &str, publish: bool) -> Result<()> {
+pub fn disclaim(conn: &Connection, key: &Key, pen: &Pen, publish: bool) -> Result<()> {
     let who = pen::id(conn, pen)?.ok_or_else(|| Error::Invalid(format!("no pen named {pen}")))?;
     let owner_id = row_owner(conn, key)?;
     let tree = pen::PenTree::new(conn);
@@ -155,15 +156,15 @@ pub fn disclaim(conn: &Connection, key: &str, pen: &str, publish: bool) -> Resul
     }
     let from = owner_id;
     let current_audience = row_audience(conn, key)?;
-    let was_private = current_audience.as_deref().is_some_and(is_private_audience);
+    let was_private = current_audience.as_ref().is_some_and(is_private_audience);
     if was_private && !publish {
         return Err(Error::Invalid(format!(
             "{key} is private; releasing it would publish another pen's words — pass publish=true to do that deliberately"
         )));
     }
     if was_private {
-        let audience = current_audience.as_deref().unwrap_or_default();
-        if !may_read_audience(conn, pen, audience)? {
+        let audience = current_audience.as_ref().cloned().unwrap_or_default();
+        if !may_read_audience(conn, pen, &audience)? {
             return Err(Error::Invalid(format!(
                 "{pen} cannot publish {key}: the row is addressed in a way that does not include \
                  {pen}, so releasing it would publish words it cannot read"
@@ -184,7 +185,7 @@ pub fn disclaim(conn: &Connection, key: &str, pen: &str, publish: bool) -> Resul
     )
 }
 
-pub fn transfer(conn: &Connection, key: &str, from: &str, to: &str) -> Result<()> {
+pub fn transfer(conn: &Connection, key: &Key, from: &Pen, to: &Pen) -> Result<()> {
     let from_id = pen::owner(conn, Some(from))?
         .ok_or_else(|| Error::Invalid(format!("no pen named {from}")))?;
     let to_id =
@@ -216,17 +217,17 @@ pub type PenEvent = (
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RetirePreview {
-    pub pen: String,
-    pub parent: Option<String>,
+    pub pen: Pen,
+    pub parent: Option<Pen>,
     pub rows: i64,
     pub private_rows: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Whois {
-    pub name: String,
+    pub name: Pen,
     pub kind: String,
-    pub parent: Option<String>,
+    pub parent: Option<Pen>,
     pub created: String,
     pub ceased: Option<String>,
     pub relation: Option<String>,
@@ -236,18 +237,17 @@ pub struct Whois {
 
 type PenFacts = (i64, String, String, Option<i64>, String, Option<String>);
 
-fn parent_name(conn: &Connection, parent_id: Option<i64>) -> Result<Option<String>> {
+fn parent_name(conn: &Connection, parent_id: Option<i64>) -> Result<Option<Pen>> {
     let Some(pid) = parent_id else {
         return Ok(None);
     };
-    Ok(Some(conn.query_row(
-        "SELECT name FROM pen WHERE id = ?1",
-        params![pid],
-        |r| r.get(0),
-    )?))
+    let name: String = conn.query_row("SELECT name FROM pen WHERE id = ?1", params![pid], |r| {
+        r.get(0)
+    })?;
+    Ok(Some(Pen::new(&name)?))
 }
 
-pub fn whois(conn: &Connection, viewer: &str, name: &str) -> Result<Whois> {
+pub fn whois(conn: &Connection, viewer: &Pen, name: &Pen) -> Result<Whois> {
     let row: Option<PenFacts> = conn
         .query_row(
             "SELECT id, name, kind, parent_id, created, ceased_at FROM pen WHERE lower(name) = lower(?1)",
@@ -267,6 +267,7 @@ pub fn whois(conn: &Connection, viewer: &str, name: &str) -> Result<Whois> {
     let Some((id, stored_name, kind, parent_id, created, ceased)) = row else {
         return Err(Error::Invalid(format!("no pen named {name}")));
     };
+    let stored_name = Pen::new(&stored_name)?;
     let tree = pen::PenTree::new(conn);
     let parent = parent_name(conn, parent_id)?;
     let owns: i64 = conn.query_row(
@@ -319,13 +320,13 @@ pub fn ensure_name_uniqueness(conn: &Connection) -> Result<()> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Minted {
-    pub name: String,
+    pub name: Pen,
     pub kind: String,
-    pub parent: String,
+    pub parent: Pen,
     pub secret: String,
 }
 
-pub fn mint(conn: &Connection, caller: &str, name: &str, kind: &str) -> Result<Minted> {
+pub fn mint(conn: &Connection, caller: &Pen, name: &Pen, kind: &str) -> Result<Minted> {
     if kind != "self" && kind != "finger" {
         return Err(Error::Invalid(format!(
             "kind must be `self` or `finger`, not `{kind}`"
@@ -341,11 +342,7 @@ pub fn mint(conn: &Connection, caller: &str, name: &str, kind: &str) -> Result<M
             "{caller} has been retired: a pen that has ceased cannot create pens"
         )));
     }
-    let name = name.trim();
-    if name.is_empty() {
-        return Err(Error::Invalid("a pen needs a name".into()));
-    }
-    if name.eq_ignore_ascii_case(crate::identity::ANONYMOUS) {
+    if name.is(crate::identity::ANONYMOUS) {
         return Err(Error::Invalid(format!(
             "`{name}` is reserved: it means NO currently existing pen, so it can never be one"
         )));
@@ -364,7 +361,7 @@ pub fn mint(conn: &Connection, caller: &str, name: &str, kind: &str) -> Result<M
             existing.name
         )));
     }
-    if name.contains(',') || name.chars().any(char::is_whitespace) {
+    if name.chars().any(char::is_whitespace) {
         return Err(Error::Invalid(format!(
             "{name} cannot be a pen name: audiences are `pen:<name>`, and a comma or a space cannot be \
              addressed"
@@ -378,15 +375,15 @@ pub fn mint(conn: &Connection, caller: &str, name: &str, kind: &str) -> Result<M
     let secret = crate::store::credential::issue(&tx, name, Some(caller))?;
     tx.commit()?;
     Ok(Minted {
-        name: name.to_string(),
+        name: Pen::new(name.as_str())?,
         kind: kind.to_string(),
-        parent: caller.to_string(),
+        parent: caller.clone(),
         secret,
     })
 }
 
-pub fn may_act_as(conn: &Connection, proven: &str, claimed: &str) -> Result<()> {
-    if proven.eq_ignore_ascii_case(claimed) {
+pub fn may_act_as(conn: &Connection, proven: &Pen, claimed: &Pen) -> Result<()> {
+    if proven.is(claimed.as_str()) {
         return Ok(());
     }
     let pen::Row {
@@ -426,7 +423,7 @@ pub fn may_act_as(conn: &Connection, proven: &str, claimed: &str) -> Result<()> 
     )))
 }
 
-pub fn retire_preview(conn: &Connection, pen: &str) -> Result<RetirePreview> {
+pub fn retire_preview(conn: &Connection, pen: &Pen) -> Result<RetirePreview> {
     let pen::Row {
         id,
         name: stored,
@@ -445,7 +442,7 @@ pub fn retire_preview(conn: &Connection, pen: &str) -> Result<RetirePreview> {
     )?;
 
     Ok(RetirePreview {
-        pen: stored,
+        pen: Pen::new(&stored)?,
         parent: parent_name(conn, parent_id)?,
         rows,
         private_rows,
@@ -471,7 +468,7 @@ impl RetireRowPolicy {
 
     /// Dispose of one row inside the retirement's transaction: `Rows::Delete` needs the caller's
     /// transaction because a nested one is a `BEGIN` inside a `BEGIN`.
-    fn dispose(&self, tx: &Transaction<'_>, pen_id: i64, key: &str) -> Result<()> {
+    fn dispose(&self, tx: &Transaction<'_>, pen_id: i64, key: &Key) -> Result<()> {
         match self.rows {
             Rows::Inherit => {
                 let to = self.parent.expect("inherit policy carries its parent");
@@ -491,7 +488,7 @@ impl RetireRowPolicy {
         self.dispose_history(tx, key)
     }
 
-    fn dispose_history(&self, tx: &Transaction<'_>, key: &str) -> Result<()> {
+    fn dispose_history(&self, tx: &Transaction<'_>, key: &Key) -> Result<()> {
         match self.history {
             History::Memorialize => Ok(()),
             History::Forget | History::Purge => {
@@ -516,8 +513,8 @@ struct RetireTarget {
 
 pub fn retire(
     conn: &Connection,
-    pen: &str,
-    caller: &str,
+    pen: &Pen,
+    caller: &Pen,
     rows: Rows,
     history: History,
 ) -> Result<RetirePreview> {
@@ -550,7 +547,7 @@ pub fn retire(
     Ok(preview)
 }
 
-fn authorize_retire(conn: &Connection, pen: &str, caller: &str) -> Result<RetireTarget> {
+fn authorize_retire(conn: &Connection, pen: &Pen, caller: &Pen) -> Result<RetireTarget> {
     let caller_id =
         pen::id(conn, caller)?.ok_or_else(|| Error::Invalid(format!("no pen named {caller}")))?;
     let pen::Row {
@@ -575,16 +572,16 @@ fn authorize_retire(conn: &Connection, pen: &str, caller: &str) -> Result<Retire
     Ok(RetireTarget { id, parent_id })
 }
 
-fn rows_owned_by(conn: &Connection, id: i64) -> Result<Vec<String>> {
+fn rows_owned_by(conn: &Connection, id: i64) -> Result<Vec<Key>> {
     let mut stmt = conn.prepare("SELECT key FROM memory WHERE owner = ?1 ORDER BY key")?;
     Ok(stmt
-        .query_map(params![id], |r| r.get(0))?
+        .query_map(params![id], |r| r.get::<_, Key>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-fn disclaim_on_retirement(conn: &Connection, id: i64, key: &str) -> Result<()> {
+fn disclaim_on_retirement(conn: &Connection, id: i64, key: &Key) -> Result<()> {
     let was_private = row_audience(conn, key)?
-        .as_deref()
+        .as_ref()
         .is_some_and(is_private_audience);
     release_row(
         conn,
@@ -600,7 +597,7 @@ fn disclaim_on_retirement(conn: &Connection, id: i64, key: &str) -> Result<()> {
     )
 }
 
-fn delete_on_retirement(tx: &Transaction<'_>, id: i64, key: &str) -> Result<()> {
+fn delete_on_retirement(tx: &Transaction<'_>, id: i64, key: &Key) -> Result<()> {
     log_pen_event(
         tx,
         key,

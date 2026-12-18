@@ -1,3 +1,4 @@
+use ellmephant::names::Pen;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -42,7 +43,8 @@ fn provision(dir: &std::path::Path) -> String {
         [PEN],
     )
     .expect("seed pen");
-    ellmephant::store::credential::issue(&conn, PEN, None).expect("issue credential")
+    ellmephant::store::credential::issue(&conn, &Pen::new(PEN).unwrap(), None)
+        .expect("issue credential")
 }
 
 fn doors(dir: &std::path::Path) -> (axum::Router, MemoryServer) {

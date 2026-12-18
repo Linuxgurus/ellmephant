@@ -136,7 +136,8 @@ impl MemoryServer {
 
     pub(crate) fn bump_visit(&self, key: &str) -> Option<i64> {
         let session = self.session.try_lock().ok()?;
-        session.record_visit(key).ok()
+        let key = crate::names::Key::new(key).ok()?;
+        session.record_visit(&key).ok()
     }
 }
 
@@ -345,7 +346,7 @@ impl MemoryServer {
 
 impl MemoryServer {
     pub async fn encode_now(&self, key: &str) -> crate::error::Result<bool> {
-        let key = key.to_string();
+        let key = crate::names::Key::new(key)?;
         self.with_store("memory_encode_now", move |s| s.encode_document(&key))
             .await
     }

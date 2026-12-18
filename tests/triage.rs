@@ -14,13 +14,22 @@ use rusqlite::Connection;
 const DIM: usize = 64;
 
 fn seed(conn: &Connection, key: &str, body: &str, audience: &str) {
+    let audience_value = if audience.is_empty() {
+        ellmephant::names::Audience::public()
+    } else {
+        ellmephant::names::Audience::new(audience).unwrap()
+    };
+    let pen_value = audience
+        .strip_prefix("pen:")
+        .map(|p| ellmephant::names::Pen::new(p).unwrap());
     let mem = Memory {
-        key: key.to_string(),
+        key: ellmephant::names::Key::new(key).unwrap(),
         title: key.to_string(),
         body: body.to_string(),
-        audience: audience.to_string(),
-        asserted_by: audience.strip_prefix("pen:").map(str::to_string),
-        owner: audience.strip_prefix("pen:").map(str::to_string),
+        audience: TryInto::<ellmephant::names::Audience>::try_into(audience_value).unwrap(),
+        asserted_by: (pen_value.clone())
+            .map(|v| TryInto::<ellmephant::names::Pen>::try_into(v).unwrap()),
+        owner: (pen_value).map(|v| TryInto::<ellmephant::names::Pen>::try_into(v).unwrap()),
         ..Default::default()
     };
     let embedder = HashEmbedder::new(DIM);
@@ -34,7 +43,10 @@ fn open() -> (tempfile::TempDir, Connection) {
 }
 
 fn judge(conn: &Connection, keys: &[&str], verdict: &str, note: Option<&str>) -> triage::Verdict {
-    let keys: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
+    let keys: Vec<ellmephant::names::Key> = keys
+        .iter()
+        .map(|k| ellmephant::names::Key::new(k).unwrap())
+        .collect();
     triage::record(
         conn,
         &Reader::everything(),
@@ -53,7 +65,13 @@ fn a_verdict_is_an_append_only_occurrence_keyed_on_both_hashes() {
     seed(&conn, "beta", "second text", "");
 
     let first = judge(&conn, &["alpha", "beta"], "leave", Some("deliberate split"));
-    assert_eq!(first.keys, ["alpha", "beta"]);
+    assert_eq!(
+        first.keys,
+        [
+            ellmephant::names::Key::new("alpha").unwrap(),
+            ellmephant::names::Key::new("beta").unwrap()
+        ]
+    );
     assert_eq!(first.asserted_by, "tester", "the proven pen is stamped");
     assert_eq!(first.verdict, "leave");
     assert_eq!(
@@ -86,7 +104,13 @@ fn pair_order_is_normalized_so_reversed_order_is_the_same_pair() {
 
     let first = judge(&conn, &["beta", "alpha"], "leave", None);
     let second = judge(&conn, &["alpha", "beta"], "split", None);
-    assert_eq!(first.keys, ["alpha", "beta"]);
+    assert_eq!(
+        first.keys,
+        [
+            ellmephant::names::Key::new("alpha").unwrap(),
+            ellmephant::names::Key::new("beta").unwrap()
+        ]
+    );
     assert_eq!(second.keys, ["alpha", "beta"]);
     let stored: Vec<(String, String)> = conn
         .prepare("SELECT key_a, key_b FROM memory_triage ORDER BY id")
@@ -167,19 +191,65 @@ fn invalid_verdicts_keys_and_missing_memories_are_refused() {
     seed(&conn, "alpha", "first text", "");
 
     let pen = Pen::new("tester").unwrap();
-    let keys = vec!["alpha".to_string(), "beta".to_string()];
-    let err = triage::record(&conn, &Reader::everything(), &pen, &keys, "leave", None)
-        .expect_err("missing memory");
+    let keys = vec![
+        ellmephant::names::Key::new("alpha").unwrap(),
+        ellmephant::names::Key::new("beta").unwrap(),
+    ];
+    let err = triage::record(
+        &conn,
+        &Reader::everything(),
+        &Pen::new(&pen).unwrap(),
+        &keys,
+        "leave",
+        None,
+    )
+    .expect_err("missing memory");
     assert!(format!("{err}").contains("no such memory: beta"), "{err}");
 
-    let keys = vec!["alpha".to_string(), "alpha".to_string()];
-    assert!(triage::record(&conn, &Reader::everything(), &pen, &keys, "leave", None).is_err());
+    let keys = vec![
+        ellmephant::names::Key::new("alpha").unwrap(),
+        ellmephant::names::Key::new("alpha").unwrap(),
+    ];
+    assert!(
+        triage::record(
+            &conn,
+            &Reader::everything(),
+            &Pen::new(&pen).unwrap(),
+            &keys,
+            "leave",
+            None
+        )
+        .is_err()
+    );
 
-    let keys = vec!["alpha".to_string()];
-    assert!(triage::record(&conn, &Reader::everything(), &pen, &keys, "leave", None).is_err());
+    let keys = vec![ellmephant::names::Key::new("alpha").unwrap()];
+    assert!(
+        triage::record(
+            &conn,
+            &Reader::everything(),
+            &Pen::new(&pen).unwrap(),
+            &keys,
+            "leave",
+            None
+        )
+        .is_err()
+    );
 
-    let keys = vec!["alpha".to_string(), "beta".to_string()];
-    assert!(triage::record(&conn, &Reader::everything(), &pen, &keys, "maybe", None).is_err());
+    let keys = vec![
+        ellmephant::names::Key::new("alpha").unwrap(),
+        ellmephant::names::Key::new("beta").unwrap(),
+    ];
+    assert!(
+        triage::record(
+            &conn,
+            &Reader::everything(),
+            &Pen::new(&pen).unwrap(),
+            &keys,
+            "maybe",
+            None
+        )
+        .is_err()
+    );
     let n: i64 = conn
         .query_row("SELECT COUNT(*) FROM memory_triage", [], |r| r.get(0))
         .unwrap();
@@ -198,11 +268,21 @@ fn a_pair_with_an_invisible_memory_cannot_be_triaged_or_listed() {
     seed(&conn, "public-one", "visible to tester", "");
     seed(&conn, "private-one", "for other only", "pen:other");
 
-    let reader = Reader::pen("tester");
+    let reader = Reader::pen(&Pen::new("tester").unwrap());
     let pen = Pen::new("tester").unwrap();
-    let keys = vec!["public-one".to_string(), "private-one".to_string()];
-    let err = triage::record(&conn, &reader, &pen, &keys, "leave", None)
-        .expect_err("hidden key is not readable");
+    let keys = vec![
+        ellmephant::names::Key::new("public-one").unwrap(),
+        ellmephant::names::Key::new("private-one").unwrap(),
+    ];
+    let err = triage::record(
+        &conn,
+        &reader,
+        &Pen::new(&pen).unwrap(),
+        &keys,
+        "leave",
+        None,
+    )
+    .expect_err("hidden key is not readable");
     assert!(
         format!("{err}").contains("no such memory: private-one"),
         "{err}"
@@ -211,7 +291,7 @@ fn a_pair_with_an_invisible_memory_cannot_be_triaged_or_listed() {
     // A verdict recorded with full visibility is hidden from a reader who lost one side.
     judge(&conn, &["public-one", "private-one"], "leave", None);
     assert_eq!(
-        triage::list(&conn, &Reader::pen("tester"), None, 50)
+        triage::list(&conn, &Reader::pen(&Pen::new("tester").unwrap()), None, 50)
             .unwrap()
             .total,
         0,
@@ -252,8 +332,8 @@ fn list_respects_limit_and_reports_the_true_total() {
     for i in 0..3 {
         seed(&conn, &format!("a{i}"), "one", "");
         seed(&conn, &format!("b{i}"), "two", "");
-        let a = format!("a{i}");
-        let b = format!("b{i}");
+        let a = ellmephant::names::Key::new(&format!("a{i}")).unwrap();
+        let b = ellmephant::names::Key::new(&format!("b{i}")).unwrap();
         triage::record(
             &conn,
             &Reader::everything(),

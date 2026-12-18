@@ -24,7 +24,15 @@ use crate::index;
 use crate::store::audience;
 use crate::store::{self, Memory};
 
-type Candidate = (i64, Option<f32>);
+/// One row across both search legs: `semantic` is the vector distance, `lexical`
+/// marks the word leg with its f32 score, and `score` keeps the exact BM25 value.
+#[derive(Debug, Clone, Copy)]
+struct Candidate {
+    id: i64,
+    semantic: Option<f32>,
+    lexical: Option<f32>,
+    score: Option<f64>,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct Query {
@@ -170,56 +178,45 @@ pub fn run(
     reader: &audience::Reader,
     q: &Query,
 ) -> Result<Bundle> {
-    let (mut phrase, mut lexical, mut lex_scores) = read_legs(conn, embedder, q)?;
+    let legs = legs(conn, embedder, q)?;
     let visible = reader.visible_ids(conn)?;
-    hide_invisible(&mut phrase, &mut lexical, &mut lex_scores, &visible);
-
-    let semantic_ids = ids_of(&phrase);
-    let lexical_ids = ids_of(&lexical);
-    let keep = keep_filter(conn, q)?;
-    retain_legs(&mut phrase, &mut lexical, &mut lex_scores, &keep);
-
-    let mut ordered = rank(conn, q, &phrase, &lexical)?;
-    ordered.retain(|(id, _)| !hidden(&visible, id));
-    ordered.retain(|(id, _)| keep.admits(id));
-    refuse_status(q)?;
-
     let mut meta = SearchMeta {
         max_distance: q.max_distance,
-        semantic_candidates: semantic_ids.len(),
-        lexical_candidates: lexical_ids.len(),
+        semantic_candidates: visible_leg_count(&legs.semantic, &visible),
+        lexical_candidates: visible_leg_count(&legs.lexical, &visible),
         predicates: Vec::new(),
         truncated: false,
         total: None,
     };
-    let predicate_fired = apply_predicates(conn, q, &mut ordered, &mut meta.predicates)?;
-    if q.semantic_only {
-        ordered.retain(|(id, _)| semantic_ids.contains(id));
-    }
-    let listable = q.semantic_only || phrase.is_some() || lexical.is_some() || predicate_fired;
+    let structured = filter_set(conn, q)?;
+    let pattern = lexical_set(conn, q)?;
+    refuse_status(q)?;
+    let predicates = predicate_set(conn, q, &mut meta.predicates)?;
+    let listable = q.semantic_only
+        || legs.semantic.is_some()
+        || legs.lexical.is_some()
+        || predicates.is_some();
+    let scope = Scope {
+        visible: &visible,
+        structured,
+        pattern,
+        predicates,
+    };
+    let filtered = filter_legs(legs, q, &scope);
+    let mut ordered = rank(&filtered, q);
     cut_listing(&mut ordered, q.k, listable, &mut meta);
 
-    let labels = Labels {
-        semantic: &semantic_ids,
-        lexical: &lexical_ids,
-        scores: &lex_scores,
+    let now = store::clock::now(conn)?;
+    let hydrator = Hydrator {
+        conn,
+        reader,
+        now: &now,
     };
-    let mut hits = hits_from(conn, reader, &ordered, usize::MAX, &labels)?;
-
-    let cap = q.k.max(1);
-    let mut semantic_rows = match &phrase {
-        Some(p) => Some(hits_from(conn, reader, p, cap, &labels)?),
-        None => None,
-    };
-    let mut lexical_rows = match &lexical {
-        Some(l) => Some(hits_from(conn, reader, l, cap, &labels)?),
-        None => None,
-    };
-
+    let (mut hits, mut semantic_rows, mut lexical_rows) =
+        hydrator.initial(&filtered, &ordered, q.k.max(1))?;
     if q.usage {
         hydrate_bundle(conn, &mut hits, &mut semantic_rows, &mut lexical_rows)?;
     }
-
     let neighbors = if q.expand > 0 {
         expand(conn, &hits, q.expand, &visible)?
     } else {
@@ -234,94 +231,158 @@ pub fn run(
     })
 }
 
-#[allow(clippy::type_complexity)]
-fn read_legs(
-    conn: &Connection,
-    embedder: Option<&dyn Embedder>,
-    q: &Query,
-) -> Result<(
-    Option<Vec<Candidate>>,
-    Option<Vec<Candidate>>,
-    HashMap<i64, f64>,
-)> {
+/// The union of both legs, plus each leg's own rank order (and the key-ordered
+/// listing when neither leg ran).
+struct Legs {
+    candidates: HashMap<i64, Candidate>,
+    semantic: Option<Vec<i64>>,
+    lexical: Option<Vec<i64>>,
+    listing: Option<Vec<i64>>,
+}
+
+fn legs(conn: &Connection, embedder: Option<&dyn Embedder>, q: &Query) -> Result<Legs> {
     let phrase = phrase_ids(conn, embedder, q)?;
-    let (lexical, scores) = match phrase_ids_lexical(conn, q)? {
-        Some((ids, scores)) => (Some(ids), scores),
-        None => (None, HashMap::new()),
+    let lexical = phrase_ids_lexical(conn, q)?;
+    let mut candidates = HashMap::new();
+    let semantic = phrase.map(|rows| {
+        rows.into_iter()
+            .map(|row| {
+                let id = row.id;
+                candidates.insert(id, row);
+                id
+            })
+            .collect::<Vec<_>>()
+    });
+    let lexical = lexical.map(|rows| {
+        rows.into_iter()
+            .map(|row| {
+                let id = row.id;
+                candidates
+                    .entry(id)
+                    .and_modify(|existing| {
+                        existing.lexical = row.lexical;
+                        existing.score = row.score;
+                    })
+                    .or_insert(row);
+                id
+            })
+            .collect::<Vec<_>>()
+    });
+    let listing = if semantic.is_none() && lexical.is_none() {
+        let ids = all_ranked(conn)?;
+        for &id in &ids {
+            candidates.insert(
+                id,
+                Candidate {
+                    id,
+                    semantic: None,
+                    lexical: None,
+                    score: None,
+                },
+            );
+        }
+        Some(ids)
+    } else {
+        None
     };
-    Ok((phrase, lexical, scores))
+    Ok(Legs {
+        candidates,
+        semantic,
+        lexical,
+        listing,
+    })
 }
 
-fn hidden(visible: &Option<HashSet<i64>>, id: &i64) -> bool {
-    visible.as_ref().is_some_and(|v| !v.contains(id))
+fn hidden(visible: &Option<HashSet<i64>>, id: i64) -> bool {
+    visible.as_ref().is_some_and(|v| !v.contains(&id))
 }
 
-fn hide_invisible(
-    phrase: &mut Option<Vec<Candidate>>,
-    lexical: &mut Option<Vec<Candidate>>,
-    scores: &mut HashMap<i64, f64>,
-    visible: &Option<HashSet<i64>>,
-) {
-    if let Some(p) = phrase.as_mut() {
-        p.retain(|(id, _)| !hidden(visible, id));
-    }
-    if let Some(l) = lexical.as_mut() {
-        l.retain(|(id, _)| !hidden(visible, id));
-    }
-    scores.retain(|id, _| !hidden(visible, id));
+fn visible_leg_count(order: &Option<Vec<i64>>, visible: &Option<HashSet<i64>>) -> usize {
+    order.as_ref().map_or(0, |ids| {
+        ids.iter()
+            .copied()
+            .filter(|id| !hidden(visible, *id))
+            .collect::<HashSet<_>>()
+            .len()
+    })
 }
 
-fn ids_of(leg: &Option<Vec<Candidate>>) -> HashSet<i64> {
-    leg.iter().flatten().map(|(id, _)| *id).collect()
-}
-
-struct Keep {
+struct Scope<'a> {
+    visible: &'a Option<HashSet<i64>>,
     structured: Option<HashSet<i64>>,
     pattern: Option<HashSet<i64>>,
+    predicates: Option<HashSet<i64>>,
 }
 
-impl Keep {
-    fn admits(&self, id: &i64) -> bool {
-        self.structured.as_ref().is_none_or(|s| s.contains(id))
-            && self.pattern.as_ref().is_none_or(|s| s.contains(id))
+fn admits(c: &Candidate, q: &Query, scope: &Scope) -> bool {
+    !hidden(scope.visible, c.id)
+        && scope.structured.as_ref().is_none_or(|s| s.contains(&c.id))
+        && scope.pattern.as_ref().is_none_or(|s| s.contains(&c.id))
+        && scope.predicates.as_ref().is_none_or(|s| s.contains(&c.id))
+        && (!q.semantic_only || c.semantic.is_some())
+}
+
+struct Filtered {
+    map: HashMap<i64, Candidate>,
+    semantic: Option<Vec<i64>>,
+    lexical: Option<Vec<i64>>,
+    listing: Option<Vec<i64>>,
+}
+
+fn filter_legs(legs: Legs, q: &Query, scope: &Scope) -> Filtered {
+    let keep = |c: &Candidate| admits(c, q, scope);
+    let map: HashMap<i64, Candidate> = legs
+        .candidates
+        .into_iter()
+        .filter(|(_, c)| keep(c))
+        .collect();
+    let retain = |order: Option<Vec<i64>>| {
+        order.map(|ids| {
+            ids.into_iter()
+                .filter(|id| map.contains_key(id))
+                .collect::<Vec<_>>()
+        })
+    };
+    Filtered {
+        semantic: retain(legs.semantic),
+        lexical: retain(legs.lexical),
+        listing: retain(legs.listing),
+        map,
     }
 }
 
-fn keep_filter(conn: &Connection, q: &Query) -> Result<Keep> {
-    Ok(Keep {
-        structured: filter_set(conn, q)?,
-        pattern: lexical_set(conn, q)?,
-    })
+fn ordered_candidates(map: &HashMap<i64, Candidate>, order: &[i64]) -> Vec<Candidate> {
+    order.iter().filter_map(|id| map.get(id).copied()).collect()
 }
 
-fn retain_legs(
-    phrase: &mut Option<Vec<Candidate>>,
-    lexical: &mut Option<Vec<Candidate>>,
-    scores: &mut HashMap<i64, f64>,
-    keep: &Keep,
-) {
-    if let Some(p) = phrase.as_mut() {
-        p.retain(|(id, _)| keep.admits(id));
+fn rank(filtered: &Filtered, q: &Query) -> Vec<Candidate> {
+    if q.semantic_only {
+        return filtered
+            .semantic
+            .as_deref()
+            .map(|order| ordered_candidates(&filtered.map, order))
+            .unwrap_or_default();
     }
-    if let Some(l) = lexical.as_mut() {
-        l.retain(|(id, _)| keep.admits(id));
+    match (&filtered.semantic, &filtered.lexical, &filtered.listing) {
+        (Some(_), Some(_), _) => {
+            let semantic = ordered_candidates(&filtered.map, filtered.semantic.as_deref().unwrap());
+            let lexical = ordered_candidates(&filtered.map, filtered.lexical.as_deref().unwrap());
+            fuse(&semantic, &lexical)
+                .into_iter()
+                .map(|(c, _)| c)
+                .collect()
+        }
+        (Some(_), None, _) => ordered_candidates(
+            &filtered.map,
+            filtered.semantic.as_deref().unwrap_or_default(),
+        ),
+        (None, Some(_), _) => ordered_candidates(
+            &filtered.map,
+            filtered.lexical.as_deref().unwrap_or_default(),
+        ),
+        (None, None, Some(order)) => ordered_candidates(&filtered.map, order),
+        (None, None, None) => Vec::new(),
     }
-    scores.retain(|id, _| keep.admits(id));
-}
-
-fn rank(
-    conn: &Connection,
-    q: &Query,
-    phrase: &Option<Vec<Candidate>>,
-    lexical: &Option<Vec<Candidate>>,
-) -> Result<Vec<Candidate>> {
-    Ok(match (phrase, lexical) {
-        (Some(p), _) if q.semantic_only => p.clone(),
-        (Some(p), Some(l)) => fuse(p, l),
-        (Some(p), None) => p.clone(),
-        (None, Some(l)) => l.clone(),
-        (None, None) => all_ranked(conn)?,
-    })
 }
 
 fn refuse_status(q: &Query) -> Result<()> {
@@ -335,22 +396,8 @@ fn refuse_status(q: &Query) -> Result<()> {
     Ok(())
 }
 
-fn apply_predicates(
-    conn: &Connection,
-    q: &Query,
-    ordered: &mut Vec<Candidate>,
-    applied: &mut Vec<String>,
-) -> Result<bool> {
-    let Some(set) = predicate_set(conn, q, applied)? else {
-        return Ok(false);
-    };
-    ordered.retain(|(id, _)| set.contains(id));
-    Ok(true)
-}
-
-/// The single cut: after the hidden, keep and predicate filters. `total` is
-/// the count the reader can see; `truncated` is that count against `k`.
-/// Enumerating listings (tags-only, pattern-only) are never cut and stay false.
+/// Cut a listable page at `k.max(1)`, recording `truncated` and `total` only
+/// when rows were dropped; enumerating listings pass `listable = false`.
 fn cut_listing(ordered: &mut Vec<Candidate>, k: usize, listable: bool, meta: &mut SearchMeta) {
     if !listable {
         return;
@@ -362,59 +409,82 @@ fn cut_listing(ordered: &mut Vec<Candidate>, k: usize, listable: bool, meta: &mu
     ordered.truncate(k.max(1));
 }
 
-/// Which legs found a row, and what the lexical leg scored it. One value so
-/// every hit is labelled from the same two sets.
-struct Labels<'a> {
-    semantic: &'a HashSet<i64>,
-    lexical: &'a HashSet<i64>,
-    scores: &'a HashMap<i64, f64>,
+#[derive(Clone, Copy)]
+enum Leg {
+    Fused,
+    Semantic,
+    Lexical,
 }
 
-impl Labels<'_> {
-    fn via(&self, id: i64) -> Via {
-        match (self.semantic.contains(&id), self.lexical.contains(&id)) {
-            (true, true) => Via::Both,
-            (true, false) => Via::Semantic,
-            (false, true) => Via::Lexical,
-            (false, false) => Via::Listing,
-        }
-    }
-
-    fn score(&self, id: &i64) -> Option<f64> {
-        self.scores.get(id).copied()
-    }
+struct Hydrator<'a> {
+    conn: &'a Connection,
+    reader: &'a audience::Reader,
+    now: &'a str,
 }
 
-fn hits_from(
-    conn: &Connection,
-    reader: &audience::Reader,
-    ids: &[Candidate],
-    cap: usize,
-    labels: &Labels,
-) -> Result<Vec<Hit>> {
-    let now = store::clock::now(conn)?;
-    let mut out = Vec::with_capacity(ids.len().min(cap));
-    for (id, distance) in ids.iter().take(cap) {
-        let Some(mem) = store::get_by_id(conn, *id)? else {
-            continue;
+type Hydrated = (Vec<Hit>, Option<Vec<Hit>>, Option<Vec<Hit>>);
+
+impl Hydrator<'_> {
+    fn initial(&self, filtered: &Filtered, ordered: &[Candidate], cap: usize) -> Result<Hydrated> {
+        let leg = |order: &Option<Vec<i64>>, which: Leg| -> Result<Option<Vec<Hit>>> {
+            let Some(order) = order else {
+                return Ok(None);
+            };
+            let candidates = ordered_candidates(&filtered.map, order);
+            Ok(Some(self.rows(&candidates, cap, which)?))
         };
-        if !reader.sees_live(&mem.audience, mem.keep_until.as_deref(), &now) {
-            continue;
+        Ok((
+            self.rows(ordered, usize::MAX, Leg::Fused)?,
+            leg(&filtered.semantic, Leg::Semantic)?,
+            leg(&filtered.lexical, Leg::Lexical)?,
+        ))
+    }
+
+    fn rows(&self, candidates: &[Candidate], cap: usize, leg: Leg) -> Result<Vec<Hit>> {
+        let mut out = Vec::with_capacity(candidates.len().min(cap));
+        for candidate in candidates.iter().take(cap) {
+            if let Some(hit) = self.hydrate(candidate, leg)? {
+                out.push(hit);
+            }
+        }
+        Ok(out)
+    }
+
+    fn hydrate(&self, candidate: &Candidate, leg: Leg) -> Result<Option<Hit>> {
+        let Some(mem) = store::get_by_id(self.conn, candidate.id)? else {
+            return Ok(None);
+        };
+        if !self
+            .reader
+            .sees_live(&mem.audience, mem.keep_until.as_deref(), self.now)
+        {
+            return Ok(None);
         }
         let chars = embedded_len(&mem);
-        out.push(Hit {
-            id: *id,
-            via: labels.via(*id),
+        Ok(Some(Hit {
+            id: candidate.id,
+            via: via(candidate),
             key: mem.key,
             title: mem.title,
             tags: mem.tags,
             chars,
-            distance: *distance,
-            score: labels.score(id),
+            distance: match leg {
+                Leg::Lexical => None,
+                Leg::Fused | Leg::Semantic => candidate.semantic,
+            },
+            score: candidate.score,
             usage: None,
-        });
+        }))
     }
-    Ok(out)
+}
+
+fn via(candidate: &Candidate) -> Via {
+    match (candidate.semantic.is_some(), candidate.lexical.is_some()) {
+        (true, true) => Via::Both,
+        (true, false) => Via::Semantic,
+        (false, true) => Via::Lexical,
+        (false, false) => Via::Listing,
+    }
 }
 
 fn hydrate_bundle(
@@ -712,42 +782,71 @@ fn out_link_ids(conn: &Connection, cmp: &str, n: i64) -> Result<HashSet<i64>> {
     )
 }
 
-#[allow(clippy::type_complexity)]
-fn phrase_ids_lexical(
-    conn: &Connection,
-    q: &Query,
-) -> Result<Option<(Vec<Candidate>, std::collections::HashMap<i64, f64>)>> {
+fn phrase_ids_lexical(conn: &Connection, q: &Query) -> Result<Option<Vec<Candidate>>> {
     let Some(text) = q.text.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
     let want = (q.k.max(1) * 4).max(50);
     let hits = index::fts::search(conn, text, want)?;
-    if hits.is_empty() {
-        return Ok(Some((Vec::new(), std::collections::HashMap::new())));
-    }
-    let scores: std::collections::HashMap<i64, f64> = hits.iter().map(|h| (h.id, h.bm25)).collect();
-    Ok(Some((
-        hits.into_iter().map(|h| (h.id, None)).collect(),
-        scores,
-    )))
+    Ok(Some(
+        hits.into_iter()
+            .map(|hit| Candidate {
+                id: hit.id,
+                semantic: None,
+                lexical: Some(hit.bm25 as f32),
+                score: Some(hit.bm25),
+            })
+            .collect(),
+    ))
 }
 
-fn fuse(vector: &[Candidate], lexical: &[(i64, Option<f32>)]) -> Vec<Candidate> {
-    const K: f32 = 60.0;
-    let mut score: std::collections::HashMap<i64, (f32, Option<f32>)> =
-        std::collections::HashMap::new();
-    for (rank, (id, distance)) in vector.iter().enumerate() {
-        score.insert(*id, (1.0 / (K + rank as f32), *distance));
+trait RrfRow: Copy {
+    type Fused;
+    fn id(self) -> i64;
+    fn distance(self) -> Option<f32>;
+    fn fused(self, rrf: f32, distance: Option<f32>) -> Self::Fused;
+}
+
+impl RrfRow for (i64, Option<f32>) {
+    type Fused = (i64, Option<f32>);
+    fn id(self) -> i64 {
+        self.0
     }
-    for (rank, (id, _)) in lexical.iter().enumerate() {
+    fn distance(self) -> Option<f32> {
+        self.1
+    }
+    fn fused(self, _rrf: f32, distance: Option<f32>) -> Self::Fused {
+        (self.0, distance)
+    }
+}
+
+impl RrfRow for Candidate {
+    type Fused = (Candidate, f32);
+    fn id(self) -> i64 {
+        self.id
+    }
+    fn distance(self) -> Option<f32> {
+        self.semantic
+    }
+    fn fused(self, rrf: f32, _distance: Option<f32>) -> Self::Fused {
+        (self, rrf)
+    }
+}
+
+fn fuse<T: RrfRow>(vector: &[T], lexical: &[T]) -> Vec<T::Fused> {
+    const K: f32 = 60.0;
+    let mut score: HashMap<i64, (T, f32, Option<f32>)> = HashMap::new();
+    for (rank, row) in vector.iter().enumerate() {
+        score.insert(row.id(), (*row, 1.0 / (K + rank as f32), row.distance()));
+    }
+    for (rank, row) in lexical.iter().enumerate() {
         let add = 1.0 / (K + rank as f32);
         score
-            .entry(*id)
-            .and_modify(|(s, _)| *s += add)
-            .or_insert((add, None));
+            .entry(row.id())
+            .and_modify(|(_, s, _)| *s += add)
+            .or_insert((*row, add, None));
     }
-    let mut out: Vec<(i64, f32, Option<f32>)> =
-        score.into_iter().map(|(id, (s, d))| (id, s, d)).collect();
+    let mut out: Vec<(T, f32, Option<f32>)> = score.into_values().collect();
     out.sort_by(|a, b| {
         b.1.partial_cmp(&a.1)
             .unwrap_or(std::cmp::Ordering::Equal)
@@ -756,9 +855,11 @@ fn fuse(vector: &[Candidate], lexical: &[(i64, Option<f32>)]) -> Vec<Candidate> 
                     .partial_cmp(&b.2.unwrap_or(f32::MAX))
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
-            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.0.id().cmp(&b.0.id()))
     });
-    out.into_iter().map(|(id, _, d)| (id, d)).collect()
+    out.into_iter()
+        .map(|(row, rrf, distance)| row.fused(rrf, distance))
+        .collect()
 }
 
 fn filter_set(conn: &Connection, q: &Query) -> Result<Option<HashSet<i64>>> {
@@ -825,12 +926,12 @@ fn embedded_len(mem: &Memory) -> usize {
         .count()
 }
 
-fn all_ranked(conn: &Connection) -> Result<Vec<(i64, Option<f32>)>> {
+fn all_ranked(conn: &Connection) -> Result<Vec<i64>> {
     let mut stmt = conn.prepare("SELECT id FROM memory ORDER BY key")?;
     let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
     let mut out = Vec::new();
     for row in rows {
-        out.push((row?, None));
+        out.push(row?);
     }
     Ok(out)
 }
@@ -848,7 +949,12 @@ fn phrase_ids(
     Ok(Some(
         semantic_ids(conn, embedder, q, text)?
             .into_iter()
-            .map(|(id, d)| (id, Some(d)))
+            .map(|(id, distance)| Candidate {
+                id,
+                semantic: Some(distance),
+                lexical: None,
+                score: None,
+            })
             .collect(),
     ))
 }
@@ -988,6 +1094,8 @@ mod tests {
 #[cfg(test)]
 mod fusion_tests {
     use super::*;
+
+    type Candidate = (i64, Option<f32>);
 
     #[test]
     fn rrf_rewards_a_row_both_legs_found() {

@@ -156,19 +156,27 @@ pub fn rewrite_links(body: &str, from: &str, to: &str) -> (String, bool) {
     (rewritten, changed)
 }
 
-/// Update every stored body that carries `from` in prose. `skip` names the row the caller is
-/// about to delete, so a merge does not count work on a body nobody will read.
-fn rewrite_bodies(conn: &Connection, from: &str, to: &str, skip: Option<i64>) -> Result<usize> {
-    let mut stmt = conn.prepare("SELECT id, body FROM memory")?;
-    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+/// Update every stored body that carries `from` in prose. `skip` is the row a merge is about to
+/// delete. Each rewritten row is snapshotted first, with `note` naming the cause: a rewrite is a
+/// document change, and the store does not destroy a body without a copy.
+fn rewrite_bodies(
+    conn: &Connection,
+    from: &str,
+    to: &str,
+    skip: Option<i64>,
+    note: &str,
+) -> Result<usize> {
+    let mut stmt = conn.prepare("SELECT id, key, body FROM memory ORDER BY id")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     let mut bodies = 0;
     for row in rows {
-        let (id, body) = row?;
+        let (id, key, body): (i64, String, String) = row?;
         if Some(id) == skip {
             continue;
         }
         let (next, changed) = rewrite_links(&body, from, to);
         if changed {
+            crate::store::version::snapshot(conn, id, &key, Some(note))?;
             conn.execute(
                 "UPDATE memory SET body = ?2, updated = datetime('now') WHERE id = ?1",
                 params![id, next],
@@ -426,7 +434,13 @@ pub fn merge_into(
             crate::store::encode::PRIORITY_LIVE,
         )?;
     }
-    let bodies = rewrite_bodies(&tx, &from, &into, Some(from_id))?;
+    let bodies = rewrite_bodies(
+        &tx,
+        &from,
+        &into,
+        Some(from_id),
+        &format!("merge from {from}"),
+    )?;
     tx.execute(
         "UPDATE OR REPLACE memory_link SET to_key = ?2
           WHERE to_key = ?1 AND to_type = 'memory'",
@@ -605,7 +619,7 @@ pub fn rename(conn: &Connection, old: &str, new: &str) -> Result<RenameOutcome> 
         "UPDATE memory SET key = ?2, updated = datetime('now') WHERE id = ?1",
         params![id, new],
     )?;
-    let bodies = rewrite_bodies(&tx, &old, &new, None)?;
+    let bodies = rewrite_bodies(&tx, &old, &new, None, &format!("rename {old} -> {new}"))?;
     let edges = tx.execute(
         "UPDATE OR REPLACE memory_link SET to_key = ?2
           WHERE to_key = ?1 AND to_type = 'memory'",

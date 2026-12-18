@@ -262,10 +262,14 @@ pub async fn channel_present(
         .get("boundary")
         .and_then(|v| v.as_str())
         .map(ToString::to_string);
+    let turn_id = doc
+        .get("turn_id")
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string);
     let who = pen.clone();
     match server
         .with_store("channel_present", move |s| {
-            s.channel_present(&who, boundary.as_deref())
+            s.channel_present(&who, boundary.as_deref(), turn_id.as_deref())
         })
         .await
     {

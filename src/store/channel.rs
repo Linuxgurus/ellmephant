@@ -535,9 +535,56 @@ fn message_by_seq(conn: &Connection, seq: i64) -> Result<Message> {
     .map_err(Into::into)
 }
 
+/// A presentation without an explicit turn token (legacy callers): `boundary` is deduped only within
+/// the short window. Prefer [`present_with_turn`] when the caller knows its turn.
 pub fn present(conn: &Connection, pen: &str, boundary: Option<&str>) -> Result<usize> {
+    present_with_turn(conn, pen, boundary, None)
+}
+
+/// Mark that a turn boundary offered this pen its inbox.
+///
+/// `turn_id` is the caller's turn identity, distinct from the per-step `boundary` token. While the
+/// pen is still in the same turn (same `turn_id`, inside the turn fail-safe) a second presentation
+/// is the SAME opportunity: it records that the inbox was offered again and adds no miss, however
+/// long the turn runs and however the step token changes. A different (or absent) turn falls back to
+/// the short `boundary` window, so a reused token cannot buy permanent immunity.
+pub fn present_with_turn(
+    conn: &Connection,
+    pen: &str,
+    boundary: Option<&str>,
+    turn_id: Option<&str>,
+) -> Result<usize> {
     let id = pen::require(conn, pen)?;
-    if let Some(name) = boundary.map(str::trim).filter(|b| !b.is_empty()) {
+    let boundary = boundary.map(str::trim).filter(|b| !b.is_empty());
+    let turn = turn_id.map(str::trim).filter(|t| !t.is_empty());
+
+    if let Some(turn) = turn {
+        let seen: Option<(Option<String>, i64)> = conn
+            .query_row(
+                "SELECT turn_id, strftime('%s','now') - strftime('%s', at)
+                   FROM channel_boundary WHERE pen_id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((seen_turn, age)) = seen
+            && seen_turn.as_deref() == Some(turn)
+            && (0..=TURN_FAILSAFE_SECS).contains(&age)
+        {
+            if let Some(name) = boundary {
+                conn.execute(
+                    "UPDATE channel_boundary SET boundary = ?2 WHERE pen_id = ?1",
+                    params![id, name],
+                )?;
+            }
+            conn.execute(
+                "INSERT INTO channel_boundary_event (pen_id, boundary, turn_id, counted)
+                 VALUES (?1, ?2, ?3, 0)",
+                params![id, boundary, turn],
+            )?;
+            return Ok(0);
+        }
+    } else if let Some(name) = boundary {
         let seen: Option<(String, i64)> = conn
             .query_row(
                 "SELECT boundary, strftime('%s','now') - strftime('%s', at)
@@ -550,14 +597,55 @@ pub fn present(conn: &Connection, pen: &str, boundary: Option<&str>) -> Result<u
             && seen_name == name
             && (0..=BOUNDARY_WINDOW_SECS).contains(&age)
         {
+            conn.execute(
+                "INSERT INTO channel_boundary_event (pen_id, boundary, turn_id, counted)
+                 VALUES (?1, ?2, NULL, 0)",
+                params![id, name],
+            )?;
             return Ok(0);
         }
-        conn.execute(
-            "INSERT INTO channel_boundary (pen_id, boundary, at) VALUES (?1, ?2, datetime('now'))
-             ON CONFLICT(pen_id) DO UPDATE SET boundary = ?2, at = datetime('now')",
-            params![id, name],
-        )?;
     }
+
+    match (boundary, turn) {
+        (Some(name), Some(turn)) => {
+            conn.execute(
+                "INSERT INTO channel_boundary (pen_id, boundary, turn_id, at)
+                 VALUES (?1, ?2, ?3, datetime('now'))
+                 ON CONFLICT(pen_id) DO UPDATE
+                   SET boundary = ?2, turn_id = ?3, at = datetime('now')",
+                params![id, name, turn],
+            )?;
+        }
+        (Some(name), None) => {
+            conn.execute(
+                "INSERT INTO channel_boundary (pen_id, boundary, turn_id, at)
+                 VALUES (?1, ?2, NULL, datetime('now'))
+                 ON CONFLICT(pen_id) DO UPDATE
+                   SET boundary = ?2, turn_id = NULL, at = datetime('now')",
+                params![id, name],
+            )?;
+        }
+        (None, Some(turn)) => {
+            conn.execute(
+                "INSERT INTO channel_boundary (pen_id, boundary, turn_id, at)
+                 VALUES (?1, '', ?2, datetime('now'))
+                 ON CONFLICT(pen_id) DO UPDATE
+                   SET boundary = '', turn_id = ?2, at = datetime('now')",
+                params![id, turn],
+            )?;
+        }
+        (None, None) => {
+            conn.execute(
+                "DELETE FROM channel_boundary WHERE pen_id = ?1",
+                params![id],
+            )?;
+        }
+    }
+    conn.execute(
+        "INSERT INTO channel_boundary_event (pen_id, boundary, turn_id, counted)
+         VALUES (?1, ?2, ?3, 1)",
+        params![id, boundary, turn],
+    )?;
     let n = conn.execute(
         "UPDATE channel_delivery
             SET presented_at = COALESCE(presented_at, datetime('now')),
@@ -752,6 +840,9 @@ const MAX_BODY_CHARS: usize = 16 * 1024;
 
 const MIN_KEEP_SECS: i64 = 3600;
 const BOUNDARY_WINDOW_SECS: i64 = 120;
+/// A single turn's fail-safe ceiling for `turn_id` dedupe: the largest `lock_max_secs` scale, so an
+/// explicit turn token cannot buy permanent immunity (#168) while a long turn outlives 120s (#339).
+const TURN_FAILSAFE_SECS: i64 = 1800;
 
 fn keeper(pen: &str) -> bool {
     GATE_KEEPERS

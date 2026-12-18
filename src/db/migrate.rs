@@ -248,6 +248,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0049_record.sql"),
         "the occurrence shelf on the same door: record table, FTS, observations with keep_until, drainable digest/prune (#342)",
     ),
+    (
+        50,
+        include_str!("../../migrations/0050_channel_turn.sql"),
+        "`channel_present`: explicit turn token distinct from the step boundary, plus an append-only boundary ledger (#339)",
+    ),
 ];
 
 /// The SQL a new store will run is checked in twice: once as the file `include_str!` reads, and

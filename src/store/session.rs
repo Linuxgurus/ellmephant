@@ -722,8 +722,13 @@ impl Session {
         channel::send(&self.conn, pen, channel, body, reply_to)
     }
 
-    pub fn channel_present(&self, pen: &str, boundary: Option<&str>) -> Result<usize> {
-        channel::present(&self.conn, pen, boundary)
+    pub fn channel_present(
+        &self,
+        pen: &str,
+        boundary: Option<&str>,
+        turn_id: Option<&str>,
+    ) -> Result<usize> {
+        channel::present_with_turn(&self.conn, pen, boundary, turn_id)
     }
 
     pub fn channel_invite(&self, actor: &str, pen: &str, channel: &str) -> Result<()> {

@@ -152,7 +152,7 @@ impl MemoryServer {
 
     #[tool(
         name = "channel_present",
-        description = "Mark that a TURN BOUNDARY offered this pen its inbox. Called by whatever owns the turn (the spine, the harness), never by the model — the normal path is present-then-fetch in the same turn, and a turn should never BEGIN gated. Each call while messages stay unfetched is one MISS; a channel decides how many misses it tolerates before it locks.",
+        description = "Mark that a TURN BOUNDARY offered this pen its inbox. Called by whatever owns the turn (the spine, the harness), never by the model — the normal path is present-then-fetch in the same turn, and a turn should never BEGIN gated. Each new opportunity while messages stay unfetched is one MISS; a channel decides how many misses it tolerates before it locks. Pass `turn_id` for the current turn so a long turn is one opportunity, however many steps present again; `boundary` alone is only deduped inside a short window.",
         annotations(
             title = "Mark a delivery opportunity",
             read_only_hint = false,
@@ -169,9 +169,10 @@ impl MemoryServer {
         let pen = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
         let who = pen.clone();
         let boundary = p.boundary;
+        let turn_id = p.turn_id;
         let touched = self
             .with_store("channel_present", move |s| {
-                s.channel_present(&who, boundary.as_deref())
+                s.channel_present(&who, boundary.as_deref(), turn_id.as_deref())
             })
             .await?;
         serde_json::to_string(&serde_json::json!({ "pen": pen, "marked": touched }))

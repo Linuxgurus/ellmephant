@@ -647,6 +647,19 @@ pub struct MergeParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct RenameParams {
+    #[schemars(
+        description = "The existing memory key to rename. Must exist and be one the proven pen could delete."
+    )]
+    pub key: String,
+    #[schemars(
+        description = "The new key (slug). The rename refuses a key that already exists, and never merges. Links, project preloads and triage pair addresses follow the row in one transaction; versions stay addressed under the old key."
+    )]
+    pub new_key: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct FoldParams {
     #[schemars(
         description = "The key whose lines are appended to `into`. It is NOT deleted, keeps its owner, and can only be removed by the pen that answers for it."

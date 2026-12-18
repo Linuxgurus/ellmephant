@@ -159,7 +159,7 @@ pub fn rewrite_links(body: &str, from: &str, to: &str) -> (String, bool) {
 /// Update every stored body that carries `from` in prose. `skip` is the row a merge is about to
 /// delete. Each rewritten row is snapshotted first, with `note` naming the cause: a rewrite is a
 /// document change, and the store does not destroy a body without a copy.
-fn rewrite_bodies(
+pub(in crate::store) fn rewrite_bodies(
     conn: &Connection,
     from: &str,
     to: &str,
@@ -573,70 +573,7 @@ pub fn fold_into(
     })
 }
 
-#[derive(Debug, Clone)]
-pub struct RenameOutcome {
-    pub key: String,
-    pub bodies: usize,
-    pub edges: usize,
-}
-
-pub fn rename(conn: &Connection, old: &str, new: &str) -> Result<RenameOutcome> {
-    let old = slug::slugify(old);
-    let new = slug::slugify(new);
-    if old == new {
-        return Ok(RenameOutcome {
-            key: new,
-            bodies: 0,
-            edges: 0,
-        });
-    }
-
-    let row: Option<(i64, String, String)> = conn
-        .query_row(
-            "SELECT id, title, body FROM memory WHERE key = ?1",
-            params![old],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    let Some((id, title, body)) = row else {
-        return Err(Error::NotFound(old));
-    };
-    let taken: Option<i64> = conn
-        .query_row("SELECT id FROM memory WHERE key = ?1", params![new], |r| {
-            r.get(0)
-        })
-        .optional()?;
-    if taken.is_some() {
-        return Err(Error::Config(format!("key {new:?} already exists")));
-    }
-
-    let doc_text = projection::embed_document(&new, &title, &body);
-
-    let tx = conn.unchecked_transaction()?;
-    tx.execute(
-        "UPDATE memory SET key = ?2, updated = datetime('now') WHERE id = ?1",
-        params![id, new],
-    )?;
-    let bodies = rewrite_bodies(&tx, &old, &new, None, &format!("rename {old} -> {new}"))?;
-    let edges = tx.execute(
-        "UPDATE OR REPLACE memory_link SET to_key = ?2
-          WHERE to_key = ?1 AND to_type = 'memory'",
-        params![old, new],
-    )?;
-    crate::store::encode::enqueue(
-        &tx,
-        &Kind::Memory.keyslug(&new),
-        &doc_text,
-        crate::store::encode::PRIORITY_LIVE,
-    )?;
-    tx.commit()?;
-
-    Ok(RenameOutcome {
-        key: new,
-        bodies,
-        edges,
-    })
-}
+pub use super::rename::{RenameOutcome, rename, rename_by};
 
 #[derive(Debug, Serialize)]
 pub struct Backlink {

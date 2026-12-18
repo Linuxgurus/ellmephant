@@ -132,3 +132,13 @@ pub fn memory_tags_merge(
     session.channel_gate(caller.as_str(), crate::store::channel::Class::Record)?;
     session.tags_merge(caller.as_str(), from, to, dry_run)
 }
+
+pub fn memory_rename(
+    session: &Session,
+    caller: &Pen,
+    key: &str,
+    new_key: &str,
+) -> Result<crate::store::links::RenameOutcome> {
+    session.channel_gate(caller.as_str(), crate::store::channel::Class::Record)?;
+    session.rename_memory(caller.as_str(), key, new_key)
+}

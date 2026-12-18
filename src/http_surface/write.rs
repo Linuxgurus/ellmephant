@@ -785,3 +785,85 @@ pub async fn project_upsert(
         Err(e) => Err(ApiError::store(json, e)),
     }
 }
+
+pub async fn rename(
+    State(state): State<HttpState>,
+    server: Server,
+    caller: crate::identity::Caller,
+    Path(key): Path<String>,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Response> {
+    let params = Params::parse(raw.as_deref());
+    let json = params.json();
+    let scope = authorize(&state, &headers, json)?;
+    let body = match json_body(&headers, body).await {
+        Ok(b) => b,
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    if let Some(given) = body
+        .as_ref()
+        .and_then(|b| b.get("key"))
+        .and_then(|k| k.as_str())
+        && given != key
+    {
+        return Err(ApiError::bad(
+            json,
+            format!("body `key` is `{given}` but the path names `{key}`"),
+        ));
+    }
+    let new_key = match body
+        .as_ref()
+        .and_then(|b| b.get("new_key"))
+        .and_then(|v| v.as_str())
+    {
+        Some(v) => v.to_string(),
+        None => match params.maybe("new_key") {
+            Some(v) => v.to_string(),
+            None => {
+                return Err(ApiError::bad(
+                    json,
+                    "missing `new_key`: send `?new_key=<key>`, or a JSON body {\"new_key\": \"<key>\"}",
+                ));
+            }
+        },
+    };
+    let pen = match caller.pen() {
+        Ok(name) => name.clone(),
+        Err(r) => return Err(refusal_response(json, r, StatusCode::UNAUTHORIZED)),
+    };
+    let old = key.clone();
+    match server
+        .with_store("memory_rename", move |s| {
+            crate::ops::memory_rename(s, &pen, &old, &new_key)
+        })
+        .await
+    {
+        Ok(out) => {
+            tracing::info!(
+                area = scope.area,
+                key = %key,
+                new_key = %out.key,
+                bodies = out.bodies,
+                edges = out.edges,
+                "memory renamed over http"
+            );
+            present(
+                StatusCode::OK,
+                json,
+                &report(
+                    (out, key),
+                    |(out, _)| serde_json::to_string(out).unwrap_or_default(),
+                    |(out, old)| {
+                        format!(
+                            "renamed {old} -> {} ({} body/bodies rewritten, {} edge(s) repointed, {} preload(s), {} version(s) retained under the old key)",
+                            out.key, out.bodies, out.edges, out.preloads, out.versions_retained
+                        )
+                    },
+                ),
+            )
+        }
+        Err(e) => Err(ApiError::store(json, e)),
+    }
+}

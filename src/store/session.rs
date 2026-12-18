@@ -245,6 +245,16 @@ impl Session {
         links::merge_into(&self.conn, from, into, acted_by)
     }
 
+    pub fn rename_memory(
+        &self,
+        caller: &str,
+        old: &str,
+        new: &str,
+    ) -> Result<links::RenameOutcome> {
+        let proven = crate::names::Pen::new(caller)?;
+        store::rename::rename_by(&self.conn, &proven, old, new)
+    }
+
     pub fn append(
         &self,
         key: &str,

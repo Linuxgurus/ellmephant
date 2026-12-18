@@ -139,6 +139,7 @@ fn routes(
         )
         .route("/memory/{key}/upvote", axum::routing::post(surface::upvote))
         .route("/memory/{key}/merge", axum::routing::post(surface::merge))
+        .route("/memory/{key}/rename", axum::routing::post(surface::rename))
         .route("/memory/{key}/append", axum::routing::post(surface::append))
         .route("/memory/{key}/fold", axum::routing::post(surface::fold))
         .route("/memory/{key}/adopt", axum::routing::post(surface::adopt))

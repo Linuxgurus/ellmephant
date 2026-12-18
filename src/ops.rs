@@ -121,3 +121,14 @@ pub fn memory_triage(
         cmd.note.as_deref(),
     )
 }
+
+pub fn memory_tags_merge(
+    session: &Session,
+    caller: &Pen,
+    from: &str,
+    to: &str,
+    dry_run: bool,
+) -> Result<crate::store::tags::MergeReport> {
+    session.channel_gate(caller.as_str(), crate::store::channel::Class::Record)?;
+    session.tags_merge(caller.as_str(), from, to, dry_run)
+}

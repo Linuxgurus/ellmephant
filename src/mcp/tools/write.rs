@@ -357,6 +357,46 @@ impl MemoryServer {
     }
 
     #[tool(
+        name = "memory_tags_merge",
+        description = "Merge one tag into another across the visible rows that carry `from`, tag-only and in ONE transaction: no body/title change, no re-embed, no version snapshot; sets the row's `edited_by` to the proven pen and `updated` now. Defaults to `dry_run: true` and returns the rows it would change; pass `dry_run: false` to apply. Every row it may not write is returned in `refused` with the owner named; a row carrying BOTH tags (double-tagging) is refused explicitly so the merge cannot hide that bug; protected rows require their live lease. Known false friends (`todo`/`todos`) are refused outright. Use `memory_tag_collisions` to see candidates first.",
+        annotations(
+            title = "Merge a tag",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn memory_tags_merge(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<TagsMergeParams>,
+    ) -> std::result::Result<String, String> {
+        let caller = caller_of(&ctx, self.declared.as_deref(), &self.paths)
+            .pen()
+            .map_err(|r| r.to_string())?
+            .clone();
+        let dry_run = p.dry_run.unwrap_or(true);
+        let out = self
+            .with_store("memory_tags_merge", move |s| {
+                crate::ops::memory_tags_merge(s, &caller, &p.from, &p.to, dry_run)
+            })
+            .await?;
+        tracing::info!(
+            tool = "memory_tags_merge",
+            from = %out.from,
+            to = %out.to,
+            dry_run = out.dry_run,
+            changed = out.changed.len(),
+            refused = out.refused.len(),
+            "tag merge"
+        );
+        Ok(json_ok(
+            serde_json::to_value(&out).map_err(|e| e.to_string())?,
+        ))
+    }
+
+    #[tool(
         name = "memory_triage",
         description = "Record a READ verdict about a pair of memories: `leave` | `merge` | `split` | `delete`, with an optional note. Append-only occurrence ledger: a re-read is a new row, and the verdict is keyed on SHA-256 hashes of BOTH memories' exact title+body — editing either text invalidates the verdict by construction, returning the pair to the queue without a sweep. Pair order is normalized, so `(a,b)` and `(b,a)` are one pair. The verdict is stamped with the PROVEN pen from the connection; there is no `by` argument. ★ Verdict ≠ approval to act: this never executes a fix, has no bulk-apply surface, and stores nothing about the rows themselves. Use `memory_triage_list` to read the standing verdicts.",
         annotations(

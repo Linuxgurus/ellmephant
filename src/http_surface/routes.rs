@@ -162,6 +162,16 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/tags/collisions",
+        tool: "memory_tag_collisions",
+    },
+    Route {
+        method: "POST",
+        path: "/tags/merge",
+        tool: "memory_tags_merge",
+    },
+    Route {
+        method: "GET",
         path: "/style",
         tool: "memory_style",
     },

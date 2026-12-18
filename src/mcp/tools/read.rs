@@ -592,6 +592,37 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
     }
 
     #[tool(
+        name = "memory_tag_collisions",
+        description = "Audit visible tags for mechanical collisions: groups whose tags differ only by case, singular/plural (`s`/`es`/`ies`), or edit distance <= 1, with counts and row keys. Pure string work, no judgements and no semantic synonyms. Known false friends are reported separately in `excluded` (`todo`/`todos`); double-tagging — a row carrying BOTH tags of a pair — is reported as its own `double_tagged` class, never hidden by a merge. Read-only, VISIBLE-scoped through the caller's Reader.",
+        annotations(
+            title = "Find tag collisions",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn memory_tag_collisions(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(_): Parameters<ListParams>,
+    ) -> std::result::Result<String, String> {
+        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
+        let out = self
+            .with_read("memory_tag_collisions", reader, move |s| s.tag_collisions())
+            .await?;
+        tracing::info!(
+            tool = "memory_tag_collisions",
+            pairs = out.pairs.len(),
+            double_tagged = out.double_tagged.len(),
+            "tag collisions found"
+        );
+        Ok(json_ok(
+            serde_json::to_value(&out).map_err(|e| e.to_string())?,
+        ))
+    }
+
+    #[tool(
         name = "memory_reembed",
         description = REEMBED_DESCRIPTION,
         annotations(

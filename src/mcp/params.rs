@@ -1162,9 +1162,14 @@ pub struct ChannelInviteParams {
 pub struct ChannelPresentParams {
     #[serde(default)]
     #[schemars(
-        description = "A token for THIS turn boundary (e.g. the task key plus a counter). The same token twice is the SAME opportunity and adds no miss, so a retry or a second step in one turn cannot lock the pen. Omit only if every call really is a new boundary."
+        description = "A token for THIS step boundary (e.g. the task key plus a counter). The same token twice inside the short boundary window is the SAME opportunity and adds no miss; a long turn needs `turn_id` to stay one opportunity. Omit only if every call really is a new boundary."
     )]
     pub boundary: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        description = "Optional token for the TURN, distinct from the per-step `boundary` (e.g. `brain-48369`). While the same turn_id is presented inside the turn fail-safe window, it is the SAME opportunity and adds no miss even when the step token changes or the turn runs past two minutes. A different turn_id is a new opportunity; absent falls back to the short boundary window. The ledger records both tokens."
+    )]
+    pub turn_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

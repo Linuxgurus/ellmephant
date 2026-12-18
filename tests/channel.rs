@@ -793,3 +793,92 @@ fn a_waiter_with_no_cursor_starts_at_the_head_and_a_typo_is_not_success() {
         .expect_err("a typo is not 'nothing to prune'");
     assert!(err.to_string().contains("no channel named"), "{err}");
 }
+
+#[test]
+fn a_long_turn_is_one_opportunity_even_after_the_old_window() {
+    let (_dir, conn) = store();
+    channel::invite(&conn, "james", "james", "ops_team").expect("sender is a member");
+    channel::invite(&conn, "james", "cline", "ops_team").expect("invite");
+    channel::send(&conn, "james", "ops_team", "news", None).expect("send");
+
+    assert_eq!(
+        channel::present_with_turn(&conn, "cline", Some("step-1"), Some("brain-1"))
+            .expect("first step"),
+        1
+    );
+    // Age past the legacy 120s boundary window, still inside one turn.
+    conn.execute(
+        "UPDATE channel_boundary SET at = datetime('now','-10 minutes')
+          WHERE pen_id = (SELECT id FROM pen WHERE name='cline')",
+        [],
+    )
+    .expect("age the turn");
+    assert_eq!(
+        channel::present_with_turn(&conn, "cline", Some("step-2"), Some("brain-1"))
+            .expect("second step in the same turn"),
+        0,
+        "the same turn is not a second opportunity"
+    );
+
+    let misses: i64 = conn
+        .query_row(
+            "SELECT MAX(misses) FROM channel_delivery
+              WHERE pen_id = (SELECT id FROM pen WHERE name='cline')",
+            [],
+            |r| r.get(0),
+        )
+        .expect("delivery");
+    assert_eq!(misses, 1, "one turn, one miss, however long it runs");
+
+    let (counted, total, last_boundary): (i64, i64, String) = conn
+        .query_row(
+            "SELECT SUM(counted), COUNT(*),
+                    (SELECT boundary FROM channel_boundary_event
+                      WHERE pen_id = (SELECT id FROM pen WHERE name='cline')
+                      ORDER BY id DESC LIMIT 1)
+               FROM channel_boundary_event
+              WHERE pen_id = (SELECT id FROM pen WHERE name='cline')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("ledger");
+    assert_eq!(counted, 1, "only the first presentation counted");
+    assert_eq!(total, 2, "the ledger records the repeated step too");
+    assert_eq!(last_boundary, "step-2", "and which step was offered again");
+}
+
+#[test]
+fn a_new_turn_is_a_new_opportunity_and_a_stale_turn_cannot_buy_immunity() {
+    let (_dir, conn) = store();
+    channel::invite(&conn, "james", "james", "ops_team").expect("sender is a member");
+    channel::invite(&conn, "james", "cline", "ops_team").expect("invite");
+    channel::send(&conn, "james", "ops_team", "news", None).expect("send");
+
+    channel::present_with_turn(&conn, "cline", Some("step-1"), Some("brain-1")).expect("turn 1");
+    channel::present_with_turn(&conn, "cline", Some("step-2"), Some("brain-1"))
+        .expect("same turn again");
+    channel::present_with_turn(&conn, "cline", Some("step-1"), Some("brain-2"))
+        .expect("a new turn is a new opportunity");
+
+    let misses = |conn: &Connection| -> i64 {
+        conn.query_row(
+            "SELECT MAX(misses) FROM channel_delivery
+              WHERE pen_id = (SELECT id FROM pen WHERE name='cline')",
+            [],
+            |r| r.get(0),
+        )
+        .expect("delivery")
+    };
+    assert_eq!(misses(&conn), 2, "turn 2 counted once");
+
+    // A reused turn token cannot buy permanent immunity: past the fail-safe it counts again (#168).
+    conn.execute(
+        "UPDATE channel_boundary SET at = datetime('now','-2 hours')
+          WHERE pen_id = (SELECT id FROM pen WHERE name='cline')",
+        [],
+    )
+    .expect("age the turn past the fail-safe");
+    channel::present_with_turn(&conn, "cline", Some("step-3"), Some("brain-2"))
+        .expect("stale turn is a new opportunity");
+    assert_eq!(misses(&conn), 3, "the fail-safe stops a reused turn token");
+}

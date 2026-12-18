@@ -288,7 +288,7 @@ pub async fn mail_surrogate_grant(
     let caller = match caller.pen_or(
         "refused: granting a name needs a proven pen — send `X-Stet-From` and `X-Stet-Auth`",
     ) {
-        Ok(name) => name.to_string(),
+        Ok(pen) => pen.clone(),
         Err(r) => return Err(refusal_response(json, r, StatusCode::UNAUTHORIZED)),
     };
     let bytes = match body_bytes(body).await {
@@ -310,26 +310,16 @@ pub async fn mail_surrogate_grant(
         Ok(a) => a,
         Err(e) => return Err(ApiError::bad(json, format!("bad JSON: {e}"))),
     };
-    if !caller.eq_ignore_ascii_case(ask.grantor.trim()) {
-        return Err(ApiError::new(
-            json,
-            StatusCode::FORBIDDEN,
-            format!(
-                "refused: `{caller}` may grant its OWN name only; `{}` must grant itself",
-                ask.grantor
-            ),
-        ));
-    }
-    let scopes = ask.scopes.unwrap_or_else(|| "send".to_string());
+    let cmd = crate::ops::MailGrant {
+        grantor: ask.grantor,
+        surrogate: ask.surrogate,
+        scopes: ask.scopes.unwrap_or_else(|| "send".to_string()),
+        expires_at: ask.expires_at,
+        note: ask.note,
+    };
     match server
         .with_store("mail_surrogate_grant", move |s| {
-            s.mail_grant(
-                &ask.grantor,
-                &ask.surrogate,
-                &scopes,
-                ask.expires_at.as_deref(),
-                ask.note.as_deref(),
-            )
+            crate::ops::mail_surrogate_grant(s, &caller, cmd)
         })
         .await
     {
@@ -346,7 +336,7 @@ pub async fn mail_surrogate_grant(
                 |_| "granted\n".to_string(),
             ),
         ),
-        Err(e) => Err(ApiError::bad(json, &e)),
+        Err(e) => Err(ApiError::store(json, e)),
     }
 }
 
@@ -361,7 +351,7 @@ pub async fn mail_surrogate_revoke(
     let json = Params::parse(raw.as_deref()).json();
     authorize(&state, &headers, json)?;
     let caller = match caller.pen_or("refused: revoking needs a proven pen") {
-        Ok(name) => name.to_string(),
+        Ok(pen) => pen.clone(),
         Err(r) => return Err(refusal_response(json, r, StatusCode::UNAUTHORIZED)),
     };
     let bytes = match body_bytes(body).await {
@@ -377,16 +367,9 @@ pub async fn mail_surrogate_revoke(
         Ok(a) => a,
         Err(e) => return Err(ApiError::bad(json, format!("bad JSON: {e}"))),
     };
-    if !caller.eq_ignore_ascii_case(ask.grantor.trim()) {
-        return Err(ApiError::new(
-            json,
-            StatusCode::FORBIDDEN,
-            format!("refused: `{caller}` may revoke its OWN grants only"),
-        ));
-    }
     match server
         .with_store("mail_surrogate_revoke", move |s| {
-            s.mail_revoke(&ask.grantor, &ask.surrogate)
+            crate::ops::mail_surrogate_revoke(s, &caller, &ask.grantor, &ask.surrogate)
         })
         .await
     {
@@ -399,7 +382,7 @@ pub async fn mail_surrogate_revoke(
                 |n| format!("revoked {n}\n"),
             ),
         ),
-        Err(e) => Err(ApiError::bad(json, &e)),
+        Err(e) => Err(ApiError::store(json, e)),
     }
 }
 
@@ -413,20 +396,18 @@ pub async fn mail_surrogate_list(
     let params = Params::parse(raw.as_deref());
     let json = params.json();
     authorize(&state, &headers, json)?;
-    let caller = match caller.pen_or("refused: listing grants needs a proven pen") {
-        Ok(name) => name.to_string(),
+    let who = match caller.pen_or("refused: listing grants needs a proven pen") {
+        Ok(name) => name.clone(),
         Err(r) => return Err(refusal_response(json, r, StatusCode::UNAUTHORIZED)),
     };
     let subject = params
         .maybe("surrogate")
         .map(ToString::to_string)
-        .unwrap_or(caller);
+        .unwrap_or_else(|| who.as_str().to_string());
     match server
-        .with_read(
-            "mail_surrogate_list",
-            crate::store::audience::Reader::pen(&subject),
-            move |s| s.mail_surrogates_of(&subject),
-        )
+        .with_read("mail_surrogate_list", reader_from(&caller), move |s| {
+            s.mail_surrogates_of(&subject)
+        })
         .await
     {
         Ok(rows) => present(

@@ -142,3 +142,52 @@ pub fn memory_rename(
     session.channel_gate(caller.as_str(), crate::store::channel::Class::Record)?;
     session.rename_memory(caller.as_str(), key, new_key)
 }
+
+pub struct MailGrant {
+    pub grantor: String,
+    pub surrogate: String,
+    pub scopes: String,
+    pub expires_at: Option<String>,
+    pub note: Option<String>,
+}
+
+/// Lend a pen's OWN name for mail. A pen may grant its own name and no other: the grant is the
+/// grantor's to give, and `mail_grant` alone has no caller to compare against.
+pub fn mail_surrogate_grant(
+    session: &Session,
+    caller: &Pen,
+    grant: MailGrant,
+) -> Result<crate::store::mail::Surrogate> {
+    let grantor = grant.grantor.trim();
+    if !caller.as_str().eq_ignore_ascii_case(grantor) {
+        return Err(crate::error::Error::Forbidden(format!(
+            "`{}` may grant its OWN name only; `{}` must grant itself",
+            caller.as_str(),
+            grant.grantor
+        )));
+    }
+    session.mail_grant(
+        grantor,
+        &grant.surrogate,
+        &grant.scopes,
+        grant.expires_at.as_deref(),
+        grant.note.as_deref(),
+    )
+}
+
+/// Take back a grant. Only the grantor may revoke, for the same reason only the grantor may
+/// grant: the name lent is the caller's own.
+pub fn mail_surrogate_revoke(
+    session: &Session,
+    caller: &Pen,
+    grantor: &str,
+    surrogate: &str,
+) -> Result<usize> {
+    if !caller.as_str().eq_ignore_ascii_case(grantor.trim()) {
+        return Err(crate::error::Error::Forbidden(format!(
+            "`{}` may revoke its OWN grants only",
+            caller.as_str()
+        )));
+    }
+    session.mail_revoke(grantor, surrogate)
+}

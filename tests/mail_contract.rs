@@ -334,6 +334,73 @@ async fn the_four_read_verbs_answer_over_http() {
 }
 
 #[tokio::test]
+async fn a_garbage_deadline_is_refused_on_both_doors() {
+    let dir = tempfile::tempdir().unwrap();
+    let (secret, _other_secret) = provision(dir.path());
+    let (app, mcp) = doors(dir.path());
+
+    let bad = serde_json::json!({
+        "grantor": PEN, "surrogate": OTHER, "expires_at": "later",
+    })
+    .to_string();
+    let (status, out) = request(
+        &app,
+        Method::POST,
+        "/mail/surrogate/grant?format=json",
+        Some((PEN, &secret)),
+        Some("application/json"),
+        &bad,
+    )
+    .await;
+    assert!(
+        status == StatusCode::BAD_REQUEST || status == StatusCode::UNPROCESSABLE_ENTITY,
+        "HTTP accepted a garbage deadline: {status} {out}"
+    );
+    assert!(out.contains("RFC3339"), "{out}");
+
+    let err = mcp_call(
+        mcp.clone(),
+        Some(PEN),
+        "mail_surrogate_grant",
+        serde_json::json!({
+            "grantor": PEN, "surrogate": OTHER, "expires_at": "later",
+        }),
+    )
+    .await
+    .expect_err("MCP accepted a garbage deadline");
+    assert!(err.contains("RFC3339"), "{err}");
+
+    // An RFC3339 past deadline is accepted and lapses immediately on both doors.
+    let past = serde_json::json!({
+        "grantor": PEN, "surrogate": OTHER, "expires_at": "2000-01-01T00:00:00Z",
+    })
+    .to_string();
+    let (status, out) = request(
+        &app,
+        Method::POST,
+        "/mail/surrogate/grant?format=json",
+        Some((PEN, &secret)),
+        Some("application/json"),
+        &past,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "HTTP grant: {out}");
+    assert!(out.contains("2000-01-01 00:00:00"), "{out}");
+
+    let ok = mcp_call(
+        mcp,
+        Some(PEN),
+        "mail_surrogate_grant",
+        serde_json::json!({
+            "grantor": PEN, "surrogate": OTHER, "expires_at": "2000-01-01T00:00:00Z",
+        }),
+    )
+    .await
+    .expect("MCP grant");
+    assert!(ok.contains("2000-01-01 00:00:00"), "{ok}");
+}
+
+#[tokio::test]
 async fn an_unproven_reader_is_refused_on_both_doors() {
     let dir = tempfile::tempdir().unwrap();
     let (_secret, other_secret) = provision(dir.path());

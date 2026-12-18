@@ -952,7 +952,7 @@ pub struct MailGrantParams {
     pub scopes: Option<String>,
     #[serde(default)]
     #[schemars(
-        description = "Optional ISO datetime after which the grant lapses. Omit for standing until revoked."
+        description = "Optional RFC3339 datetime after which the grant lapses, e.g. `2027-01-31T00:00:00Z` (stored and compared in UTC). Omit for standing until revoked."
     )]
     pub expires_at: Option<String>,
     #[serde(default)]

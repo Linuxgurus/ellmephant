@@ -5,12 +5,220 @@ use crate::error::{Error, Result};
 
 use super::pen;
 
-pub const GATE_NONE: &str = "none";
-pub const GATE_WRITES: &str = "writes";
-pub const GATE_ALL: &str = "all";
+pub const GATE_NONE: &str = Gate::None.as_str();
+pub const GATE_WRITES: &str = Gate::Writes.as_str();
+pub const GATE_ALL: &str = Gate::All.as_str();
 
 pub const OPS_TEAM: &str = "ops_team";
 pub const EMERGENCY: &str = "emergency";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gate {
+    None,
+    Writes,
+    All,
+}
+
+impl Gate {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Gate::None => "none",
+            Gate::Writes => "writes",
+            Gate::All => "all",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self> {
+        let gate = raw.trim().to_ascii_lowercase();
+        match gate.as_str() {
+            "none" => Ok(Gate::None),
+            "writes" => Ok(Gate::Writes),
+            "all" => Ok(Gate::All),
+            _ => Err(Error::Invalid(format!(
+                "gate must be `none`, `writes` or `all`, not {gate:?}"
+            ))),
+        }
+    }
+
+    pub fn allows(self, class: Class) -> bool {
+        match (class, self) {
+            (_, Gate::None) => false,
+            (Class::Record, Gate::Writes | Gate::All) => true,
+            (Class::Acting, Gate::All) => true,
+            (Class::Acting, Gate::Writes) => false,
+        }
+    }
+
+    fn is_none(self) -> bool {
+        self == Gate::None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Membership {
+    Open,
+    List,
+}
+
+impl Membership {
+    const ALL: [Membership; 2] = [Membership::Open, Membership::List];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Membership::Open => "open",
+            Membership::List => "list",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self> {
+        let members = raw.trim().to_ascii_lowercase();
+        match members.as_str() {
+            "open" => Ok(Membership::Open),
+            "list" => Ok(Membership::List),
+            _ => Err(Error::Invalid(format!(
+                "members must be `open` or `list`, not {members:?}"
+            ))),
+        }
+    }
+
+    pub fn allows(self, state: Option<MemberState>) -> bool {
+        match self {
+            Membership::Open => state != Some(MemberState::Out),
+            Membership::List => state == Some(MemberState::In),
+        }
+    }
+
+    fn requires_keeper(self) -> bool {
+        self == Membership::List
+    }
+
+    fn sql_branch(self, channel: &str, pen_id: &str) -> String {
+        let mode = self.as_str();
+        let (quantifier, state) = match self {
+            Membership::Open => ("NOT EXISTS", MemberState::Out),
+            Membership::List => ("EXISTS", MemberState::In),
+        };
+        format!(
+            "({channel}.members = '{mode}' AND {quantifier} (
+                SELECT 1 FROM channel_member cm
+                 WHERE cm.channel = {channel}.key AND cm.pen_id = {pen_id}
+                   AND cm.state = '{}'))",
+            state.as_str()
+        )
+    }
+
+    fn sql_predicate(channel: &str, pen_id: &str) -> String {
+        let branches: Vec<String> = Self::ALL
+            .iter()
+            .map(|membership| membership.sql_branch(channel, pen_id))
+            .collect();
+        format!("({})", branches.join(" OR "))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberState {
+    In,
+    Out,
+}
+
+impl MemberState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            MemberState::In => "in",
+            MemberState::Out => "out",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self> {
+        let state = raw.trim().to_ascii_lowercase();
+        match state.as_str() {
+            "in" => Ok(MemberState::In),
+            "out" => Ok(MemberState::Out),
+            _ => Err(Error::Invalid(format!(
+                "member state must be `in` or `out`, not {state:?}"
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Clock {
+    Send,
+    Delivery,
+}
+
+impl Clock {
+    const ALL: [Clock; 2] = [Clock::Send, Clock::Delivery];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Clock::Send => "send",
+            Clock::Delivery => "delivery",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self> {
+        let clock = raw.trim().to_ascii_lowercase();
+        match clock.as_str() {
+            "send" => Ok(Clock::Send),
+            "delivery" => Ok(Clock::Delivery),
+            _ => Err(Error::Invalid(format!(
+                "clock must be `send` or `delivery`, not {clock:?}"
+            ))),
+        }
+    }
+
+    pub fn allows(self, presented: bool) -> bool {
+        match self {
+            Clock::Send => true,
+            Clock::Delivery => presented,
+        }
+    }
+
+    fn since_expr(self, delivery: &str) -> String {
+        match self {
+            Clock::Send => format!("{delivery}.available_at"),
+            Clock::Delivery => format!("{delivery}.presented_at"),
+        }
+    }
+
+    fn sql_since(clock: &str, delivery: &str) -> String {
+        let branches: Vec<String> = Self::ALL
+            .iter()
+            .map(|c| {
+                format!(
+                    "WHEN {clock} = '{}' THEN {}",
+                    c.as_str(),
+                    c.since_expr(delivery)
+                )
+            })
+            .collect();
+        format!("CASE {} END", branches.join(" "))
+    }
+
+    fn breach_branch(self, clock: &str, delivery: &str, grace: &str) -> String {
+        let mode = self.as_str();
+        let since = self.since_expr(delivery);
+        match self {
+            Clock::Send => format!(
+                "({clock} = '{mode}' AND strftime('%s','now') - strftime('%s', {since}) >= {grace})"
+            ),
+            Clock::Delivery => format!(
+                "({clock} = '{mode}' AND {since} IS NOT NULL AND \
+                 strftime('%s','now') - strftime('%s', {since}) >= {grace})"
+            ),
+        }
+    }
+
+    fn sql_breach_condition(clock: &str, delivery: &str, grace: &str) -> String {
+        let branches: Vec<String> = Self::ALL
+            .iter()
+            .map(|c| c.breach_branch(clock, delivery, grace))
+            .collect();
+        format!("({})", branches.join(" OR "))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Class {
@@ -19,11 +227,8 @@ pub enum Class {
 }
 
 impl Class {
-    fn gated_by(self, gate: &str) -> bool {
-        match self {
-            Class::Record => gate == GATE_WRITES || gate == GATE_ALL,
-            Class::Acting => gate == GATE_ALL,
-        }
+    fn gated_by(self, gate: Gate) -> bool {
+        gate.allows(self)
     }
 }
 
@@ -110,51 +315,62 @@ pub fn channels(conn: &Connection) -> Result<Vec<Channel>> {
 }
 
 fn members_of(conn: &Connection, channel: &str) -> Result<Vec<i64>> {
-    let mut stmt = conn.prepare(
+    let membership = Membership::sql_predicate("c", "p.id");
+    let mut stmt = conn.prepare(&format!(
         "SELECT p.id
            FROM pen p JOIN channel c ON lower(c.key) = lower(?1)
           WHERE p.kind = 'self' AND p.ceased_at IS NULL AND lower(p.name) <> 'estate'
-            AND (
-                 (c.members = 'open' AND NOT EXISTS (
-                      SELECT 1 FROM channel_member m
-                       WHERE m.channel = c.key AND m.pen_id = p.id AND m.state = 'out'))
-              OR (c.members = 'list' AND EXISTS (
-                      SELECT 1 FROM channel_member m
-                       WHERE m.channel = c.key AND m.pen_id = p.id AND m.state = 'in'))
-            )
-          ORDER BY p.id",
-    )?;
+            AND {membership}
+          ORDER BY p.id"
+    ))?;
     let rows = stmt.query_map(params![channel], |r| r.get(0))?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+fn member_targets(channel: &str) -> Vec<String> {
+    let mut targets = vec![channel.to_string()];
+    if channel.eq_ignore_ascii_case(OPS_TEAM) {
+        targets.push(EMERGENCY.to_string());
+    }
+    targets
+}
+
+fn record_membership(
+    tx: &Connection,
+    targets: &[String],
+    member_id: i64,
+    state: MemberState,
+    event_pen_id: i64,
+    event_now: &str,
+) -> Result<()> {
+    for target in targets {
+        tx.execute(
+            "INSERT INTO channel_member (channel, pen_id, state) VALUES (?1, ?2, ?3)
+             ON CONFLICT(channel, pen_id) DO UPDATE SET state = ?3, at = datetime('now')",
+            params![target, member_id, state.as_str()],
+        )?;
+        tx.execute(
+            "INSERT INTO channel_event (channel, pen_id, action, was, now)
+             VALUES (?1, ?2, 'members', NULL, ?3)",
+            params![target, event_pen_id, event_now],
+        )?;
+    }
+    Ok(())
 }
 
 pub fn join(conn: &Connection, pen: &str, channel: &str) -> Result<()> {
     let id = pen::require(conn, pen)?;
     let ch = channel_row(conn, channel)?;
-    if ch.members == "list" && !keeper(pen) {
+    if Membership::parse(&ch.members)?.requires_keeper() && !keeper(pen) {
         return Err(Error::Invalid(format!(
             "refused: #{chan} is invite-only (`list`); a pen cannot add itself. Ask `estate` or \
              `james` to invite you.",
             chan = ch.key
         )));
     }
-    let mut targets = vec![ch.key.clone()];
-    if ch.key.eq_ignore_ascii_case(OPS_TEAM) {
-        targets.push(EMERGENCY.to_string());
-    }
+    let targets = member_targets(&ch.key);
     let tx = conn.unchecked_transaction()?;
-    for target in targets {
-        tx.execute(
-            "INSERT INTO channel_member (channel, pen_id, state) VALUES (?1, ?2, 'in')
-             ON CONFLICT(channel, pen_id) DO UPDATE SET state = 'in', at = datetime('now')",
-            params![target, id],
-        )?;
-        tx.execute(
-            "INSERT INTO channel_event (channel, pen_id, action, was, now)
-             VALUES (?1, ?2, 'members', NULL, 'joined')",
-            params![target, id],
-        )?;
-    }
+    record_membership(&tx, &targets, id, MemberState::In, id, "joined")?;
     tx.commit()?;
     Ok(())
 }
@@ -178,24 +394,17 @@ pub fn invite(conn: &Connection, actor: &str, pen: &str, channel: &str) -> Resul
         )));
     }
     let ch = channel_row(conn, channel)?;
-    let mut targets = vec![ch.key.clone()];
-    if ch.key.eq_ignore_ascii_case(OPS_TEAM) {
-        targets.push(EMERGENCY.to_string());
-    }
+    let targets = member_targets(&ch.key);
     let tx = conn.unchecked_transaction()?;
     let actor_id = pen::require(conn, actor)?;
-    for target in targets {
-        tx.execute(
-            "INSERT INTO channel_member (channel, pen_id, state) VALUES (?1, ?2, 'in')
-             ON CONFLICT(channel, pen_id) DO UPDATE SET state = 'in', at = datetime('now')",
-            params![target, id],
-        )?;
-        tx.execute(
-            "INSERT INTO channel_event (channel, pen_id, action, was, now)
-             VALUES (?1, ?2, 'members', NULL, ?3)",
-            params![target, actor_id, format!("invited {pen}")],
-        )?;
-    }
+    record_membership(
+        &tx,
+        &targets,
+        id,
+        MemberState::In,
+        actor_id,
+        &format!("invited {pen}"),
+    )?;
     tx.commit()?;
     Ok(())
 }
@@ -213,13 +422,13 @@ pub fn leave(conn: &Connection, pen: &str, channel: &str) -> Result<()> {
     }
     let tx = conn.unchecked_transaction()?;
     tx.execute(
-        "INSERT INTO channel_member (channel, pen_id, state) VALUES (?1, ?2, 'out')
-         ON CONFLICT(channel, pen_id) DO UPDATE SET state = 'out', at = datetime('now')",
-        params![ch.key, id],
+        "INSERT INTO channel_member (channel, pen_id, state) VALUES (?1, ?2, ?3)
+         ON CONFLICT(channel, pen_id) DO UPDATE SET state = ?3, at = datetime('now')",
+        params![ch.key, id, MemberState::Out.as_str()],
     )?;
     tx.execute(
-        "INSERT INTO channel_event (channel, pen_id, action, was, now) VALUES (?1, ?2, 'members', 'in', 'left')",
-        params![ch.key, id],
+        "INSERT INTO channel_event (channel, pen_id, action, was, now) VALUES (?1, ?2, 'members', ?3, 'left')",
+        params![ch.key, id, MemberState::In.as_str()],
     )?;
     tx.execute(
         "UPDATE channel_delivery SET fetched_at = COALESCE(fetched_at, datetime('now'))
@@ -582,23 +791,15 @@ pub fn create(
     if title.is_empty() {
         return Err(Error::Invalid("a channel needs a title".into()));
     }
-    let members = members.trim().to_ascii_lowercase();
-    if members != "open" && members != "list" {
-        return Err(Error::Invalid(format!(
-            "members must be `open` or `list`, not {members:?}"
-        )));
-    }
-    let gate = gate.trim().to_ascii_lowercase();
-    if !matches!(gate.as_str(), "none" | "writes" | "all") {
-        return Err(Error::Invalid(format!(
-            "gate must be `none`, `writes` or `all`, not {gate:?}"
-        )));
-    }
-    if (members == "list" || gate != "none") && !keeper(pen) {
+    let members = Membership::parse(members)?;
+    let gate = Gate::parse(gate)?;
+    if (members.requires_keeper() || !gate.is_none()) && !keeper(pen) {
         return Err(Error::Invalid(format!(
             "refused: creating a channel with gate `{gate}` or members `{members}` needs `estate` or `james`; \
              the proven caller is `{pen}`. A channel that can stop a pen writing to the record \
-             is not something any pen may make on its own."
+             is not something any pen may make on its own.",
+            gate = gate.as_str(),
+            members = members.as_str()
         )));
     }
     let exists: bool = conn.query_row(
@@ -615,47 +816,42 @@ pub fn create(
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "INSERT INTO channel (key, title, members, gate) VALUES (?1, ?2, ?3, ?4)",
-        params![key, title, members, gate],
+        params![key, title, members.as_str(), gate.as_str()],
     )?;
-    if members == "list" {
+    if members == Membership::List {
         tx.execute(
-            "INSERT OR IGNORE INTO channel_member (channel, pen_id, state) VALUES (?1, ?2, 'in')",
-            params![key, pen_id],
+            "INSERT OR IGNORE INTO channel_member (channel, pen_id, state) VALUES (?1, ?2, ?3)",
+            params![key, pen_id, MemberState::In.as_str()],
         )?;
     }
     tx.execute(
         "INSERT INTO channel_event (channel, pen_id, action, was, now) VALUES (?1, ?2, 'create', NULL, ?3)",
-        params![key, pen_id, format!("{members}/{gate}")],
+        params![key, pen_id, format!("{}/{}", members.as_str(), gate.as_str())],
     )?;
     tx.commit()?;
     channel_row(conn, &key)
 }
 
 pub fn set_gate(conn: &Connection, pen: &str, channel: &str, gate: &str) -> Result<Channel> {
-    let gate = gate.trim().to_ascii_lowercase();
-    if !matches!(gate.as_str(), "none" | "writes" | "all") {
-        return Err(Error::Invalid(format!(
-            "gate must be `none`, `writes` or `all`, not {gate:?}"
-        )));
-    }
+    let gate = Gate::parse(gate)?;
     if !keeper(pen) {
         return Err(Error::Invalid(format!(
             "refused: changing a gate needs `estate` or `james`; the proven caller is `{pen}`"
         )));
     }
     let row = channel_row(conn, channel)?;
-    if row.gate == gate {
+    if row.gate == gate.as_str() {
         return Ok(row);
     }
     let pen_id = pen::require(conn, pen)?;
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "UPDATE channel SET gate = ?2 WHERE key = ?1",
-        params![row.key, gate],
+        params![row.key, gate.as_str()],
     )?;
     tx.execute(
         "INSERT INTO channel_event (channel, pen_id, action, was, now) VALUES (?1, ?2, 'gate', ?3, ?4)",
-        params![row.key, pen_id, row.gate, gate],
+        params![row.key, pen_id, row.gate, gate.as_str()],
     )?;
     tx.commit()?;
     channel_row(conn, &row.key)
@@ -692,53 +888,41 @@ pub struct Member {
 
 pub fn members(conn: &Connection, channel: &str) -> Result<Vec<Member>> {
     let row = channel_row(conn, channel)?;
-    let mut out = Vec::new();
-    if row.members == "list" {
-        let mut stmt = conn.prepare(
-            "SELECT p.name, m.at
-               FROM channel_member m JOIN pen p ON p.id = m.pen_id
-              WHERE m.channel = ?1 AND m.state = 'in' AND p.ceased_at IS NULL
-                AND p.kind = 'self' AND lower(p.name) <> 'estate'
-              ORDER BY p.name",
-        )?;
-        let rows = stmt
-            .query_map(params![row.key], |r| {
-                Ok(Member {
-                    pen: r.get(0)?,
-                    state: "in".to_string(),
-                    explicit: true,
-                    since: Some(r.get(1)?),
-                })
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        return Ok(rows);
-    }
-
+    let membership = Membership::parse(&row.members)?;
     let mut stmt = conn.prepare(
-        "SELECT p.name,
-                (SELECT m.at FROM channel_member m
-                  WHERE m.channel = ?1 AND m.pen_id = p.id AND m.state = 'out'),
-                EXISTS (SELECT 1 FROM channel_member m2
-                         WHERE m2.channel = ?1 AND m2.pen_id = p.id AND m2.state = 'in')
+        "SELECT p.name, m.state, m.at
            FROM pen p
+           LEFT JOIN channel_member m ON m.channel = ?1 AND m.pen_id = p.id
           WHERE p.kind = 'self' AND p.ceased_at IS NULL AND lower(p.name) <> 'estate'
           ORDER BY p.name",
     )?;
     let rows = stmt.query_map(params![row.key], |r| {
-        let out_at: Option<String> = r.get(1)?;
-        let invited: bool = r.get(2)?;
-        Ok((r.get::<_, String>(0)?, out_at, invited))
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, Option<String>>(2)?,
+        ))
     })?;
+    let mut out = Vec::new();
     for row in rows {
-        let (pen, out_at, invited) = row?;
-        if out_at.is_some() && !invited {
+        let (pen, state, at) = row?;
+        let state = state.as_deref().map(MemberState::parse).transpose()?;
+        if !membership.allows(state) {
             continue;
         }
+        let explicit = match membership {
+            Membership::List => true,
+            Membership::Open => state == Some(MemberState::In),
+        };
         out.push(Member {
             pen,
-            state: "in".to_string(),
-            explicit: out_at.is_some() || invited,
-            since: out_at,
+            state: MemberState::In.as_str().to_string(),
+            explicit,
+            since: if membership == Membership::List {
+                at
+            } else {
+                None
+            },
         });
     }
     Ok(out)
@@ -810,62 +994,50 @@ pub fn history(conn: &Connection, channel: &str, since: i64, limit: i64) -> Resu
 
 pub fn breach(conn: &Connection, pen: &str) -> Result<Option<Breach>> {
     let id = pen::require(conn, pen)?;
+    let membership = Membership::sql_predicate("c", "d.pen_id");
+    let since = Clock::sql_since("c.clock", "d");
+    let clock = Clock::sql_breach_condition("c.clock", "d", "c.grace_secs");
+    let sql = format!(
+        "SELECT c.key, m.seq, c.gate,
+                {since} AS since,
+                d.misses,
+                strftime('%s', 'now') - strftime('%s', {since}) AS age_secs,
+                strftime('%s', 'now')
+                  - strftime('%s', COALESCE(d.presented_at, d.available_at)) AS lock_age_secs,
+                c.lock_max_secs
+           FROM channel_delivery d
+           JOIN channel_message m ON m.seq = d.seq
+           JOIN channel c ON c.key = m.channel
+          WHERE d.pen_id = ?1
+            AND d.fetched_at IS NULL
+            AND c.gate <> '{}'
+            AND {membership}
+            AND d.misses >= c.misses_to_gate
+            AND {clock}
+          ORDER BY m.seq
+          LIMIT 1",
+        Gate::None.as_str()
+    );
     let found = conn
-        .query_row(
-            "SELECT c.key, m.seq, c.gate,
-                    CASE WHEN c.clock = 'send' THEN d.available_at ELSE d.presented_at END AS since,
-                    d.misses,
-                    strftime('%s', 'now')
-                      - strftime('%s', CASE WHEN c.clock = 'send' THEN d.available_at
-                                            ELSE d.presented_at END) AS age_secs,
-                    strftime('%s', 'now')
-                      - strftime('%s', COALESCE(d.presented_at, d.available_at)) AS lock_age_secs,
-                    c.lock_max_secs
-               FROM channel_delivery d
-               JOIN channel_message m ON m.seq = d.seq
-               JOIN channel c ON c.key = m.channel
-              WHERE d.pen_id = ?1
-                AND d.fetched_at IS NULL
-                AND c.gate <> 'none'
-                AND (
-                      (c.members = 'open' AND NOT EXISTS (
-                         SELECT 1 FROM channel_member mm
-                          WHERE mm.channel = c.key AND mm.pen_id = d.pen_id AND mm.state = 'out'))
-                   OR (c.members = 'list' AND EXISTS (
-                         SELECT 1 FROM channel_member mm
-                          WHERE mm.channel = c.key AND mm.pen_id = d.pen_id AND mm.state = 'in'))
-                )
-                AND d.misses >= c.misses_to_gate
-                AND (
-                      (c.clock = 'send'
-                       AND strftime('%s', 'now') - strftime('%s', d.available_at) >= c.grace_secs)
-                   OR (c.clock = 'delivery'
-                       AND d.presented_at IS NOT NULL
-                       AND strftime('%s', 'now') - strftime('%s', d.presented_at) >= c.grace_secs)
-                )
-              ORDER BY m.seq
-              LIMIT 1",
-            params![id],
-            |r| {
-                Ok(Breach {
-                    channel: r.get(0)?,
-                    seq: r.get(1)?,
-                    gate: r.get(2)?,
-                    since: r.get(3)?,
-                    misses: r.get(4)?,
-                    age_secs: r.get(5)?,
-                    lock_age_secs: r.get(6)?,
-                    lock_max_secs: r.get(7)?,
-                })
-            },
-        )
+        .query_row(&sql, params![id], |r| {
+            Ok(Breach {
+                channel: r.get(0)?,
+                seq: r.get(1)?,
+                gate: r.get(2)?,
+                since: r.get(3)?,
+                misses: r.get(4)?,
+                age_secs: r.get(5)?,
+                lock_age_secs: r.get(6)?,
+                lock_max_secs: r.get(7)?,
+            })
+        })
         .optional()?;
     Ok(found)
 }
 
 pub fn gate(conn: &Connection, pen: &str, class: Class) -> Result<()> {
     match breach(conn, pen) {
-        Ok(Some(b)) if class.gated_by(&b.gate) => {
+        Ok(Some(b)) if class.gated_by(Gate::parse(&b.gate).unwrap_or(Gate::None)) => {
             if b.lock_max_secs > 0 && b.lock_age_secs >= b.lock_max_secs {
                 if let Ok(id) = pen::require(conn, pen) {
                     let tx = conn.unchecked_transaction();
@@ -914,13 +1086,61 @@ mod tests {
 
     #[test]
     fn classes_map_to_gates() {
-        assert!(!Class::Record.gated_by(GATE_NONE));
-        assert!(Class::Record.gated_by(GATE_WRITES));
-        assert!(Class::Record.gated_by(GATE_ALL));
+        assert!(!Class::Record.gated_by(Gate::None));
+        assert!(Class::Record.gated_by(Gate::Writes));
+        assert!(Class::Record.gated_by(Gate::All));
         assert!(
-            !Class::Acting.gated_by(GATE_WRITES),
+            !Class::Acting.gated_by(Gate::Writes),
             "writes does not stop acting"
         );
-        assert!(Class::Acting.gated_by(GATE_ALL));
+        assert!(Class::Acting.gated_by(Gate::All));
+    }
+
+    #[test]
+    fn gate_parses_only_known_modes_case_insensitively() {
+        assert_eq!(Gate::parse("none").unwrap(), Gate::None);
+        assert_eq!(Gate::parse(" WRITES ").unwrap(), Gate::Writes);
+        assert_eq!(Gate::parse("All").unwrap(), Gate::All);
+        for gate in [Gate::None, Gate::Writes, Gate::All] {
+            assert_eq!(Gate::parse(gate.as_str()).unwrap(), gate);
+        }
+        let err = Gate::parse("everything").expect_err("unknown gate");
+        assert!(
+            err.to_string().contains("`none`, `writes` or `all`"),
+            "{err}"
+        );
+        assert_eq!(GATE_ALL, Gate::All.as_str());
+    }
+
+    #[test]
+    fn membership_parses_and_allows_effective_states() {
+        assert_eq!(Membership::parse("open").unwrap(), Membership::Open);
+        assert_eq!(Membership::parse(" LIST ").unwrap(), Membership::List);
+        assert!(Membership::parse("invite").is_err());
+        assert!(Membership::Open.allows(None));
+        assert!(Membership::Open.allows(Some(MemberState::In)));
+        assert!(!Membership::Open.allows(Some(MemberState::Out)));
+        assert!(!Membership::List.allows(None));
+        assert!(Membership::List.allows(Some(MemberState::In)));
+        assert!(!Membership::List.allows(Some(MemberState::Out)));
+        assert!(Membership::List.requires_keeper());
+        assert!(!Membership::Open.requires_keeper());
+    }
+
+    #[test]
+    fn member_state_parses_both_values() {
+        assert_eq!(MemberState::parse("in").unwrap(), MemberState::In);
+        assert_eq!(MemberState::parse("OUT").unwrap(), MemberState::Out);
+        assert!(MemberState::parse("maybe").is_err());
+    }
+
+    #[test]
+    fn clock_parses_and_allows_only_started_windows() {
+        assert_eq!(Clock::parse("send").unwrap(), Clock::Send);
+        assert_eq!(Clock::parse(" Delivery ").unwrap(), Clock::Delivery);
+        assert!(Clock::parse("wall").is_err());
+        assert!(Clock::Send.allows(false));
+        assert!(!Clock::Delivery.allows(false));
+        assert!(Clock::Delivery.allows(true));
     }
 }

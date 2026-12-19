@@ -28,6 +28,19 @@ pub const DUP_PAIRS_DEFINITION: &str = "dup_pairs is what `memory_dupes` counts,
 
 pub const WOVEN_DEFINITION: &str = "woven is the percentage of VISIBLE rows with at least one `memory_link` edge in EITHER direction, where an edge counts only when both ends are visible; woven_inbound counts rows named as a memory target (`to_type = 'memory'`), woven_outbound counts rows that name a visible memory target (`to_type = 'memory'`). A row with both counts once in `woven`.";
 
+/// The `woven` predicate: VISIBLE rows with at least one `memory_link` edge in EITHER direction
+/// counting only when both ends are visible. Shared with `memory_stats` so the
+/// `linked - woven` delta is computed from the same clause the two tools print.
+pub const WOVEN_PREDICATE: &str = "m.id IN (SELECT l.from_id FROM memory_link l WHERE l.to_type = 'memory' \
+                    AND l.to_key IN (SELECT t.key FROM memory t WHERE {pred})) \
+         OR m.key IN (SELECT l.to_key FROM memory_link l WHERE l.to_type = 'memory' \
+                    AND l.from_id IN (SELECT id FROM memory WHERE {pred}))";
+
+/// The number of VISIBLE rows `woven` counts (the numerator behind the percentage).
+pub fn woven_count(conn: &Connection, reader: &Reader) -> Result<i64> {
+    reader.scope().count(conn, "memory m", WOVEN_PREDICATE)
+}
+
 pub const COLD30_DEFINITION: &str = "cold30 is the percentage of VISIBLE rows older than 30 days with `visits = 0` (never read); cold30_population is the number of visible rows older than 30 days. `visits` is the store's only read signal, so cold means never read, not 'not read in the last 30 days'.";
 
 const LOG_SHARE_SUPPRESSED: &str =
@@ -161,14 +174,7 @@ fn measure(conn: &Connection, reader: &Reader, oldest: Option<&str>) -> Result<M
         "m.id IN (SELECT l.from_id FROM memory_link l WHERE l.to_type = 'memory' \
                     AND l.to_key IN (SELECT t.key FROM memory t WHERE {pred}))",
     )?;
-    let woven = scope.count(
-        conn,
-        "memory m",
-        "m.id IN (SELECT l.from_id FROM memory_link l WHERE l.to_type = 'memory' \
-                    AND l.to_key IN (SELECT t.key FROM memory t WHERE {pred})) \
-         OR m.key IN (SELECT l.to_key FROM memory_link l WHERE l.to_type = 'memory' \
-                    AND l.from_id IN (SELECT id FROM memory WHERE {pred}))",
-    )?;
+    let woven = woven_count(conn, reader)?;
 
     let older_than_30d = "created < datetime('now', '-30 days')";
     let cold30_population = scope.count(conn, "memory", older_than_30d)?;

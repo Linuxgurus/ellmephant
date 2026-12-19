@@ -347,3 +347,43 @@ fn top_cited_is_reader_scoped_and_hidden_targets_are_unresolved_gap() {
         1
     );
 }
+
+#[test]
+fn linked_minus_woven_is_the_rows_whose_only_edges_are_unresolved() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+
+    common::add_now(&conn, &embedder, &memory("a", "links to [[b]]", &[])).expect("a");
+    common::add_now(&conn, &embedder, &memory("b", "plain body", &[])).expect("b");
+    common::add_now(&conn, &embedder, &memory("c", "orphan body", &[])).expect("c");
+    common::add_now(
+        &conn,
+        &embedder,
+        &memory("d", "links only to [[nowhere]]", &[]),
+    )
+    .expect("d");
+
+    let s = stats::compute(&conn, &Reader::everything()).expect("stats");
+    let h = ellmephant::store::health::compute_seen(&conn, &Reader::everything()).expect("health");
+
+    let woven_count = ((h.woven.expect("woven") / 100.0) * s.memories as f64).round() as i64;
+    assert_eq!(woven_count, 2, "a and b are the both-ends-visible edge");
+    assert_eq!(s.linked, 3, "a, b and d have an edge row; c does not");
+    assert_eq!(s.linked + s.orphans, s.memories);
+    assert_eq!(
+        s.linked_not_woven,
+        s.linked - woven_count,
+        "the delta is exactly linked - woven"
+    );
+    assert_eq!(
+        s.linked_not_woven, 1,
+        "d: its only edge points at [[nowhere]]"
+    );
+    assert!(
+        s.linked_definition.contains("EDGE TABLE ALONE"),
+        "stats says which question linked answers"
+    );
+    assert!(s.linked_definition.contains("memory_health.woven"));
+    assert!(s.orphans_definition.contains("memory_search(orphans:true)"));
+}

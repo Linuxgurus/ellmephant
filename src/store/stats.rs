@@ -25,6 +25,13 @@ pub struct CitedDistribution {
     pub six_plus: i64,
 }
 
+/// What `linked` counts: the EDGE TABLE alone, either direction, whether or not the other end is
+/// visible. `memory_health.woven` is the narrower count (both ends visible), so linked >= woven
+/// and `linked_not_woven` is the difference (soma/ellmephant#372).
+pub const LINKED_DEFINITION: &str = "linked is `rows - orphans`: VISIBLE rows with at least one `memory_link` edge in EITHER direction, counted from the EDGE TABLE ALONE — an edge counts even when its other end is not visible (missing, expired, or outside your audience). `memory_health.woven` counts the narrower set (an edge counts only when BOTH ends are visible), so linked >= woven always and `linked_not_woven` is the difference: rows whose only edges point at a non-visible or missing target.";
+/// What `orphans` counts.
+pub const ORPHANS_DEFINITION: &str = "orphans is the count of VISIBLE rows with NO `memory_link` edge in either direction, counted from the edge table alone (an edge to an invisible or missing target still counts as an edge here). `memory_search(orphans:true).total` uses the same predicate.";
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Stats {
     pub memories: i64,
@@ -47,6 +54,11 @@ pub struct Stats {
     pub edges: i64,
     pub linked: i64,
     pub orphans: i64,
+    /// VISIBLE rows `linked` counts but `memory_health.woven` does not: their only edges
+    /// point at a target that is not a visible memory (soma/ellmephant#372).
+    pub linked_not_woven: i64,
+    pub linked_definition: &'static str,
+    pub orphans_definition: &'static str,
     pub dangling: i64,
     pub link_components: i64,
     pub largest_component: i64,
@@ -183,6 +195,7 @@ pub fn compute(conn: &Connection, reader: &crate::store::audience::Reader) -> Re
     let tags = tag_summary(conn, reader)?;
     let visible_keys = reader.visible_keys(conn)?;
     let links = link_summary(conn, reader, &scope, visible_keys.as_ref())?;
+    let woven = crate::store::health::woven_count(conn, reader)?;
     let citations = citation_summary(conn, &scope, visible_keys.as_ref())?;
     let rankings = useful_rankings(conn, &scope)?;
     let queue = encode::counts(conn)?;
@@ -214,6 +227,9 @@ pub fn compute(conn: &Connection, reader: &crate::store::audience::Reader) -> Re
         edges: links.edges,
         linked: t.memories - links.orphans,
         orphans: links.orphans,
+        linked_not_woven: (t.memories - links.orphans) - woven,
+        linked_definition: LINKED_DEFINITION,
+        orphans_definition: ORPHANS_DEFINITION,
         dangling: links.dangling,
         link_components: links.components,
         largest_component: links.largest,
@@ -523,6 +539,9 @@ mod tests {
             edges: 0,
             linked: 0,
             orphans: 0,
+            linked_not_woven: 0,
+            linked_definition: LINKED_DEFINITION,
+            orphans_definition: ORPHANS_DEFINITION,
             dangling: 0,
             link_components: 0,
             largest_component: 0,

@@ -524,11 +524,7 @@ impl Session {
     }
 
     pub fn stats(&self, with_tags: bool) -> Result<store::stats::Stats> {
-        let mut stats = store::stats::compute(&self.conn, &self.reader)?;
-        if with_tags {
-            stats.all_tags = store::stats::vocabulary(&self.conn, &self.reader)?;
-        }
-        Ok(stats)
+        store::stats::compute_with(&self.conn, &self.reader, with_tags)
     }
 
     pub fn health(&self) -> Result<store::health::Health> {

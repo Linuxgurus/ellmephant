@@ -394,6 +394,17 @@ pub struct Scope {
 }
 
 impl Scope {
+    pub fn all_live() -> Self {
+        Scope {
+            sql: LIVE.to_string(),
+            binds: Vec::new(),
+        }
+    }
+
+    pub fn parts(&self) -> (&str, &[String]) {
+        (&self.sql, &self.binds)
+    }
+
     fn where_clause(clause: &str) -> String {
         if clause.trim().is_empty() {
             " WHERE {pred}".to_string()

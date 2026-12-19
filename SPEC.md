@@ -507,7 +507,10 @@ SELECT memory_id, distance FROM memory_vec WHERE embedding MATCH ?1 AND k = ?2 O
 - `memory_stats` returns the read-only store digest (counts, size, tag/link shape, top tags, usage
   counters, most-useful memories, **most-cited hubs**, **hot-but-unvoted** candidates, age) as one
   keyed JSON object — the same `Stats` the `stats` CLI command emits (`store::stats::compute`); no
-  bodies. `unvoted_hot` lists `(key, visits)` for memories read at least twice but never marked
+  bodies. Reader-scoped counts are visible-scoped, carry `scope: {reader, sees_all}`, and add a
+  paired `*_total` field only when the store-wide total differs; text renders `N visible (of M)`
+  only on that difference. Store-wide fields (`db_bytes`, `schema`, `encode_pending`,
+  `encode_failed`, `encode_oldest_s`) stay single-valued. `unvoted_hot` lists `(key, visits)` for memories read at least twice but never marked
   useful — the store's own blind spot, surfaced so it can be judged. `top_cited` lists the top 10
   visible `(key, inbound)` pairs by inbound `[[links]]` from visible referrers, beside
   `cited_total` (all visible-target inbound edges), `cited_tail` (cited rows below the top 10),

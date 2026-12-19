@@ -347,3 +347,136 @@ fn top_cited_is_reader_scoped_and_hidden_targets_are_unresolved_gap() {
         1
     );
 }
+
+#[test]
+fn private_rows_lower_visible_counts_and_expose_paired_totals() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    conn.execute(
+        "INSERT INTO pen (name, kind, parent_id) VALUES ('stet', 'self', (SELECT id FROM pen WHERE name = 'estate'))",
+        [],
+    )
+    .expect("pen");
+
+    common::add_now(
+        &conn,
+        &embedder,
+        &memory("public-note", "public body", &["shared"]),
+    )
+    .expect("public");
+    let mut private = memory("stets-private", "private body", &["shared", "secret"]);
+    private.audience = ellmephant::names::Audience::new("pen:stet").unwrap();
+    private.asserted_by = Some(ellmephant::names::Pen::new("stet").unwrap());
+    private.owner = Some(ellmephant::names::Pen::new("stet").unwrap());
+    common::add_now(&conn, &embedder, &private).expect("private");
+    store::record_visit(
+        &conn,
+        &ellmephant::names::Key::new("stets-private").unwrap(),
+    )
+    .unwrap();
+    store::record_useful(
+        &conn,
+        &ellmephant::names::Key::new("stets-private").unwrap(),
+    )
+    .unwrap();
+    store::merge(
+        &conn,
+        &store::Patch {
+            keep_until: None,
+            key: Some(ellmephant::names::Key::new("stets-private").unwrap()),
+            body: Some("private body revised".into()),
+            acted_by: Some(ellmephant::names::Pen::new("stet").unwrap()),
+            ..Default::default()
+        },
+    )
+    .expect("version");
+
+    let anon = stats::compute(&conn, &Reader::anonymous()).expect("anonymous");
+    assert_eq!(anon.memories, 1);
+    assert_eq!(anon.memories_total, Some(2));
+    assert_eq!(anon.tagged, 1);
+    assert_eq!(anon.tagged_total, Some(2));
+    assert_eq!(anon.untagged_total, None);
+    assert_eq!(anon.distinct_tags, 1);
+    assert_eq!(anon.distinct_tags_total, Some(2));
+    assert_eq!(anon.tag_assignments, 1);
+    assert_eq!(anon.tag_assignments_total, Some(3));
+    assert_eq!(anon.singleton_tags, 1);
+    assert_eq!(anon.singleton_tags_total, None);
+    assert_eq!(anon.top_tags_total, Some(vec![("shared".to_string(), 2)]));
+    assert_eq!(anon.visits_total, 0);
+    assert_eq!(anon.visits_total_total, Some(1));
+    assert_eq!(anon.useful_total, 0);
+    assert_eq!(anon.useful_total_total, Some(1));
+    assert_eq!(anon.versions, 0);
+    assert_eq!(anon.versions_total, Some(1));
+    assert_eq!(anon.scope.reader, "anonymous");
+    assert!(!anon.scope.sees_all);
+
+    let pen = stats::compute(
+        &conn,
+        &Reader::pen(&ellmephant::names::Pen::new("james").unwrap()),
+    )
+    .expect("pen");
+    assert_eq!(pen.memories, 1);
+    assert_eq!(pen.memories_total, Some(2));
+    assert_eq!(pen.scope.reader, "james");
+    assert!(!pen.scope.sees_all);
+
+    let estate = stats::compute(
+        &conn,
+        &Reader::pen(&ellmephant::names::Pen::new("estate").unwrap()).as_root(),
+    )
+    .expect("estate");
+    assert_eq!(estate.memories, 2);
+    assert_eq!(estate.memories_total, None);
+    assert_eq!(estate.tagged_total, None);
+    assert_eq!(estate.distinct_tags, 2);
+    assert_eq!(estate.visits_total, 1);
+    assert_eq!(estate.visits_total_total, None);
+    assert_eq!(estate.versions, 1);
+    assert_eq!(estate.versions_total, None);
+    assert_eq!(estate.scope.reader, "estate");
+    assert!(estate.scope.sees_all);
+
+    let wire = serde_json::to_value(&anon).expect("json");
+    assert_eq!(wire["memories"], 1);
+    assert_eq!(wire["memories_total"], 2);
+    let estate_wire = serde_json::to_value(&estate).expect("json");
+    assert!(estate_wire.get("memories_total").is_none());
+}
+
+#[test]
+fn a_hidden_referrer_does_not_make_a_visible_target_linked() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    conn.execute(
+        "INSERT INTO pen (name, kind, parent_id) VALUES ('stet', 'self', (SELECT id FROM pen WHERE name = 'estate'))",
+        [],
+    )
+    .expect("pen");
+    common::add_now(&conn, &embedder, &memory("target", "public target", &[])).expect("target");
+    let mut hidden = memory("hidden-ref", "[[target]]", &[]);
+    hidden.audience = ellmephant::names::Audience::new("pen:stet").unwrap();
+    hidden.asserted_by = Some(ellmephant::names::Pen::new("stet").unwrap());
+    common::add_now(&conn, &embedder, &hidden).expect("hidden");
+
+    let anon = stats::compute(&conn, &Reader::anonymous()).expect("anonymous");
+    assert_eq!(anon.memories, 1);
+    assert_eq!(anon.edges, 0, "the hidden referrer's edge is absent");
+    assert_eq!(anon.orphans, 1, "the visible target has no visible edge");
+    assert_eq!(anon.linked, 0);
+    assert_eq!(anon.orphans_total, Some(0));
+
+    let estate = stats::compute(
+        &conn,
+        &Reader::pen(&ellmephant::names::Pen::new("estate").unwrap()).as_root(),
+    )
+    .expect("estate");
+    assert_eq!(estate.memories, 2);
+    assert_eq!(estate.edges, 1);
+    assert_eq!(estate.orphans, 0);
+    assert_eq!(estate.linked, 2);
+}

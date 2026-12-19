@@ -250,7 +250,10 @@ fn parent_name(conn: &Connection, parent_id: Option<i64>) -> Result<Option<Pen>>
 pub fn whois(conn: &Connection, viewer: &Pen, name: &Pen) -> Result<Whois> {
     let row: Option<PenFacts> = conn
         .query_row(
-            "SELECT id, name, kind, parent_id, created, ceased_at FROM pen WHERE lower(name) = lower(?1)",
+            "SELECT id, name, kind, parent_id, created, ceased_at FROM pen
+              WHERE lower(name) = lower(?1)
+              ORDER BY CASE WHEN name = ?1 THEN 0 ELSE 1 END, id
+              LIMIT 1",
             params![name],
             |r| {
                 Ok((
@@ -342,6 +345,7 @@ pub fn mint(conn: &Connection, caller: &Pen, name: &Pen, kind: &str) -> Result<M
             "{caller} has been retired: a pen that has ceased cannot create pens"
         )));
     }
+    name.ensure_ascii()?;
     if name.is(crate::identity::ANONYMOUS) {
         return Err(Error::Invalid(format!(
             "`{name}` is reserved: it means NO currently existing pen, so it can never be one"

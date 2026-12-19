@@ -511,6 +511,7 @@ fn ensure_pen(conn: &Connection, name: &Pen) -> Result<i64> {
     if let Some(id) = pen::owner(conn, Some(name))? {
         return Ok(id);
     }
+    name.ensure_ascii()?;
     conn.execute(
         "INSERT OR IGNORE INTO pen (name, kind) VALUES (?1, 'self')",
         params![name],

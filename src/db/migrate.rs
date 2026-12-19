@@ -263,6 +263,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0052_from_record.sql"),
         "`memory.from_record`: the promoter's stamp naming the record shelf row a memory came from (#258)",
     ),
+    (
+        53,
+        include_str!("../../migrations/0053_pen_name_ascii.sql"),
+        "pen names are ASCII-only: non-ASCII letters are refused because case folding is ASCII-only (#198)",
+    ),
 ];
 
 /// The SQL a new store will run is checked in twice: once as the file `include_str!` reads, and

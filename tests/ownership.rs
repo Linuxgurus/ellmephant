@@ -1292,6 +1292,84 @@ fn a_pen_cannot_be_named_anonymous_or_given_an_unaddressable_name() {
     .expect("a good name");
 }
 
+#[test]
+fn a_non_ascii_pen_name_is_refused_at_registration() {
+    let (_dir, conn) = subtree();
+    let before: i64 = conn
+        .query_row("SELECT count(*) FROM pen", [], |r| r.get(0))
+        .unwrap();
+    for name in ["Ärn", "ärn", "stet/Ärn", "日本"] {
+        let err = store::mint(
+            &conn,
+            &Pen::new("stet").unwrap(),
+            &Pen::new(name).unwrap(),
+            "self",
+        )
+        .unwrap_err();
+        let msg = format!("{err}");
+        assert!(
+            msg.contains("ASCII-only") && msg.contains("case"),
+            "{name} must be refused with the rule named: {msg}"
+        );
+        let err =
+            store::whois(&conn, &Pen::new("cline").unwrap(), &Pen::new(name).unwrap()).unwrap_err();
+        assert!(format!("{err}").contains("no pen named"), "{name}: {err}");
+    }
+    let after: i64 = conn
+        .query_row("SELECT count(*) FROM pen", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(after, before, "a refused registration writes no row");
+
+    let err = conn
+        .execute("INSERT INTO pen (name, kind) VALUES ('Ärn', 'self')", [])
+        .unwrap_err();
+    assert!(
+        format!("{err}").contains("ASCII-only"),
+        "the schema refuses non-ASCII names from any door: {err}"
+    );
+    let err = conn
+        .execute("UPDATE pen SET name = 'ärn' WHERE name = 'stet'", [])
+        .unwrap_err();
+    assert!(
+        format!("{err}").contains("ASCII-only"),
+        "and a rename cannot introduce one: {err}"
+    );
+
+    let stored = store::whois(
+        &conn,
+        &Pen::new("cline").unwrap(),
+        &Pen::new("JAMES").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(stored.name, "james", "whois reports the stored spelling");
+}
+
+#[test]
+fn an_implicit_pen_registration_from_a_writer_name_is_ascii_only() {
+    let (_dir, paths) = temp_store();
+    let conn = ellmephant::db::open(&paths).unwrap();
+    let embedder = HashEmbedder::new(DIM);
+    let mem = Memory {
+        key: TryInto::<ellmephant::names::Key>::try_into("unicode-author").unwrap(),
+        title: "by a pen the registry has never seen".into(),
+        body: "the facts".into(),
+        asserted_by: Some(Pen::new("Ärn").unwrap()),
+        ..Default::default()
+    };
+    let err = common::add_now(&conn, &embedder, &mem).unwrap_err();
+    assert!(format!("{err}").contains("ASCII-only"), "{err}");
+    let rows: i64 = conn
+        .query_row("SELECT count(*) FROM pen WHERE name = 'Ärn'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(rows, 0, "the refused implicit registration writes no pen");
+    assert!(
+        store::get(&conn, "unicode-author").unwrap().is_none(),
+        "and the memory does not land without its author"
+    );
+}
+
 fn deeper_tree(conn: &rusqlite::Connection) {
     conn.execute_batch(
         "DELETE FROM pen;

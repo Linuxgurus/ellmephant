@@ -119,9 +119,11 @@ caller can name somebody else.
   omitted from the wire for every other reader — absent, not empty.
 - **The allusion rule is not enforced on write yet.** A public row can still name a private key
   (#105's 89-row tangle); `withheld` is the list that shows them for repair.
-- **Counts move with it.** `stats` excludes hidden rows from every aggregate (memories, chars, tags,
-  edges, orphans, components, top lists, versions), because a count that includes what the reader
-  cannot open is a one-bit leak and two samples take the difference.
+- **Counts move with it, and say so.** `stats` excludes hidden rows from every aggregate (memories,
+  chars, tags, edges, orphans, components, top lists, versions), and reports the visible count
+  beside the store-wide total whenever they differ (`N visible (of M)` in text, paired `*_total`
+  fields in JSON, only when unequal). `scope: {reader, sees_all}` names the caller's view. Totals
+  are aggregate counts only — never hidden content.
 - **History takes the row's CURRENT class.** A note that goes private takes its past with it; a key
   with no live row is classed by its newest snapshot.
 - **Deleting a private row PURGES its vector** rather than moving it to the tombstone table — the

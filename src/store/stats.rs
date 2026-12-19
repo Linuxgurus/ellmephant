@@ -1,11 +1,14 @@
-use std::collections::HashMap;
 use std::path::Path;
 
 use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::error::Result;
-use crate::store::{encode, links, tags, version};
+use crate::store::audience::Reader;
+use crate::store::{encode, project, tags};
+
+mod parts;
+use parts::*;
 
 pub const TOP_TAGS: usize = 10;
 
@@ -25,58 +28,124 @@ pub struct CitedDistribution {
     pub six_plus: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StatsScope {
+    pub reader: String,
+    pub sees_all: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Stats {
+    pub scope: StatsScope,
     pub memories: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memories_total: Option<i64>,
     pub db_bytes: u64,
+    pub schema: i32,
+    pub projects: i64,
     pub body_chars: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_chars_total: Option<i64>,
     pub body_min: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_min_total: Option<i64>,
     pub body_max: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_max_total: Option<i64>,
     pub title_chars: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_chars_total: Option<i64>,
     pub with_source: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub with_source_total: Option<i64>,
     pub commons: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commons_total: Option<i64>,
     pub unattributed: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unattributed_total: Option<i64>,
     pub tag_assignments: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag_assignments_total: Option<i64>,
     pub distinct_tags: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub distinct_tags_total: Option<i64>,
     pub tagged: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tagged_total: Option<i64>,
     pub untagged: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub untagged_total: Option<i64>,
     pub singleton_tags: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub singleton_tags_total: Option<i64>,
     pub top_tags: Vec<(String, i64)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_tags_total: Option<Vec<(String, i64)>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub all_tags: Vec<(String, i64)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub all_tags_total: Option<Vec<(String, i64)>>,
     pub edges: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edges_total: Option<i64>,
     pub linked: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linked_total: Option<i64>,
     pub orphans: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orphans_total: Option<i64>,
     pub dangling: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dangling_total: Option<i64>,
     pub link_components: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_components_total: Option<i64>,
     pub largest_component: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub largest_component_total: Option<i64>,
     pub visits_total: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visits_total_total: Option<i64>,
     pub useful_total: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub useful_total_total: Option<i64>,
     pub top_useful: Vec<(String, i64)>,
-    /// Top visible rows by inbound memory `[[links]]` from visible referrers.
     pub top_cited: Vec<(String, i64)>,
-    /// Total inbound memory edges targeting a visible row from a visible referrer.
     pub cited_total: i64,
-    /// Inbound edges belonging to visible rows ranked below `top_cited`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cited_total_total: Option<i64>,
     pub cited_tail: i64,
-    /// Visible-referrer memory edges whose target is not a visible live row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cited_tail_total: Option<i64>,
     pub cited_unresolved: i64,
-    /// Visible rows bucketed by inbound citation count (`zero` / `one` / `two_to_five` / `six_plus`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cited_unresolved_total: Option<i64>,
     pub cited_distribution: CitedDistribution,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cited_distribution_total: Option<CitedDistribution>,
     pub unvoted_hot: Vec<(String, i64)>,
     pub oldest: Option<String>,
     pub newest: Option<String>,
     pub added_7d: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub added_7d_total: Option<i64>,
     pub added_30d: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub added_30d_total: Option<i64>,
     pub encode_pending: i64,
     pub encode_failed: i64,
     pub encode_oldest_s: Option<i64>,
     pub versions: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub versions_total: Option<i64>,
     pub version_bytes: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version_bytes_total: Option<i64>,
     pub version_orphans: i64,
-    /// Live rows whose deadline is inside the next seven days.
     pub expiring_7d: i64,
-    /// Rows physically present past their deadline — the sweep is behind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expiring_7d_total: Option<i64>,
     pub expired_unswept: i64,
 }
 
@@ -106,6 +175,10 @@ fn ratio(a: i64, b: i64) -> f64 {
     if b <= 0 { 0.0 } else { a as f64 / b as f64 }
 }
 
+fn diff(visible: i64, total: i64) -> Option<i64> {
+    (visible != total).then_some(total)
+}
+
 pub fn vocabulary(
     conn: &Connection,
     reader: &crate::store::audience::Reader,
@@ -115,379 +188,122 @@ pub fn vocabulary(
     Ok(counts)
 }
 
-/// One aggregate scan of the rows the reader may see: every per-row total the digest reports.
-struct Totals {
-    memories: i64,
-    body_chars: i64,
-    body_min: i64,
-    body_max: i64,
-    title_chars: i64,
-    with_source: i64,
-    tagged: i64,
-    added_7d: i64,
-    added_30d: i64,
-    visits_total: i64,
-    useful_total: i64,
-    oldest: Option<String>,
-    newest: Option<String>,
+pub fn compute(conn: &Connection, reader: &Reader) -> Result<Stats> {
+    compute_with(conn, reader, false)
 }
 
-impl Totals {
-    fn read(conn: &Connection, scope: &crate::store::audience::Scope) -> Result<Self> {
-        scope.row(
-            conn,
-            "SELECT count(*), coalesce(sum(length(body)), 0), coalesce(min(length(body)), 0), \
-                    coalesce(max(length(body)), 0), coalesce(sum(length(title)), 0), \
-                    coalesce(sum(CASE WHEN source IS NOT NULL AND trim(source) <> '' THEN 1 ELSE 0 END), 0), \
-                    coalesce(sum(CASE WHEN tags <> '' THEN 1 ELSE 0 END), 0), \
-                    coalesce(sum(CASE WHEN created >= datetime('now', '-7 days') THEN 1 ELSE 0 END), 0), \
-                    coalesce(sum(CASE WHEN created >= datetime('now', '-30 days') THEN 1 ELSE 0 END), 0), \
-                    coalesce(sum(visits), 0), coalesce(sum(times_useful), 0), min(created), max(created) \
-               FROM memory WHERE {pred}",
-            |r| {
-                Ok(Self {
-                    memories: r.get(0)?,
-                    body_chars: r.get(1)?,
-                    body_min: r.get(2)?,
-                    body_max: r.get(3)?,
-                    title_chars: r.get(4)?,
-                    with_source: r.get(5)?,
-                    tagged: r.get(6)?,
-                    added_7d: r.get(7)?,
-                    added_30d: r.get(8)?,
-                    visits_total: r.get(9)?,
-                    useful_total: r.get(10)?,
-                    oldest: r.get(11)?,
-                    newest: r.get(12)?,
-                })
-            },
-        )
-    }
-}
-
-/// The store-wide split of unattributed rows; independent of any reader's audience.
-fn attribution(conn: &Connection) -> Result<(i64, i64)> {
-    Ok(conn.query_row(
-        "SELECT sum(CASE WHEN lower(trim(asserted_by)) NOT IN ('', 'anonymous') THEN 1 ELSE 0 END), \
-                sum(CASE WHEN lower(trim(asserted_by)) IN ('', 'anonymous') THEN 1 ELSE 0 END) \
-           FROM memory WHERE owner IS NULL",
-        [],
-        |r| Ok((r.get::<_, Option<i64>>(0)?.unwrap_or(0), r.get::<_, Option<i64>>(1)?.unwrap_or(0))),
-    )?)
-}
-
-pub fn compute(conn: &Connection, reader: &crate::store::audience::Reader) -> Result<Stats> {
-    let scope = reader.scope();
-    let t = Totals::read(conn, &scope)?;
-    let (commons, unattributed) = attribution(conn)?;
-    let tags = tag_summary(conn, reader)?;
-    let visible_keys = reader.visible_keys(conn)?;
-    let links = link_summary(conn, reader, &scope, visible_keys.as_ref())?;
-    let citations = citation_summary(conn, &scope, visible_keys.as_ref())?;
-    let rankings = useful_rankings(conn, &scope)?;
+pub fn compute_with(conn: &Connection, reader: &Reader, with_tags: bool) -> Result<Stats> {
+    let sides = Sides::new(reader);
+    let (t, total) = Totals::read_pair(conn, &sides)?;
+    let attr = attribution(conn, &sides)?;
+    let tag_info = tag_summary(conn, &sides, with_tags)?;
+    let rows = row_index(conn, &sides)?;
+    let links = link_summary(conn, &sides, &rows)?;
+    let citations = citation_summary(conn, &sides, &rows)?;
+    let rankings = useful_rankings(conn, &sides)?;
     let queue = encode::counts(conn)?;
-    let versions = version_summary(conn, &scope, visible_keys.as_ref())?;
+    let versions = version_summary(conn, &sides)?;
     let db_bytes = conn.path().map(|p| disk_bytes(Path::new(p))).unwrap_or(0);
-    let expiring_7d = scope.count(
+    let (expiring_7d, expiring_7d_total) = sides.count_pair(
         conn,
         "memory",
         "keep_until IS NOT NULL AND keep_until > datetime('now') \
          AND keep_until <= datetime('now', '+7 days')",
     )?;
     let expired_unswept = crate::store::expire::expired_unswept(conn)?;
+    let reader_label = match reader.pen_name() {
+        Some(name) => name.to_string(),
+        None if reader.is_maintenance() => "maintenance".to_string(),
+        None => crate::identity::ANONYMOUS.to_string(),
+    };
 
     Ok(Stats {
+        scope: StatsScope {
+            reader: reader_label,
+            sees_all: reader.is_maintenance(),
+        },
         memories: t.memories,
+        memories_total: diff(t.memories, total.memories),
         db_bytes,
+        schema: crate::db::migrate::latest(),
+        projects: project::count(conn)?,
         body_chars: t.body_chars,
+        body_chars_total: diff(t.body_chars, total.body_chars),
         body_min: t.body_min,
+        body_min_total: diff(t.body_min, total.body_min),
         body_max: t.body_max,
+        body_max_total: diff(t.body_max, total.body_max),
         title_chars: t.title_chars,
+        title_chars_total: diff(t.title_chars, total.title_chars),
         with_source: t.with_source,
-        tag_assignments: tags.assignments,
-        distinct_tags: tags.distinct,
+        with_source_total: diff(t.with_source, total.with_source),
+        commons: attr.commons,
+        commons_total: diff(attr.commons, attr.commons_total),
+        unattributed: attr.unattributed,
+        unattributed_total: diff(attr.unattributed, attr.unattributed_total),
+        tag_assignments: tag_info.assignments,
+        tag_assignments_total: diff(tag_info.assignments, tag_info.assignments_total),
+        distinct_tags: tag_info.distinct,
+        distinct_tags_total: diff(tag_info.distinct, tag_info.distinct_total),
         tagged: t.tagged,
+        tagged_total: diff(t.tagged, total.tagged),
         untagged: t.memories - t.tagged,
-        singleton_tags: tags.singletons,
-        top_tags: tags.top,
-        all_tags: Vec::new(),
+        untagged_total: diff(t.memories - t.tagged, total.memories - total.tagged),
+        singleton_tags: tag_info.singletons,
+        singleton_tags_total: diff(tag_info.singletons, tag_info.singletons_total),
+        top_tags: tag_info.top,
+        top_tags_total: tag_info.top_total,
+        all_tags: tag_info.all,
+        all_tags_total: tag_info.all_total,
         edges: links.edges,
+        edges_total: diff(links.edges, links.edges_total),
         linked: t.memories - links.orphans,
+        linked_total: diff(
+            t.memories - links.orphans,
+            total.memories - links.orphans_total,
+        ),
         orphans: links.orphans,
+        orphans_total: diff(links.orphans, links.orphans_total),
         dangling: links.dangling,
+        dangling_total: diff(links.dangling, links.dangling_total),
         link_components: links.components,
+        link_components_total: diff(links.components, links.components_total),
         largest_component: links.largest,
+        largest_component_total: diff(links.largest, links.largest_total),
         visits_total: t.visits_total,
+        visits_total_total: diff(t.visits_total, total.visits_total),
         useful_total: t.useful_total,
+        useful_total_total: diff(t.useful_total, total.useful_total),
         top_useful: rankings.useful,
-        top_cited: citations.top,
-        cited_total: citations.total,
-        cited_tail: citations.tail,
-        cited_unresolved: citations.unresolved,
-        cited_distribution: citations.distribution,
+        top_cited: citations.visible.top,
+        cited_total: citations.visible.total,
+        cited_total_total: diff(citations.visible.total, citations.total.total),
+        cited_tail: citations.visible.tail,
+        cited_tail_total: diff(citations.visible.tail, citations.total.tail),
+        cited_unresolved: citations.visible.unresolved,
+        cited_unresolved_total: diff(citations.visible.unresolved, citations.total.unresolved),
+        cited_distribution_total: (citations.visible.distribution != citations.total.distribution)
+            .then_some(citations.total.distribution.clone()),
+        cited_distribution: citations.visible.distribution,
         unvoted_hot: rankings.unvoted_hot,
         oldest: t.oldest,
         newest: t.newest,
         added_7d: t.added_7d,
+        added_7d_total: diff(t.added_7d, total.added_7d),
         added_30d: t.added_30d,
+        added_30d_total: diff(t.added_30d, total.added_30d),
         encode_pending: queue.pending,
         encode_failed: queue.failed,
         encode_oldest_s: queue.oldest_s,
         versions: versions.count,
+        versions_total: diff(versions.count, versions.count_total),
         version_bytes: versions.bytes,
+        version_bytes_total: diff(versions.bytes, versions.bytes_total),
         version_orphans: versions.orphans,
         expiring_7d,
+        expiring_7d_total: diff(expiring_7d, expiring_7d_total),
         expired_unswept,
-        commons,
-        unattributed,
     })
-}
-
-struct TagSummary {
-    top: Vec<(String, i64)>,
-    distinct: i64,
-    assignments: i64,
-    singletons: i64,
-}
-
-fn tag_summary(conn: &Connection, reader: &crate::store::audience::Reader) -> Result<TagSummary> {
-    let mut counts = tags::list(conn, reader)?;
-    let distinct = counts.len() as i64;
-    let assignments = counts.iter().map(|(_, count)| count).sum();
-    let singletons = counts.iter().filter(|(_, count)| *count == 1).count() as i64;
-    counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    counts.truncate(TOP_TAGS);
-    Ok(TagSummary {
-        top: counts,
-        distinct,
-        assignments,
-        singletons,
-    })
-}
-
-struct LinkSummary {
-    edges: i64,
-    orphans: i64,
-    dangling: i64,
-    components: i64,
-    largest: i64,
-}
-
-fn link_summary(
-    conn: &Connection,
-    reader: &crate::store::audience::Reader,
-    scope: &crate::store::audience::Scope,
-    visible_keys: Option<&std::collections::HashSet<String>>,
-) -> Result<LinkSummary> {
-    let edges = scope.count(
-        conn,
-        "memory_link l JOIN memory m ON m.id = l.from_id",
-        "l.to_type = 'memory'",
-    )?;
-    let dangling = links::dangling(conn, reader)?
-        .into_iter()
-        .filter(|d| visible_keys.is_none_or(|keys| d.from_keys.iter().any(|k| keys.contains(k))))
-        .count() as i64;
-    let orphans = scope.count(conn, "memory m", "m.id NOT IN (SELECT from_id FROM memory_link) AND m.key NOT IN (SELECT to_key FROM memory_link WHERE to_type = 'memory')")?;
-    let (components, largest) = match visible_keys {
-        None => component_sizes(conn)?,
-        Some(keys) => component_sizes_of(conn, keys)?,
-    };
-    Ok(LinkSummary {
-        edges,
-        orphans,
-        dangling,
-        components,
-        largest,
-    })
-}
-
-struct CitationSummary {
-    top: Vec<(String, i64)>,
-    total: i64,
-    tail: i64,
-    unresolved: i64,
-    distribution: CitedDistribution,
-}
-
-/// Rank visible rows by inbound `[[links]]` from visible referrers. Edges count only when both
-/// ends are visible and live, matching `memory_backlinks`; edges whose target is missing, expired
-/// or outside the reader's audience are `unresolved`, so `total + unresolved == edges`.
-fn citation_summary(
-    conn: &Connection,
-    scope: &crate::store::audience::Scope,
-    visible_keys: Option<&std::collections::HashSet<String>>,
-) -> Result<CitationSummary> {
-    let raw: Vec<(String, i64)> = scope.query(
-        conn,
-        "SELECT l.to_key, count(*) FROM memory_link l JOIN memory m ON m.id = l.from_id \
-          WHERE l.to_type = 'memory' AND ({pred}) GROUP BY l.to_key",
-        &[],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    let keys: Vec<String> = match visible_keys {
-        Some(keys) => keys.iter().cloned().collect(),
-        None => {
-            let mut stmt = conn.prepare("SELECT key FROM memory")?;
-            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
-        }
-    };
-    let visible: std::collections::HashSet<&str> = keys.iter().map(String::as_str).collect();
-    let mut inbound: HashMap<String, i64> = HashMap::new();
-    let mut unresolved = 0i64;
-    for (key, count) in raw {
-        if visible.contains(key.as_str()) {
-            inbound.insert(key, count);
-        } else {
-            unresolved += count;
-        }
-    }
-    let mut distribution = CitedDistribution::default();
-    let mut ranked: Vec<(String, i64)> = Vec::new();
-    for key in &keys {
-        let count = inbound.get(key).copied().unwrap_or(0);
-        match count {
-            0 => distribution.zero += 1,
-            1 => distribution.one += 1,
-            2..=5 => distribution.two_to_five += 1,
-            _ => distribution.six_plus += 1,
-        }
-        if count > 0 {
-            ranked.push((key.clone(), count));
-        }
-    }
-    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let total: i64 = ranked.iter().map(|(_, count)| count).sum();
-    ranked.truncate(TOP_CITED);
-    let top_total: i64 = ranked.iter().map(|(_, count)| count).sum();
-    Ok(CitationSummary {
-        top: ranked,
-        total,
-        tail: total - top_total,
-        unresolved,
-        distribution,
-    })
-}
-
-struct Rankings {
-    useful: Vec<(String, i64)>,
-    unvoted_hot: Vec<(String, i64)>,
-}
-
-fn useful_rankings(conn: &Connection, scope: &crate::store::audience::Scope) -> Result<Rankings> {
-    let top_useful = scope.query(
-        conn,
-        "SELECT key, times_useful FROM memory WHERE times_useful > 0 AND ({pred}) \
-          ORDER BY times_useful DESC, key LIMIT ?",
-        &[(TOP_USEFUL as i64).into()],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    let unvoted_hot = scope.query(
-        conn,
-        "SELECT key, visits FROM memory WHERE times_useful = 0 AND visits >= ? AND ({pred}) \
-          ORDER BY visits DESC, key LIMIT ?",
-        &[UNVOTED_MIN_VISITS.into(), (TOP_UNVOTED as i64).into()],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    Ok(Rankings {
-        useful: top_useful,
-        unvoted_hot,
-    })
-}
-
-struct VersionSummary {
-    count: i64,
-    bytes: i64,
-    orphans: i64,
-}
-
-fn version_summary(
-    conn: &Connection,
-    scope: &crate::store::audience::Scope,
-    visible_keys: Option<&std::collections::HashSet<String>>,
-) -> Result<VersionSummary> {
-    let (count, bytes) = if visible_keys.is_none() {
-        version::count(conn)?
-    } else {
-        version::count_seen(conn, scope)?
-    };
-    let orphans: i64 = conn.query_row(
-        "SELECT count(DISTINCT v.key) FROM memory_version v \
-          LEFT JOIN memory m ON m.key = v.key \
-          WHERE m.id IS NULL",
-        [],
-        |r| r.get(0),
-    )?;
-    Ok(VersionSummary {
-        count,
-        bytes,
-        orphans,
-    })
-}
-
-fn component_sizes(conn: &Connection) -> Result<(i64, i64)> {
-    component_sizes_of(conn, &std::collections::HashSet::new())
-}
-
-fn component_sizes_of(
-    conn: &Connection,
-    only: &std::collections::HashSet<String>,
-) -> Result<(i64, i64)> {
-    let mut nodes: Vec<i64> = Vec::new();
-    let mut by_key: HashMap<String, usize> = HashMap::new();
-    let mut stmt = conn.prepare("SELECT id, key FROM memory")?;
-    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
-    for row in rows {
-        let (id, key) = row?;
-        if !only.is_empty() && !only.contains(&key) {
-            continue;
-        }
-        by_key.insert(key, nodes.len());
-        nodes.push(id);
-    }
-    let pos: HashMap<i64, usize> = nodes.iter().enumerate().map(|(i, id)| (*id, i)).collect();
-
-    let mut parent: Vec<usize> = (0..nodes.len()).collect();
-    let mut stmt =
-        conn.prepare("SELECT from_id, to_key FROM memory_link WHERE to_type = 'memory'")?;
-    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
-    for row in rows {
-        let (from_id, to_key) = row?;
-        if let (Some(&a), Some(&b)) = (pos.get(&from_id), by_key.get(&to_key)) {
-            union(&mut parent, a, b);
-        }
-    }
-
-    let mut sizes: HashMap<usize, i64> = HashMap::new();
-    for i in 0..parent.len() {
-        let root = find(&mut parent, i);
-        *sizes.entry(root).or_default() += 1;
-    }
-    let mut components = 0;
-    let mut largest = 0;
-    for &size in sizes.values() {
-        if size >= 2 {
-            components += 1;
-        }
-        largest = largest.max(size);
-    }
-    Ok((components, largest))
-}
-
-fn find(parent: &mut [usize], mut x: usize) -> usize {
-    while parent[x] != x {
-        parent[x] = parent[parent[x]];
-        x = parent[x];
-    }
-    x
-}
-
-fn union(parent: &mut [usize], a: usize, b: usize) {
-    let (ra, rb) = (find(parent, a), find(parent, b));
-    if ra != rb {
-        parent[ra] = rb;
-    }
 }
 
 pub fn disk_bytes(db: &Path) -> u64 {
@@ -506,49 +322,87 @@ mod tests {
 
     fn sample(memories: i64, tag_assignments: i64, distinct_tags: i64) -> Stats {
         Stats {
+            scope: StatsScope {
+                reader: "anonymous".into(),
+                sees_all: false,
+            },
             memories,
+            memories_total: None,
             db_bytes: 0,
+            schema: 0,
+            projects: 0,
             body_chars: 200,
+            body_chars_total: None,
             body_min: 10,
+            body_min_total: None,
             body_max: 90,
+            body_max_total: None,
             title_chars: 40,
+            title_chars_total: None,
             with_source: 1,
+            with_source_total: None,
             tag_assignments,
+            tag_assignments_total: None,
             distinct_tags,
+            distinct_tags_total: None,
             tagged: 2,
+            tagged_total: None,
             untagged: 0,
+            untagged_total: None,
             singleton_tags: 0,
+            singleton_tags_total: None,
             top_tags: Vec::new(),
+            top_tags_total: None,
             all_tags: Vec::new(),
+            all_tags_total: None,
             edges: 0,
+            edges_total: None,
             linked: 0,
+            linked_total: None,
             orphans: 0,
+            orphans_total: None,
             dangling: 0,
+            dangling_total: None,
             link_components: 0,
+            link_components_total: None,
             largest_component: 0,
+            largest_component_total: None,
             visits_total: 0,
+            visits_total_total: None,
             useful_total: 0,
+            useful_total_total: None,
             top_useful: Vec::new(),
             top_cited: Vec::new(),
             cited_total: 0,
+            cited_total_total: None,
             cited_tail: 0,
+            cited_tail_total: None,
             cited_unresolved: 0,
+            cited_unresolved_total: None,
             cited_distribution: CitedDistribution::default(),
+            cited_distribution_total: None,
             unvoted_hot: Vec::new(),
             oldest: None,
             newest: None,
             added_7d: 0,
+            added_7d_total: None,
             added_30d: 0,
+            added_30d_total: None,
             encode_pending: 0,
             encode_failed: 0,
             encode_oldest_s: None,
             versions: 0,
+            versions_total: None,
             version_bytes: 0,
+            version_bytes_total: None,
             version_orphans: 0,
             expiring_7d: 0,
+            expiring_7d_total: None,
             expired_unswept: 0,
             commons: 0,
+            commons_total: None,
             unattributed: 0,
+            unattributed_total: None,
         }
     }
 

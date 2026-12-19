@@ -210,6 +210,10 @@ fn import_pair(tx: &Connection, pair: &str, tally: &mut ImportTally) -> Result<(
 /// predates the pen tree. `None` means this name cannot be credentialed safely.
 fn resolve_import_pen(tx: &Connection, name: &str) -> Result<Option<i64>> {
     let pen_name = Pen::new(name)?;
+    if let Err(e) = pen_name.ensure_ascii() {
+        tracing::warn!(name = %name, error = %e, "identities: pen name is not ASCII; credential skipped");
+        return Ok(None);
+    }
     match pen::find(tx, &pen_name)? {
         Some(pen::Row {
             ceased: Some(_), ..
@@ -262,6 +266,7 @@ fn attach_pre_tree_root(tx: &Connection, name: &str, id: i64) -> Result<Option<i
 }
 
 fn create_under_root(tx: &Connection, name: &str) -> Result<Option<i64>> {
+    Pen::new(name)?.ensure_ascii()?;
     let root: Option<i64> = tx
         .query_row(
             "SELECT id FROM pen WHERE parent_id IS NULL ORDER BY id LIMIT 1",

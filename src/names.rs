@@ -101,6 +101,16 @@ impl Pen {
     pub fn is(&self, name: &str) -> bool {
         self.0.eq_ignore_ascii_case(name.trim())
     }
+
+    pub fn ensure_ascii(&self) -> Result<()> {
+        if !self.0.is_ascii() {
+            return Err(Error::Invalid(format!(
+                "`{self}` cannot be a pen name: pen names are ASCII-only, because the store folds \
+                 case with ASCII rules; non-ASCII letters are refused"
+            )));
+        }
+        Ok(())
+    }
 }
 
 string_newtype!(Pen);

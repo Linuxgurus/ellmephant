@@ -195,7 +195,11 @@ impl MemoryServer {
                        it cannot read; that follows from write implying read). `subtree:` is the \
                        WIDEST grant this permits: one word hands the right to every descendant. \
                        `set_audience` may NOT be `public` — a value anyone can write is a shared \
-                       scratchpad. `source` is REQUIRED: the reason belongs on the row. Returns the \
+                       scratchpad. ★ `set_audience` is ALSO the authority to rewrite this row's ACL: \
+                       a caller that may write the row may redefine `set_audience` itself, including \
+                       to a narrower set that excludes the pen above it, and nothing recovers it \
+                       (soma/ellmephant#276 — the two-audience design is not enforced yet). \
+                       `source` is REQUIRED: the reason belongs on the row. Returns the \
                        item as stored.",
         annotations(
             title = "Define config",

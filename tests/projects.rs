@@ -13,7 +13,7 @@ const DIM: usize = 8;
 
 fn memory(key: &str, body: &str) -> Memory {
     Memory {
-        key: key.to_string(),
+        key: ellmephant::names::Key::new(key).unwrap(),
         title: key.to_string(),
         body: body.to_string(),
         ..Default::default()
@@ -34,7 +34,7 @@ fn seed_project(conn: &Connection, key: &str) -> String {
 
 fn seed_memory(conn: &Connection, embedder: &HashEmbedder, key: &str) -> String {
     let (_id, key) = common::add_now(conn, embedder, &memory(key, "fact")).expect("add memory");
-    key
+    key.to_string()
 }
 
 #[test]
@@ -759,7 +759,12 @@ fn a_project_link_is_not_a_memory_backlink() {
     );
 
     let _spec = VecSpec::of(&embedder);
-    links::rename(&conn, "sessions", "session-notes").expect("rename");
+    links::rename(
+        &conn,
+        &ellmephant::names::Key::new("sessions").unwrap(),
+        &ellmephant::names::Key::new("session-notes").unwrap(),
+    )
+    .expect("rename");
     let typed: Vec<(String, String)> = conn
         .prepare("SELECT to_key, to_type FROM memory_link")
         .unwrap()

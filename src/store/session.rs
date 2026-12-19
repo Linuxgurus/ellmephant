@@ -7,6 +7,7 @@ use crate::db;
 use crate::embed::{Embedder, VecSpec};
 use crate::error::{Error, Result};
 use crate::model;
+use crate::names::{Audience, Key, Pen};
 use crate::search::{self, Bundle, Query};
 use crate::store::{self, Memory, claim, encode, links, maintain, project};
 
@@ -153,7 +154,7 @@ impl Session {
         store::merge(&self.conn, patch)
     }
 
-    pub(crate) fn show(&self, key: &str) -> Result<Memory> {
+    pub(crate) fn show(&self, key: &Key) -> Result<Memory> {
         let Some(mem) = store::get(&self.conn, key)? else {
             return Err(Error::NotFound(key.to_string()));
         };
@@ -176,41 +177,41 @@ impl Session {
         Ok(mem)
     }
 
-    pub fn may_act_as(&self, proven: &str, claimed: &str) -> Result<()> {
+    pub fn may_act_as(&self, proven: &Pen, claimed: &Pen) -> Result<()> {
         store::may_act_as(&self.conn, proven, claimed)
     }
 
-    pub fn lend(&self, powerful: &str, weak: &str, secs: i64) -> Result<store::sudo::Session> {
+    pub fn lend(&self, powerful: &Pen, weak: &Pen, secs: i64) -> Result<store::sudo::Session> {
         store::sudo::lend(&self.conn, powerful, weak, secs)
     }
 
-    pub fn sudo(&self, weak: &str, powerful: &str, secs: i64) -> Result<store::sudo::Session> {
+    pub fn sudo(&self, weak: &Pen, powerful: &Pen, secs: i64) -> Result<store::sudo::Session> {
         store::sudo::sudo(&self.conn, weak, powerful, secs)
     }
 
     pub fn sudo_pass(
         &self,
-        weak: &str,
-        powerful: &str,
-        to: &str,
+        weak: &Pen,
+        powerful: &Pen,
+        to: &Pen,
         secs: i64,
     ) -> Result<store::sudo::Session> {
         store::sudo::pass(&self.conn, weak, powerful, to, secs)
     }
 
-    pub fn sudo_release(&self, weak: &str, powerful: &str) -> Result<usize> {
+    pub fn sudo_release(&self, weak: &Pen, powerful: &Pen) -> Result<usize> {
         store::sudo::release(&self.conn, weak, powerful)
     }
 
-    pub fn sudo_sessions(&self, weak: Option<&str>) -> Result<Vec<store::sudo::Session>> {
+    pub fn sudo_sessions(&self, weak: Option<&Pen>) -> Result<Vec<store::sudo::Session>> {
         store::sudo::live_sessions(&self.conn, weak)
     }
 
     pub fn sudo_release_of(
         &self,
-        caller: &str,
-        target: Option<&str>,
-        powerful: &str,
+        caller: &Pen,
+        target: Option<&Pen>,
+        powerful: &Pen,
     ) -> Result<usize> {
         match target {
             Some(pen) => store::sudo::release_by(&self.conn, caller, pen, powerful),
@@ -218,22 +219,22 @@ impl Session {
         }
     }
 
-    pub fn mint(&self, caller: &str, name: &str, kind: &str) -> Result<store::Minted> {
+    pub fn mint(&self, caller: &Pen, name: &Pen, kind: &str) -> Result<store::Minted> {
         store::mint(&self.conn, caller, name, kind)
     }
 
-    pub fn rotate_credential(&self, caller: &str, target: &str) -> Result<String> {
+    pub fn rotate_credential(&self, caller: &Pen, target: &Pen) -> Result<String> {
         store::credential::rotate(&self.conn, Some(caller), target)
     }
 
-    pub fn whois(&self, viewer: &str, pen: &str) -> Result<store::Whois> {
+    pub fn whois(&self, viewer: &Pen, pen: &Pen) -> Result<store::Whois> {
         store::whois(&self.conn, viewer, pen)
     }
 
     pub fn owner_relation(&self, mem: &Memory) -> Option<String> {
-        let viewer = self.reader.pen_name()?;
-        let owner = mem.owner.as_deref()?;
-        store::relation::relation(&self.conn, viewer, owner)
+        let viewer = Pen::new(self.reader.pen_name()?).ok()?;
+        let owner = mem.owner.as_ref()?;
+        store::relation::relation(&self.conn, &viewer, owner)
             .ok()
             .flatten()
             .map(|k| k.gloss())
@@ -241,28 +242,27 @@ impl Session {
 
     pub fn merge_into(
         &self,
-        from: &str,
-        into: &str,
-        acted_by: Option<&str>,
+        from: &Key,
+        into: &Key,
+        acted_by: Option<&Pen>,
     ) -> Result<links::MergeInto> {
         links::merge_into(&self.conn, from, into, acted_by)
     }
 
     pub fn rename_memory(
         &self,
-        caller: &str,
-        old: &str,
-        new: &str,
+        caller: &Pen,
+        old: &Key,
+        new: &Key,
     ) -> Result<links::RenameOutcome> {
-        let proven = crate::names::Pen::new(caller)?;
-        store::rename::rename_by(&self.conn, &proven, old, new)
+        store::rename::rename_by(&self.conn, caller, old, new)
     }
 
     pub fn append(
         &self,
-        key: &str,
+        key: &Key,
         line: &str,
-        acted_by: Option<&str>,
+        acted_by: Option<&Pen>,
         force: bool,
     ) -> Result<store::append::Appended> {
         store::append::append(&self.conn, key, line, acted_by, force)
@@ -270,24 +270,24 @@ impl Session {
 
     pub fn fold_into(
         &self,
-        from: &str,
-        into: &str,
-        acted_by: Option<&str>,
+        from: &Key,
+        into: &Key,
+        acted_by: Option<&Pen>,
     ) -> Result<links::FoldOutcome> {
         links::fold_into(&self.conn, from, into, acted_by)
     }
 
-    pub fn fetch(&self, key: &str) -> Result<Memory> {
+    pub fn fetch(&self, key: &Key) -> Result<Memory> {
         let mut mem = self.show(key)?;
         mem.visits = store::record_visit(&self.conn, key)?;
         Ok(mem)
     }
 
-    pub fn record_visit(&self, key: &str) -> Result<i64> {
+    pub fn record_visit(&self, key: &Key) -> Result<i64> {
         store::record_visit(&self.conn, key)
     }
 
-    pub fn record_useful_many(&self, keys: &[String]) -> Result<store::UsefulSweep> {
+    pub fn record_useful_many(&self, keys: &[Key]) -> Result<store::UsefulSweep> {
         store::record_useful_many(&self.conn, keys)
     }
 
@@ -303,24 +303,24 @@ impl Session {
         store::unowned(&self.conn, &self.reader, limit)
     }
 
-    pub fn rm(&self, key: &str, acted_by: Option<&str>) -> Result<bool> {
+    pub fn rm(&self, key: &Key, acted_by: Option<&Pen>) -> Result<bool> {
         store::delete(&self.conn, key, acted_by)
     }
 
-    pub fn adopt(&self, key: &str, pen: &str, force: bool) -> Result<()> {
+    pub fn adopt(&self, key: &Key, pen: &Pen, force: bool) -> Result<()> {
         store::adopt(&self.conn, key, pen, force)
     }
 
-    pub fn assign(&self, key: &str, actor: &str, to: &str, force: bool) -> Result<()> {
+    pub fn assign(&self, key: &Key, actor: &Pen, to: &Pen, force: bool) -> Result<()> {
         store::assign(&self.conn, key, actor, to, force)
     }
 
-    pub fn versions(&self, key: &str) -> Result<Vec<store::version::Version>> {
+    pub fn versions(&self, key: &Key) -> Result<Vec<store::version::Version>> {
         self.version_guard(key)?;
         store::version::history(&self.conn, key)
     }
 
-    fn version_guard(&self, key: &str) -> Result<()> {
+    fn version_guard(&self, key: &Key) -> Result<()> {
         let now = store::clock::now(&self.conn)?;
         let resolver = self.resolver();
         match resolver.row(&self.conn, key)? {
@@ -339,7 +339,7 @@ impl Session {
         }
     }
 
-    pub fn version(&self, key: &str, n: i64) -> Result<Option<Memory>> {
+    pub fn version(&self, key: &Key, n: i64) -> Result<Option<Memory>> {
         self.version_guard(key)?;
         match store::version::read(&self.conn, key, n)? {
             Some(snap) => Ok(Some(serde_json::from_value(snap)?)),
@@ -356,7 +356,7 @@ impl Session {
         Ok(rows)
     }
 
-    pub fn erase_history(&self, key: &str) -> Result<usize> {
+    pub fn erase_history(&self, key: &Key) -> Result<usize> {
         if store::get(&self.conn, key)?.is_some() {
             return Err(Error::Invalid(format!(
                 "`{key}` still exists: its history is the only copy of what it said. Delete the                  memory first (which snapshots it), then erase its history."
@@ -380,11 +380,11 @@ impl Session {
         store::version::erase_orphans(&self.conn)
     }
 
-    pub fn version_count(&self, key: &str) -> Result<i64> {
+    pub fn version_count(&self, key: &Key) -> Result<i64> {
         store::version::count_for(&self.conn, key)
     }
 
-    pub fn exists(&self, key: &str) -> Result<bool> {
+    pub fn exists(&self, key: &Key) -> Result<bool> {
         let found: Option<i64> = self
             .conn
             .query_row(
@@ -396,8 +396,8 @@ impl Session {
         Ok(found.is_some())
     }
 
-    pub fn self_facts(&self, key: &str) -> Result<Option<(String, String)>> {
-        let row: Option<(Option<i64>, String)> = self
+    pub fn self_facts(&self, key: &Key) -> Result<Option<(Pen, Audience)>> {
+        let row: Option<(Option<i64>, Audience)> = self
             .conn
             .query_row(
                 "SELECT owner, audience FROM memory WHERE key = ?1",
@@ -413,10 +413,10 @@ impl Session {
             rusqlite::params![owner_id],
             |r| r.get(0),
         )?;
-        Ok(Some((name, audience)))
+        Ok(Some((Pen::new(&name)?, audience)))
     }
 
-    pub fn miss_facts(&self, key: &str) -> Result<MissFacts> {
+    pub fn miss_facts(&self, key: &Key) -> Result<MissFacts> {
         let memories = self.reader.scope().count(&self.conn, "memory", "")?;
         let may_see_history = self.version_guard(key).is_ok();
         let versions = if may_see_history {
@@ -478,12 +478,12 @@ impl Session {
         Ok(bundle)
     }
 
-    fn audit(&self, key: Option<&str>, why: store::audit::Why, detail: Option<&str>) {
-        let Some(pen) = self.reader.pen_name() else {
+    fn audit(&self, key: Option<&Key>, why: store::audit::Why, detail: Option<&str>) {
+        let Some(pen) = self.reader.pen_name().and_then(|name| Pen::new(name).ok()) else {
             return;
         };
         if !self.read_only {
-            store::audit::record(&self.conn, pen, key, why, detail);
+            store::audit::record(&self.conn, &pen, key, why, detail);
             return;
         }
         let mut slot = self.audit_conn.borrow_mut();
@@ -497,7 +497,7 @@ impl Session {
             }
         }
         if let Some(conn) = slot.as_ref() {
-            store::audit::record(conn, pen, key, why, detail);
+            store::audit::record(conn, &pen, key, why, detail);
         }
     }
 
@@ -541,16 +541,15 @@ impl Session {
 
     pub fn memory_triage(
         &self,
-        caller: &str,
-        keys: &[String],
+        caller: &Pen,
+        keys: &[Key],
         verdict: &str,
         note: Option<&str>,
     ) -> Result<store::triage::Verdict> {
-        let proven = crate::names::Pen::new(caller)?;
         let reader = store::audience::Reader::pen(caller)
             .in_tree(&self.conn)
             .with_borrowed(&self.conn);
-        store::triage::record(&self.conn, &reader, &proven, keys, verdict, note)
+        store::triage::record(&self.conn, &reader, caller, keys, verdict, note)
     }
 
     pub fn triage_list(&self, stale: Option<bool>, limit: usize) -> Result<store::triage::List> {
@@ -563,16 +562,15 @@ impl Session {
 
     pub fn tags_merge(
         &self,
-        caller: &str,
+        caller: &Pen,
         from: &str,
         to: &str,
         dry_run: bool,
     ) -> Result<store::tags::MergeReport> {
-        let proven = crate::names::Pen::new(caller)?;
         let reader = store::audience::Reader::pen(caller)
             .in_tree(&self.conn)
             .with_borrowed(&self.conn);
-        store::tags::merge_tags(&self.conn, &reader, &proven, from, to, dry_run)
+        store::tags::merge_tags(&self.conn, &reader, caller, from, to, dry_run)
     }
 
     pub fn style(&self, limit: usize) -> Result<store::style::Report> {
@@ -622,13 +620,13 @@ impl Session {
         encode::counts(&self.conn)
     }
 
-    pub fn encode_document(&self, key: &str) -> Result<bool> {
+    pub fn encode_document(&self, key: &Key) -> Result<bool> {
         let keyslug = crate::store::links::Kind::Memory.keyslug(key);
         self.encoder
             .with(|e| encode::encode_one(&self.conn, e, &keyslug))
     }
 
-    pub fn backlinks(&self, key: &str) -> Result<Vec<links::Backlink>> {
+    pub fn backlinks(&self, key: &Key) -> Result<Vec<links::Backlink>> {
         let mem = self.show(key)?;
         links::backlinks(&self.conn, &mem.key, &self.reader)
     }
@@ -657,7 +655,7 @@ impl Session {
     pub fn claim_acquire(
         &self,
         name: &str,
-        owner: &str,
+        owner: &Pen,
         ttl_seconds: Option<i64>,
     ) -> Result<claim::Acquire> {
         claim::acquire(&self.conn, name, owner, ttl_seconds)
@@ -666,7 +664,7 @@ impl Session {
     pub fn claim_release(
         &self,
         name: &str,
-        actor: &str,
+        actor: &Pen,
         reason: Option<&str>,
     ) -> Result<claim::Release> {
         claim::release_by(&self.conn, name, actor, reason)

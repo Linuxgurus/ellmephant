@@ -1,3 +1,4 @@
+use ellmephant::names::Pen;
 mod common;
 
 use std::sync::{Arc, Barrier};
@@ -22,7 +23,7 @@ fn a_race_has_exactly_one_winner() -> Result<()> {
             let conn = db::open(&paths).expect("open");
             let owner = format!("hand-{i}");
             barrier.wait();
-            claim::acquire(&conn, "bank", &owner, Some(300))
+            claim::acquire(&conn, "bank", &Pen::new(&owner).unwrap(), Some(300))
                 .expect("acquire")
                 .won
         }));
@@ -42,14 +43,14 @@ fn a_lease_is_visible_from_another_connection() -> Result<()> {
     let a = db::open(&paths)?;
     let b = db::open(&paths)?;
 
-    let won = claim::acquire(&a, "bank", "hand-a", Some(300))?;
+    let won = claim::acquire(&a, "bank", &Pen::new("hand-a").unwrap(), Some(300))?;
     assert!(won.won, "the first connection takes it");
 
     let seen = claim::get(&b, "bank")?.expect("visible across connections");
     assert_eq!(seen.owner, "hand-a");
     assert!(seen.live);
 
-    let lost = claim::acquire(&b, "bank", "hand-b", Some(300))?;
+    let lost = claim::acquire(&b, "bank", &Pen::new("hand-b").unwrap(), Some(300))?;
     assert!(!lost.won, "the second connection is refused");
     assert_eq!(lost.claim.owner, "hand-a", "and told who holds it");
     Ok(())
@@ -60,17 +61,17 @@ fn names_and_owners_are_case_insensitive() -> Result<()> {
     let (_dir, paths) = temp_store();
     let a = db::open(&paths)?;
 
-    let won = claim::acquire(&a, "bank", "hand-a", Some(300))?;
+    let won = claim::acquire(&a, "bank", &Pen::new("hand-a").unwrap(), Some(300))?;
     assert!(won.won);
     assert_eq!(won.claim.name, "bank", "the name is stored folded");
     assert_eq!(won.claim.owner, "hand-a");
 
-    let renew = claim::acquire(&a, "Bank", "Hand-A", Some(300))?;
+    let renew = claim::acquire(&a, "Bank", &Pen::new("Hand-A").unwrap(), Some(300))?;
     assert!(renew.won, "the holder renews through a different spelling");
     assert_eq!(renew.claim.name, "bank");
     assert_eq!(renew.claim.owner, "hand-a");
 
-    let other = claim::acquire(&a, "BANK", "hand-b", Some(300))?;
+    let other = claim::acquire(&a, "BANK", &Pen::new("hand-b").unwrap(), Some(300))?;
     assert!(
         !other.won,
         "a different owner of the same spelling is refused"
@@ -86,13 +87,13 @@ fn names_and_owners_are_case_insensitive() -> Result<()> {
 fn acquired_at_survives_a_renewal() -> Result<()> {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths)?;
-    claim::acquire(&conn, "bank", "hand-a", Some(300))?;
+    claim::acquire(&conn, "bank", &Pen::new("hand-a").unwrap(), Some(300))?;
 
     conn.execute(
         "UPDATE claim SET acquired_at = '2020-01-01 00:00:00' WHERE name = 'bank'",
         [],
     )?;
-    let renewed = claim::acquire(&conn, "bank", "hand-a", Some(600))?;
+    let renewed = claim::acquire(&conn, "bank", &Pen::new("hand-a").unwrap(), Some(600))?;
     assert!(renewed.won);
     assert_eq!(
         renewed.claim.acquired_at, "2020-01-01 00:00:00",
@@ -112,8 +113,8 @@ fn a_release_racing_an_acquire_never_errors() -> Result<()> {
         std::thread::spawn(move || -> Result<()> {
             let conn = db::open(&paths)?;
             for _ in 0..ROUNDS {
-                claim::acquire(&conn, "bank", "hand-a", Some(300))?;
-                claim::release(&conn, "bank", "hand-a")?;
+                claim::acquire(&conn, "bank", &Pen::new("hand-a").unwrap(), Some(300))?;
+                claim::release(&conn, "bank", &Pen::new("hand-a").unwrap())?;
             }
             Ok(())
         })
@@ -121,7 +122,7 @@ fn a_release_racing_an_acquire_never_errors() -> Result<()> {
 
     let contender = db::open(&paths)?;
     for _ in 0..ROUNDS {
-        claim::acquire(&contender, "bank", "hand-b", Some(300))?;
+        claim::acquire(&contender, "bank", &Pen::new("hand-b").unwrap(), Some(300))?;
     }
     holder.join().expect("join")?;
     Ok(())

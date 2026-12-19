@@ -23,11 +23,11 @@ fn seeded(dir: &std::path::Path) -> rusqlite::Connection {
             &conn,
             &store::Patch {
                 keep_until: None,
-                key: Some(key.into()),
+                key: Some(TryInto::<ellmephant::names::Key>::try_into(key).unwrap()),
                 title: Some(key.into()),
                 body: Some(body.into()),
-                acted_by: Some(author.into()),
-                asserted_by: Some(author.into()),
+                acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into(author).unwrap()),
+                asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into(author).unwrap()),
                 private: Some(private),
                 ..Default::default()
             },
@@ -104,7 +104,7 @@ fn dangling_targets(a: &store::links::Audit) -> Vec<String> {
 fn the_author_sees_it_everywhere() -> Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let conn = seeded(dir.path());
-    let stet = Reader::pen("stet");
+    let stet = Reader::pen(&ellmephant::names::Pen::new("stet").unwrap());
 
     assert!(hits(&conn, &stet).contains(&"stets-note".to_string()));
     assert_eq!(store::stats::compute(&conn, &stet)?.memories, 5);
@@ -133,7 +133,7 @@ fn the_author_sees_it_everywhere() -> Result<()> {
 fn another_pen_sees_absence_on_every_surface() -> Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let conn = seeded(dir.path());
-    let james = Reader::pen("james");
+    let james = Reader::pen(&ellmephant::names::Pen::new("james").unwrap());
 
     assert!(!hits(&conn, &james).contains(&"stets-note".to_string()));
     assert_eq!(
@@ -229,8 +229,10 @@ fn the_wire_omits_the_withheld_class_for_a_normal_reader() -> Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let conn = seeded(dir.path());
 
-    let per_reader =
-        ellmephant::wire::links::dangling_to_wire_json(&audit(&conn, &Reader::pen("james")))?;
+    let per_reader = ellmephant::wire::links::dangling_to_wire_json(&audit(
+        &conn,
+        &Reader::pen(&ellmephant::names::Pen::new("james").unwrap()),
+    ))?;
     assert!(
         !per_reader.contains("withheld"),
         "the class is absent, not empty: {per_reader}"

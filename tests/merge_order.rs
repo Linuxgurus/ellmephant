@@ -1,3 +1,4 @@
+use ellmephant::names::Pen;
 mod common;
 
 use common::temp_store;
@@ -24,11 +25,11 @@ fn fixture() -> (tempfile::TempDir, ellmephant::config::Paths, HashEmbedder) {
     pen(&conn, "observer", Some("cline"));
     let embedder = HashEmbedder::new(DIM);
     let mem = Memory {
-        key: "owned".to_string(),
+        key: TryInto::<ellmephant::names::Key>::try_into("owned").unwrap(),
         title: "Owned".to_string(),
         body: "james wrote this".to_string(),
-        asserted_by: Some("james".to_string()),
-        owner: Some("james".to_string()),
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("james").unwrap()),
+        owner: Some(TryInto::<ellmephant::names::Pen>::try_into("james").unwrap()),
         ..Default::default()
     };
     common::add_now(&conn, &embedder, &mem).expect("seed memory");
@@ -48,10 +49,10 @@ fn authority_is_checked_before_the_protected_guard() {
         &paths,
         Patch {
             keep_until: None,
-            key: Some("owned".into()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("owned").unwrap()),
             tags: Some(vec!["protected".into()]),
-            acted_by: Some("observer".into()),
-            asserted_by: Some("observer".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("observer").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("observer").unwrap()),
             ..Default::default()
         },
     )
@@ -73,10 +74,10 @@ fn the_authority_refusal_does_not_change_with_the_row_state() {
 
     let patch = Patch {
         keep_until: None,
-        key: Some("owned".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("owned").unwrap()),
         body: Some("an observer's words".into()),
-        acted_by: Some("observer".into()),
-        asserted_by: Some("observer".into()),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("observer").unwrap()),
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("observer").unwrap()),
         ..Default::default()
     };
     let plain = write(&paths, patch.clone()).expect_err("observer may not write james's row");
@@ -88,7 +89,8 @@ fn the_authority_refusal_does_not_change_with_the_row_state() {
             [store::tags::encode(&[store::PROTECTED.to_string()])],
         )
         .expect("protect the row");
-        store::claim::acquire(&conn, "owned", "james", Some(600)).expect("james holds the lease");
+        store::claim::acquire(&conn, "owned", &Pen::new("james").unwrap(), Some(600))
+            .expect("james holds the lease");
     }
 
     let protected = write(&paths, patch).expect_err("observer may not write james's row");
@@ -105,13 +107,13 @@ fn a_patch_only_refusal_is_identical_for_an_existing_and_a_missing_key() {
 
     let contradicting = |key: &str| Patch {
         keep_until: None,
-        key: Some(key.into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into(key).unwrap()),
         title: Some("T".into()),
         body: Some("B".into()),
         private: Some(true),
-        audience: Some("pen:cline".into()),
-        acted_by: Some("james".into()),
-        asserted_by: Some("james".into()),
+        audience: Some(TryInto::<ellmephant::names::Audience>::try_into("pen:cline").unwrap()),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("james").unwrap()),
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("james").unwrap()),
         ..Default::default()
     };
 

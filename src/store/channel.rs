@@ -2,6 +2,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use crate::error::{Error, Result};
+use crate::names::{ChannelKey, Pen};
 
 mod admin;
 mod gate;
@@ -23,7 +24,7 @@ pub use values::{
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Channel {
-    pub key: String,
+    pub key: ChannelKey,
     pub title: String,
     pub members: String,
     pub gate: String,
@@ -34,7 +35,7 @@ pub struct Channel {
     pub lock_max_secs: i64,
 }
 
-fn channel_row(conn: &Connection, key: &str) -> Result<Channel> {
+fn channel_row(conn: &Connection, key: &ChannelKey) -> Result<Channel> {
     conn.query_row(
         "SELECT key, title, members, gate, keep_secs, grace_secs, clock, misses_to_gate, lock_max_secs
            FROM channel WHERE lower(key) = lower(?1)",
@@ -80,7 +81,7 @@ pub fn channels(conn: &Connection) -> Result<Vec<Channel>> {
 
 const GATE_KEEPERS: [&str; 2] = ["estate", "james"];
 
-fn keeper(pen: &str) -> bool {
+fn keeper(pen: &Pen) -> bool {
     GATE_KEEPERS
         .iter()
         .any(|k| k.eq_ignore_ascii_case(pen.trim()))

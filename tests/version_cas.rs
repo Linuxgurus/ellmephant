@@ -11,7 +11,7 @@ const DIM: usize = 8;
 
 fn memory(key: &str, title: &str, body: &str) -> Memory {
     Memory {
-        key: key.into(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key).unwrap(),
         title: title.into(),
         body: body.into(),
         ..Default::default()
@@ -21,7 +21,7 @@ fn memory(key: &str, title: &str, body: &str) -> Memory {
 fn patch(key: &str, body: &str, expected: Option<i64>) -> Patch {
     Patch {
         keep_until: None,
-        key: Some(key.into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into(key).unwrap()),
         body: Some(body.into()),
         expected_version: expected,
         ..Default::default()

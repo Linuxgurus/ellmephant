@@ -32,25 +32,25 @@ pub const VERDICTS: [&str; 4] = ["leave", "merge", "split", "delete"];
 pub struct Verdict {
     pub id: i64,
     pub at: String,
-    pub keys: [String; 2],
+    pub keys: [Key; 2],
     pub hashes: [String; 2],
     pub verdict: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     /// The PROVEN pen from the connection, never a caller-supplied `by`.
-    pub asserted_by: String,
+    pub asserted_by: Pen,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ListRow {
     pub id: i64,
     pub at: String,
-    pub keys: [String; 2],
+    pub keys: [Key; 2],
     pub hashes: [String; 2],
     pub verdict: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    pub asserted_by: String,
+    pub asserted_by: Pen,
     /// Either recorded hash no longer matches the current text (or the pair is no longer visible).
     pub stale: bool,
 }
@@ -74,7 +74,7 @@ pub fn content_hash(mem: &Memory) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-fn visible_memory(conn: &Connection, reader: &Reader, key: &str) -> Result<Option<Memory>> {
+fn visible_memory(conn: &Connection, reader: &Reader, key: &Key) -> Result<Option<Memory>> {
     let Some(mem) = crate::store::get(conn, key)? else {
         return Ok(None);
     };
@@ -90,15 +90,15 @@ fn visible_memory(conn: &Connection, reader: &Reader, key: &str) -> Result<Optio
     }
 }
 
-fn normalize_pair(keys: &[String]) -> Result<[String; 2]> {
+fn normalize_pair(keys: &[Key]) -> Result<[Key; 2]> {
     if keys.len() != 2 {
         return Err(Error::Invalid(format!(
             "`keys` must name exactly two memories (got {})",
             keys.len()
         )));
     }
-    let a = Key::new(&keys[0])?.as_str().to_string();
-    let b = Key::new(&keys[1])?.as_str().to_string();
+    let a = keys[0].clone();
+    let b = keys[1].clone();
     if a == b {
         return Err(Error::Invalid(
             "a pair needs two different memory keys".into(),
@@ -138,7 +138,7 @@ pub fn record(
     conn: &Connection,
     reader: &Reader,
     proven: &Pen,
-    keys: &[String],
+    keys: &[Key],
     verdict: &str,
     note: Option<&str>,
 ) -> Result<Verdict> {
@@ -147,9 +147,9 @@ pub fn record(
     let note = normalize_note(note)?;
 
     let left =
-        visible_memory(conn, reader, &key_a)?.ok_or_else(|| Error::NotFound(key_a.clone()))?;
+        visible_memory(conn, reader, &key_a)?.ok_or_else(|| Error::NotFound(key_a.to_string()))?;
     let right =
-        visible_memory(conn, reader, &key_b)?.ok_or_else(|| Error::NotFound(key_b.clone()))?;
+        visible_memory(conn, reader, &key_b)?.ok_or_else(|| Error::NotFound(key_b.to_string()))?;
     let hashes = [content_hash(&left), content_hash(&right)];
 
     conn.execute(
@@ -178,17 +178,17 @@ pub fn record(
         hashes,
         verdict,
         note,
-        asserted_by: proven.as_str().to_string(),
+        asserted_by: proven.clone(),
     })
 }
 
 /// Rewrite the pair address when a memory key is renamed: a verdict is a read of the TEXTS, so its
 /// hashes stay valid; only the key changes. Re-normalizes the pair order after the rename.
-pub fn rename_key(conn: &Connection, old: &str, new: &str) -> Result<usize> {
+pub fn rename_key(conn: &Connection, old: &Key, new: &Key) -> Result<usize> {
     if old == new {
         return Ok(0);
     }
-    let rows: Vec<(i64, String, String, String, String)> = {
+    let rows: Vec<(i64, Key, Key, String, String)> = {
         let mut stmt = conn.prepare(
             "SELECT id, key_a, key_b, hash_a, hash_b FROM memory_triage
               WHERE key_a = ?1 OR key_b = ?1",
@@ -196,8 +196,8 @@ pub fn rename_key(conn: &Connection, old: &str, new: &str) -> Result<usize> {
         let mapped = stmt.query_map(params![old], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
+                r.get::<_, Key>(1)?,
+                r.get::<_, Key>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
             ))
@@ -206,8 +206,8 @@ pub fn rename_key(conn: &Connection, old: &str, new: &str) -> Result<usize> {
     };
     let mut changed = 0;
     for (id, key_a, key_b, hash_a, hash_b) in rows {
-        let left = if key_a == old { new.to_string() } else { key_a };
-        let right = if key_b == old { new.to_string() } else { key_b };
+        let left = if key_a == *old { new.clone() } else { key_a };
+        let right = if key_b == *old { new.clone() } else { key_b };
         let (key_a, key_b, hash_a, hash_b) = if left < right {
             (left, right, hash_a, hash_b)
         } else {
@@ -242,13 +242,13 @@ pub fn list(conn: &Connection, reader: &Reader, stale: Option<bool>, limit: usiz
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
+                r.get::<_, Key>(2)?,
+                r.get::<_, Key>(3)?,
                 r.get::<_, String>(4)?,
                 r.get::<_, String>(5)?,
                 r.get::<_, String>(6)?,
                 r.get::<_, Option<String>>(7)?,
-                r.get::<_, String>(8)?,
+                r.get::<_, Pen>(8)?,
             ))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;

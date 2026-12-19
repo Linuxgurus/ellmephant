@@ -1,3 +1,4 @@
+use ellmephant::names::{Key, Pen};
 mod common;
 
 use common::temp_store;
@@ -9,10 +10,10 @@ const DIM: usize = 8;
 
 fn add(conn: &rusqlite::Connection, embedder: &HashEmbedder, key: &str, author: &str, body: &str) {
     let mem = Memory {
-        key: key.to_string(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
         title: format!("the subject of {key}"),
         body: body.to_string(),
-        asserted_by: Some(author.to_string()),
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into(author.to_string()).unwrap()),
         ..Default::default()
     };
     common::add_now(conn, embedder, &mem).expect("add memory");
@@ -29,8 +30,14 @@ fn one_call_appends_one_line_and_keeps_a_version() {
     let embedder = HashEmbedder::new(DIM);
     add(&conn, &embedder, "subject", "cline", "the first fact");
 
-    let out = store::append::append(&conn, "subject", "  and the second  ", Some("cline"), false)
-        .expect("append");
+    let out = store::append::append(
+        &conn,
+        &Key::new("subject").unwrap(),
+        "  and the second  ",
+        Some(&Pen::new("cline").unwrap()),
+        false,
+    )
+    .expect("append");
     assert!(out.appended);
     assert_eq!(out.line, "and the second");
     assert_eq!(out.version, Some(1), "the state it replaced is history");
@@ -53,11 +60,23 @@ fn the_same_line_twice_is_a_retry_not_a_second_fact() {
     let embedder = HashEmbedder::new(DIM);
     add(&conn, &embedder, "subject", "cline", "the fact");
 
-    let once = store::append::append(&conn, "subject", "another fact", Some("cline"), false)
-        .expect("append");
+    let once = store::append::append(
+        &conn,
+        &Key::new("subject").unwrap(),
+        "another fact",
+        Some(&Pen::new("cline").unwrap()),
+        false,
+    )
+    .expect("append");
     assert!(once.appended);
-    let twice = store::append::append(&conn, "subject", "another   fact", Some("cline"), false)
-        .expect("append");
+    let twice = store::append::append(
+        &conn,
+        &Key::new("subject").unwrap(),
+        "another   fact",
+        Some(&Pen::new("cline").unwrap()),
+        false,
+    )
+    .expect("append");
     assert!(!twice.appended, "a retry writes nothing");
     assert_eq!(twice.version, None);
     assert_eq!(body_of(&conn, "subject"), "the fact\nanother fact");
@@ -67,8 +86,14 @@ fn the_same_line_twice_is_a_retry_not_a_second_fact() {
 fn a_missing_key_is_refused_and_names_upsert() {
     let (_dir, paths) = temp_store();
     let conn = ellmephant::db::open(&paths).expect("open");
-    let err = store::append::append(&conn, "no-such-subject", "a line", Some("cline"), false)
-        .expect_err("refused");
+    let err = store::append::append(
+        &conn,
+        &Key::new("no-such-subject").unwrap(),
+        "a line",
+        Some(&Pen::new("cline").unwrap()),
+        false,
+    )
+    .expect_err("refused");
     let text = format!("{err}");
     assert!(text.contains("memory_upsert"), "{text}");
     assert!(text.contains("CONTINUES"), "{text}");
@@ -84,11 +109,24 @@ fn two_lines_in_one_call_are_refused() {
     let conn = ellmephant::db::open(&paths).expect("open");
     let embedder = HashEmbedder::new(DIM);
     add(&conn, &embedder, "subject", "cline", "the fact");
-    let err = store::append::append(&conn, "subject", "one\nanother", Some("cline"), false)
-        .expect_err("refused");
+    let err = store::append::append(
+        &conn,
+        &Key::new("subject").unwrap(),
+        "one\nanother",
+        Some(&Pen::new("cline").unwrap()),
+        false,
+    )
+    .expect_err("refused");
     assert!(format!("{err}").contains("ONE line"), "{err}");
     assert!(
-        store::append::append(&conn, "subject", "   ", Some("cline"), false).is_err(),
+        store::append::append(
+            &conn,
+            &Key::new("subject").unwrap(),
+            "   ",
+            Some(&Pen::new("cline").unwrap()),
+            false
+        )
+        .is_err(),
         "empty refused"
     );
 }
@@ -103,16 +141,23 @@ fn it_cannot_change_the_title_tags_or_audience() {
         &conn,
         &store::Patch {
             keep_until: None,
-            key: Some("subject".into()),
-            acted_by: Some("cline".into()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("subject").unwrap()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
             tags: Some(vec!["rules".into()]),
-            audience: Some("pen:cline".into()),
+            audience: Some(TryInto::<ellmephant::names::Audience>::try_into("pen:cline").unwrap()),
             ..Default::default()
         },
     )
     .expect("tag + audience");
 
-    store::append::append(&conn, "subject", "one more fact", Some("cline"), false).expect("append");
+    store::append::append(
+        &conn,
+        &Key::new("subject").unwrap(),
+        "one more fact",
+        Some(&Pen::new("cline").unwrap()),
+        false,
+    )
+    .expect("append");
 
     let mem = store::get(&conn, "subject").unwrap().expect("row");
     assert_eq!(mem.title, "the subject of subject");
@@ -146,9 +191,9 @@ fn a_peer_may_not_append_to_another_pens_row() {
 
     let err = store::append::append(
         &conn,
-        "stets-subject",
+        &Key::new("stets-subject").unwrap(),
         "a line from a sibling",
-        Some("cline"),
+        Some(&Pen::new("cline").unwrap()),
         false,
     )
     .expect_err("a sibling is refused");
@@ -166,9 +211,9 @@ fn a_link_in_the_appended_line_becomes_an_edge() {
 
     store::append::append(
         &conn,
-        "subject",
+        &Key::new("subject").unwrap(),
         "see [[neighbour]] for the rest",
-        Some("cline"),
+        Some(&Pen::new("cline").unwrap()),
         false,
     )
     .expect("append");
@@ -192,23 +237,36 @@ fn a_protected_row_keeps_its_lease_gate() {
     let conn = ellmephant::db::open(&paths).expect("open");
     let embedder = HashEmbedder::new(DIM);
     let mem = Memory {
-        key: "pinned".into(),
+        key: TryInto::<ellmephant::names::Key>::try_into("pinned").unwrap(),
         title: "pinned".into(),
         body: "the first fact".into(),
-        asserted_by: Some("cline".into()),
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
         tags: vec![store::PROTECTED.to_string()],
         ..Default::default()
     };
     common::add_now(&conn, &embedder, &mem).expect("add");
 
-    let err = store::append::append(&conn, "pinned", "sneaked line", Some("cline"), false)
-        .expect_err("a protected row needs a lease");
+    let err = store::append::append(
+        &conn,
+        &Key::new("pinned").unwrap(),
+        "sneaked line",
+        Some(&Pen::new("cline").unwrap()),
+        false,
+    )
+    .expect_err("a protected row needs a lease");
     assert!(format!("{err}").contains("PROTECTED"), "{err}");
     assert_eq!(body_of(&conn, "pinned"), "the first fact");
 
-    store::claim::acquire(&conn, "pinned", "cline", Some(60)).expect("take the lease");
-    let out = store::append::append(&conn, "pinned", "a leased line", Some("cline"), false)
-        .expect("under a live lease it writes");
+    store::claim::acquire(&conn, "pinned", &Pen::new("cline").unwrap(), Some(60))
+        .expect("take the lease");
+    let out = store::append::append(
+        &conn,
+        &Key::new("pinned").unwrap(),
+        "a leased line",
+        Some(&Pen::new("cline").unwrap()),
+        false,
+    )
+    .expect("under a live lease it writes");
     assert!(out.appended);
 }
 
@@ -221,26 +279,26 @@ fn three_terse_appends_may_not_build_the_body_upsert_refuses() {
 
     store::append::append(
         &conn,
-        "runs",
+        &Key::new("runs").unwrap(),
         "2026-11-09T02:17Z probe ran, 3 rows",
-        Some("cline"),
+        Some(&Pen::new("cline").unwrap()),
         false,
     )
     .expect("first");
     store::append::append(
         &conn,
-        "runs",
+        &Key::new("runs").unwrap(),
         "2026-11-09T05:17Z probe ran, 3 rows",
-        Some("cline"),
+        Some(&Pen::new("cline").unwrap()),
         false,
     )
     .expect("second");
 
     let err = store::append::append(
         &conn,
-        "runs",
+        &Key::new("runs").unwrap(),
         "2026-11-09T11:17Z probe ran, 3 rows",
-        Some("cline"),
+        Some(&Pen::new("cline").unwrap()),
         false,
     )
     .expect_err("the RESULT is a run record, whatever the line was");
@@ -251,9 +309,9 @@ fn three_terse_appends_may_not_build_the_body_upsert_refuses() {
 
     let forced = store::append::append(
         &conn,
-        "runs",
+        &Key::new("runs").unwrap(),
         "2026-11-09T11:17Z probe ran, 3 rows",
-        Some("cline"),
+        Some(&Pen::new("cline").unwrap()),
         true,
     )
     .expect("force writes it");
@@ -275,17 +333,17 @@ fn case_is_part_of_the_fact() {
 
     store::append::append(
         &conn,
-        "routes",
+        &Key::new("routes").unwrap(),
         "POST /memory is the write door",
-        Some("cline"),
+        Some(&Pen::new("cline").unwrap()),
         false,
     )
     .expect("first");
     let second = store::append::append(
         &conn,
-        "routes",
+        &Key::new("routes").unwrap(),
         "post /memory is the write door",
-        Some("cline"),
+        Some(&Pen::new("cline").unwrap()),
         false,
     )
     .expect("append");

@@ -12,19 +12,20 @@ const DIM: usize = 8;
 
 fn seed(conn: &Connection, embedder: &HashEmbedder, key: &str, body: &str) -> (i64, String) {
     let mem = Memory {
-        key: key.to_string(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
         title: key.to_string(),
         body: body.to_string(),
         tags: vec!["alpha".to_string()],
         ..Default::default()
     };
-    common::add_now(conn, embedder, &mem).expect("add memory")
+    let (id, key) = common::add_now(conn, embedder, &mem).expect("add memory");
+    (id, key.to_string())
 }
 
 fn bare(key: &str) -> store::Patch {
     store::Patch {
         keep_until: None,
-        key: Some(key.to_string()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap()),
         ..Default::default()
     }
 }
@@ -242,7 +243,7 @@ fn a_new_key_needs_a_title_and_a_body() {
         &embedder,
         &store::Patch {
             keep_until: None,
-            key: Some("ghost".into()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("ghost").unwrap()),
             source: Some("x".into()),
             ..Default::default()
         },
@@ -262,7 +263,7 @@ fn a_new_key_needs_a_title_and_a_body() {
         &embedder,
         &store::Patch {
             keep_until: None,
-            key: Some("ghost".into()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("ghost").unwrap()),
             title: Some("Ghost".into()),
             body: Some("boo".into()),
             ..Default::default()
@@ -286,12 +287,12 @@ fn key_is_an_address_not_a_field() {
         &store::Patch {
             keep_until: None,
             from_record: None,
-            acted_by: Some("James".into()),
-            key: Some(key.clone()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("James").unwrap()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into(key.clone()).unwrap()),
             title: Some("a new title".into()),
             body: Some("new facts".into()),
             source: Some("elsewhere".into()),
-            asserted_by: Some("James".into()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("James").unwrap()),
             origin: Some("https://example.com/record".into()),
             tags: Some(vec!["moved".into()]),
             private: None,
@@ -334,7 +335,7 @@ fn key_is_an_address_not_a_field() {
         &embedder,
         &store::Patch {
             keep_until: None,
-            key: Some("other".into()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("other").unwrap()),
             title: Some("a new title".into()),
             body: Some("new facts".into()),
             ..Default::default()
@@ -395,8 +396,8 @@ fn private_and_an_explicit_audience_are_refused_together() {
         &store::Patch {
             keep_until: None,
             private: Some(true),
-            audience: Some("pen:james".into()),
-            asserted_by: Some("cline".into()),
+            audience: Some(TryInto::<ellmephant::names::Audience>::try_into("pen:james").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
             ..bare(&key)
         },
     )
@@ -416,27 +417,10 @@ fn private_and_an_explicit_audience_are_refused_together() {
 
 #[test]
 fn an_explicit_empty_audience_is_refused_not_treated_as_public() {
-    let (_dir, paths) = temp_store();
-    let conn = db::open(&paths).expect("open");
-    let embedder = HashEmbedder::new(DIM);
-    let (_id, key) = seed(&conn, &embedder, "blank-audience", "the facts");
-
-    let err = common::merge_now(
-        &conn,
-        &embedder,
-        &store::Patch {
-            keep_until: None,
-            audience: Some("".into()),
-            acted_by: Some("cline".into()),
-            ..bare(&key)
-        },
-    )
-    .expect_err("an explicit empty audience is not public");
-
+    let err =
+        ellmephant::names::Audience::new("").expect_err("an explicit empty audience is not public");
     let msg = err.to_string();
     assert!(msg.contains("is not an audience"), "{msg}");
-    let after = store::get(&conn, &key).unwrap().unwrap();
-    assert_eq!(after.audience, "public", "a refused write changes nothing");
 }
 
 #[test]
@@ -451,9 +435,11 @@ fn a_run_shape_is_refused_and_force_writes_it() {
         &embedder,
         &store::Patch {
             keep_until: None,
-            acted_by: Some("stet".into()),
-            asserted_by: Some("stet".into()),
-            key: Some("pr-watch-run-2026-11-08".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            key: Some(
+                TryInto::<ellmephant::names::Key>::try_into("pr-watch-run-2026-11-08").unwrap(),
+            ),
             title: Some("a run".into()),
             body: Some(receipt.into()),
             ..Default::default()
@@ -472,9 +458,11 @@ fn a_run_shape_is_refused_and_force_writes_it() {
         &embedder,
         &store::Patch {
             keep_until: None,
-            acted_by: Some("stet".into()),
-            asserted_by: Some("stet".into()),
-            key: Some("pr-watch-run-2026-11-08".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            key: Some(
+                TryInto::<ellmephant::names::Key>::try_into("pr-watch-run-2026-11-08").unwrap(),
+            ),
             title: Some("a run".into()),
             body: Some(receipt.into()),
             force: true,
@@ -488,9 +476,9 @@ fn a_run_shape_is_refused_and_force_writes_it() {
         &embedder,
         &store::Patch {
             keep_until: None,
-            acted_by: Some("stet".into()),
-            asserted_by: Some("stet".into()),
-            key: Some("a-lesson".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("a-lesson").unwrap()),
             title: Some("a lesson".into()),
             body: Some("★ A TOOL THAT REPORTS SUCCESS MUST BE CHECKED (2026-10-24).".into()),
             ..Default::default()
@@ -513,9 +501,9 @@ fn a_dated_key_is_refused_on_create_and_force_writes_it() {
         &conn,
         &embedder,
         &store::Patch {
-            acted_by: Some("stet".into()),
-            asserted_by: Some("stet".into()),
-            key: Some(dated.into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into(dated).unwrap()),
             title: Some("a pass".into()),
             body: Some("A durable claim about tags.".into()),
             ..Default::default()
@@ -535,9 +523,9 @@ fn a_dated_key_is_refused_on_create_and_force_writes_it() {
         &conn,
         &embedder,
         &store::Patch {
-            acted_by: Some("stet".into()),
-            asserted_by: Some("stet".into()),
-            key: Some(dated.into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into(dated).unwrap()),
             title: Some("a legacy dated claim".into()),
             body: Some("A durable claim about tags.".into()),
             force: true,
@@ -550,8 +538,8 @@ fn a_dated_key_is_refused_on_create_and_force_writes_it() {
         &conn,
         &embedder,
         &store::Patch {
-            acted_by: Some("stet".into()),
-            key: Some(dated.into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into(dated).unwrap()),
             body: Some("A durable claim about tags, corrected.".into()),
             ..Default::default()
         },
@@ -566,9 +554,9 @@ fn a_dated_key_is_refused_on_create_and_force_writes_it() {
         &conn,
         &embedder,
         &store::Patch {
-            acted_by: Some("stet".into()),
-            asserted_by: Some("stet".into()),
-            key: Some("a-lesson".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("a-lesson").unwrap()),
             title: Some("a lesson".into()),
             body: Some("Measured 2026-12-15: a date in the body is a citation.".into()),
             ..Default::default()
@@ -596,9 +584,9 @@ wait for the green light.";
         &embedder,
         &store::Patch {
             keep_until: None,
-            acted_by: Some("stet".into()),
-            asserted_by: Some("stet".into()),
-            key: Some("old-deploy-checklist".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("old-deploy-checklist").unwrap()),
             title: Some("the old checklist".into()),
             body: Some(bannered.into()),
             ..Default::default()
@@ -626,9 +614,9 @@ wait for the green light.";
         &embedder,
         &store::Patch {
             keep_until: None,
-            acted_by: Some("stet".into()),
-            asserted_by: Some("stet".into()),
-            key: Some("old-deploy-checklist".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("old-deploy-checklist").unwrap()),
             title: Some("the old checklist".into()),
             body: Some(bannered.into()),
             force: true,
@@ -653,8 +641,8 @@ fn a_banner_gate_does_not_fire_on_patches_or_on_prose() {
         &embedder,
         &store::Patch {
             keep_until: None,
-            acted_by: Some("stet".into()),
-            asserted_by: Some("stet".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
             body: Some(
                 "The old checklist was SUPERSEDED in 2026-11; this is what replaced it.".into(),
             ),
@@ -672,9 +660,11 @@ fn a_banner_gate_does_not_fire_on_patches_or_on_prose() {
         &embedder,
         &store::Patch {
             keep_until: None,
-            acted_by: Some("stet".into()),
-            asserted_by: Some("stet".into()),
-            key: Some("a-banner-word-mid-body".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            key: Some(
+                TryInto::<ellmephant::names::Key>::try_into("a-banner-word-mid-body").unwrap(),
+            ),
             title: Some("a lesson".into()),
             body: Some(
                 "A lesson about supersession\n\nAn old row was SUPERSEDED, and the fix was to \
@@ -707,9 +697,9 @@ fn a_patch_that_introduces_a_banner_is_refused() {
         &embedder,
         &store::Patch {
             keep_until: None,
-            acted_by: Some("stet".into()),
-            asserted_by: Some("stet".into()),
-            key: Some("evade".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("evade").unwrap()),
             title: Some("a real claim".into()),
             body: Some("A real claim, one per line.".into()),
             ..Default::default()
@@ -722,8 +712,8 @@ fn a_patch_that_introduces_a_banner_is_refused() {
         &embedder,
         &store::Patch {
             keep_until: None,
-            acted_by: Some("stet".into()),
-            asserted_by: Some("stet".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
             body: Some("SUPERSEDED by the new row.".into()),
             ..bare("evade")
         },
@@ -749,8 +739,8 @@ fn a_patch_that_introduces_a_banner_is_refused() {
         &embedder,
         &store::Patch {
             keep_until: None,
-            acted_by: Some("stet".into()),
-            asserted_by: Some("stet".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
             body: Some("SUPERSEDED by the new row.".into()),
             force: true,
             ..bare("evade")
@@ -777,9 +767,9 @@ fn a_row_that_already_carries_a_banner_can_be_patched_clean() {
         &embedder,
         &store::Patch {
             keep_until: None,
-            acted_by: Some("stet".into()),
-            asserted_by: Some("stet".into()),
-            key: Some("old-row".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("old-row").unwrap()),
             title: Some("the old row".into()),
             body: Some("SUPERSEDED by the new row.".into()),
             force: true,
@@ -797,8 +787,8 @@ fn a_row_that_already_carries_a_banner_can_be_patched_clean() {
         &embedder,
         &store::Patch {
             keep_until: None,
-            acted_by: Some("stet".into()),
-            asserted_by: Some("stet".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
             body: Some("What survives as a lesson, in one line.".into()),
             ..bare("old-row")
         },
@@ -841,9 +831,11 @@ fn a_dressed_banner_is_refused_like_a_bare_one() {
             &embedder,
             &store::Patch {
                 keep_until: None,
-                acted_by: Some("stet".into()),
-                asserted_by: Some("stet".into()),
-                key: Some(format!("dressed-{i}")),
+                acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+                asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+                key: Some(
+                    TryInto::<ellmephant::names::Key>::try_into(format!("dressed-{i}")).unwrap(),
+                ),
                 title: Some("a dressed banner".into()),
                 body: Some(body.into()),
                 ..Default::default()

@@ -3,6 +3,7 @@ mod common;
 use common::temp_store;
 use ellmephant::db;
 use ellmephant::embed::HashEmbedder;
+use ellmephant::names::Key;
 use ellmephant::search::{self, MatchMode, Query};
 use ellmephant::store::Memory;
 use ellmephant::store::audience::Reader;
@@ -13,7 +14,7 @@ const DIM: usize = 64;
 
 fn mem(key: &str, body: &str) -> Memory {
     Memory {
-        key: key.to_string(),
+        key: Key::slug(key),
         title: key.to_string(),
         body: body.to_string(),
         ..Default::default()

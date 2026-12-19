@@ -1,3 +1,4 @@
+use ellmephant::names::Key;
 mod common;
 
 use common::temp_store;
@@ -10,7 +11,7 @@ use rusqlite::{Connection, params};
 
 fn memory(key: &str, body: &str, tags_: &[&str]) -> Memory {
     Memory {
-        key: key.to_string(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
         title: key.to_string(),
         body: body.to_string(),
         tags: tags_.iter().map(|s| s.to_string()).collect(),
@@ -275,7 +276,7 @@ fn a_delete_moves_the_vector_to_the_tombstone_index() {
     common::settle(&conn, &embedder);
     assert!(vec::get(&conn, id).expect("get").is_some(), "indexed");
 
-    assert!(store::delete(&conn, "gone", None).expect("delete"));
+    assert!(store::delete(&conn, &Key::new("gone").unwrap(), None).expect("delete"));
 
     assert!(
         vec::get(&conn, id).expect("get").is_none(),
@@ -426,7 +427,7 @@ fn a_deleted_document_moves_to_the_graveyard_and_is_found_by_asking() {
         "no tombstones before a delete"
     );
 
-    assert!(store::delete(&conn, "buried", None).expect("delete"));
+    assert!(store::delete(&conn, &Key::new("buried").unwrap(), None).expect("delete"));
 
     assert_eq!(
         vec::count(&conn).expect("live"),

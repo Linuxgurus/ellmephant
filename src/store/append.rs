@@ -3,11 +3,12 @@ use serde::Serialize;
 
 use crate::embed::projection;
 use crate::error::{Error, Result};
+use crate::names::{Key, Pen};
 use crate::store::links::Kind;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Appended {
-    pub key: String,
+    pub key: Key,
     pub appended: bool,
     pub line: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -19,12 +20,12 @@ pub struct Appended {
 
 pub fn append(
     conn: &Connection,
-    key: &str,
+    key: &Key,
     line: &str,
-    acted_by: Option<&str>,
+    acted_by: Option<&Pen>,
     force: bool,
 ) -> Result<Appended> {
-    let key = crate::store::slug::slugify(key);
+    let key = Key::slug(key.as_str());
     let line = checked_line(line)?;
     let tx = conn.unchecked_transaction()?;
     crate::store::may_write(&tx, &key, acted_by)?;
@@ -128,10 +129,10 @@ fn refuse_oversized(key: &str, next: &str) -> Result<()> {
 fn apply_line(
     tx: &Connection,
     stored: &Stored,
-    key: &str,
+    key: &Key,
     line: &str,
     next: &str,
-    acted_by: Option<&str>,
+    acted_by: Option<&Pen>,
 ) -> Result<i64> {
     let version = crate::store::version::snapshot(
         tx,

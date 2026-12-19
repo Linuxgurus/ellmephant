@@ -269,7 +269,7 @@ fn search_quotes_and_control_chars_in_predicates_and_rows_are_escaped() {
             hop: 2,
             via: weird.into(),
             memory: Memory {
-                key: weird.into(),
+                key: TryInto::<ellmephant::names::Key>::try_into("weird-key").unwrap(),
                 title: weird.into(),
                 body: weird.into(),
                 tags: vec![weird.into()],

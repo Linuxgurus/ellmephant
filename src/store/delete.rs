@@ -11,17 +11,18 @@ use super::pen_life::log_pen_event;
 use super::write::{guard_protected_lease, may_write};
 use crate::error::Result;
 use crate::index;
-use crate::store::{audience, encode, pen, version};
+use crate::names::{Audience, Key, Pen};
+use crate::store::{encode, pen, version};
 
-pub fn delete(conn: &Connection, key: &str, acted_by: Option<&str>) -> Result<bool> {
+pub fn delete(conn: &Connection, key: &Key, acted_by: Option<&Pen>) -> Result<bool> {
     guard_protected_lease(conn, key, acted_by)?;
     delete_impl(conn, key, acted_by, true)
 }
 
 pub(in crate::store) fn delete_impl(
     conn: &Connection,
-    key: &str,
-    acted_by: Option<&str>,
+    key: &Key,
+    acted_by: Option<&Pen>,
     log: bool,
 ) -> Result<bool> {
     let tx = conn.unchecked_transaction()?;
@@ -35,15 +36,15 @@ pub(in crate::store) fn delete_impl(
 /// callers differ only in who owns the transaction.
 pub(in crate::store) fn delete_rows(
     tx: &rusqlite::Transaction<'_>,
-    key: &str,
-    acted_by: Option<&str>,
+    key: &Key,
+    acted_by: Option<&Pen>,
     log: bool,
 ) -> Result<bool> {
     if log {
         may_write(tx, key, acted_by)?;
     }
     encode::forget(tx, &crate::store::links::Kind::Memory.keyslug(key))?;
-    let row: Option<(i64, String, Option<i64>, Option<String>)> = tx
+    let row: Option<(i64, Audience, Option<i64>, Option<String>)> = tx
         .query_row(
             "SELECT id, audience, owner, keep_until FROM memory WHERE key = ?1",
             params![key],
@@ -71,7 +72,7 @@ pub(in crate::store) fn delete_rows(
         }
         if !live {
             index::vec::purge(tx, id)?;
-        } else if audience == audience::PUBLIC || audience.is_empty() {
+        } else if audience.is_public() {
             index::vec::delete(tx, id)?;
         } else {
             index::vec::purge(tx, id)?;

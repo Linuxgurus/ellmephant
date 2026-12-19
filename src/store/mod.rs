@@ -44,6 +44,8 @@ mod write;
 
 use serde::{Deserialize, Serialize};
 
+use crate::names::{Audience, Key, Pen};
+
 pub use delete::delete;
 pub use fork::{Seeded, load_tree_at_boot, seed_parent, set_parent};
 pub use memory::{Summary, Unowned, all, get, get_by_id, keys, summaries, unowned};
@@ -62,24 +64,21 @@ pub(in crate::store) use write::{
 pub struct Memory {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub id: Option<i64>,
-    pub key: String,
+    pub key: Key,
     pub title: String,
     pub body: String,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub asserted_by: Option<String>,
+    pub asserted_by: Option<Pen>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub edited_by: Option<String>,
+    pub edited_by: Option<Pen>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub owner: Option<String>,
+    pub owner: Option<Pen>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub origin: Option<String>,
-    #[serde(
-        default = "audience::default_audience",
-        skip_serializing_if = "is_public"
-    )]
-    pub audience: String,
+    #[serde(default, skip_serializing_if = "is_public")]
+    pub audience: Audience,
     /// A writer-declared deadline (`YYYY-MM-DD HH:MM:SS`, UTC). Past it the row is
     /// gone to every reader and the sweep purges it: no version, no tombstone.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -102,22 +101,22 @@ pub struct Memory {
     pub version: Option<i64>,
 }
 
-fn is_public(a: &str) -> bool {
-    a == audience::PUBLIC
+fn is_public(a: &Audience) -> bool {
+    a.is_public()
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Patch {
-    pub key: Option<String>,
+    pub key: Option<Key>,
     pub title: Option<String>,
     pub body: Option<String>,
     pub source: Option<String>,
-    pub asserted_by: Option<String>,
-    pub acted_by: Option<String>,
+    pub asserted_by: Option<Pen>,
+    pub acted_by: Option<Pen>,
     pub origin: Option<String>,
     pub tags: Option<Vec<String>>,
     pub private: Option<bool>,
-    pub audience: Option<String>,
+    pub audience: Option<Audience>,
     /// The writer-declared deadline (`YYYY-MM-DD HH:MM:SS`, UTC). `None` keeps the
     /// stored one; an empty string clears it. Extending is re-asserting.
     pub keep_until: Option<String>,
@@ -129,7 +128,7 @@ pub struct Patch {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MergeOutcome {
-    pub key: String,
+    pub key: Key,
     pub created: bool,
     pub queued: bool,
     pub conflict: Option<i64>,

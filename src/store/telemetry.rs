@@ -1,18 +1,19 @@
 use rusqlite::{Connection, params};
 
 use crate::error::{Error, Result};
+use crate::names::Key;
 
-pub type UsefulSweep = (Vec<(String, i64)>, Vec<String>);
+pub type UsefulSweep = (Vec<(Key, i64)>, Vec<Key>);
 
-pub fn record_visit(conn: &Connection, key: &str) -> Result<i64> {
+pub fn record_visit(conn: &Connection, key: &Key) -> Result<i64> {
     bump(conn, key, "visits")
 }
 
-pub fn record_useful(conn: &Connection, key: &str) -> Result<i64> {
+pub fn record_useful(conn: &Connection, key: &Key) -> Result<i64> {
     bump(conn, key, "times_useful")
 }
 
-pub fn record_useful_many(conn: &Connection, keys: &[String]) -> Result<UsefulSweep> {
+pub fn record_useful_many(conn: &Connection, keys: &[Key]) -> Result<UsefulSweep> {
     let mut upvoted = Vec::new();
     let mut missing = Vec::new();
     for key in keys {
@@ -25,7 +26,7 @@ pub fn record_useful_many(conn: &Connection, keys: &[String]) -> Result<UsefulSw
     Ok((upvoted, missing))
 }
 
-fn bump(conn: &Connection, key: &str, column: &str) -> Result<i64> {
+fn bump(conn: &Connection, key: &Key, column: &str) -> Result<i64> {
     let updated = conn.execute(
         &format!("UPDATE memory SET {column} = {column} + 1 WHERE key = ?1"),
         params![key],

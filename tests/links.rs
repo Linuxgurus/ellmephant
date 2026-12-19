@@ -11,7 +11,7 @@ const DIM: usize = 8;
 
 fn memory(key: &str, body: &str) -> Memory {
     Memory {
-        key: key.to_string(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
         title: key.to_string(),
         body: body.to_string(),
         ..Default::default()
@@ -41,7 +41,12 @@ fn rename_rewrites_bodies_and_repoints_edges() {
     seed(&conn, &embedder, "a", "see [[target]] first");
     seed(&conn, &embedder, "b", "also [[target]] here");
 
-    let outcome = links::rename(&conn, "target", "renamed").expect("rename");
+    let outcome = links::rename(
+        &conn,
+        &ellmephant::names::Key::new("target").unwrap(),
+        &ellmephant::names::Key::new("renamed").unwrap(),
+    )
+    .expect("rename");
     assert_eq!(outcome.key, "renamed");
     assert_eq!(outcome.bodies, 2, "both bodies carried the token");
     assert_eq!(outcome.edges, 2, "both edges repointed");
@@ -81,8 +86,21 @@ fn rename_refuses_missing_and_colliding_keys() {
     seed(&conn, &embedder, "one", "first");
     seed(&conn, &embedder, "two", "second");
 
-    assert!(links::rename(&conn, "ghost", "new").is_err(), "missing old");
-    let err = links::rename(&conn, "one", "two").unwrap_err();
+    assert!(
+        links::rename(
+            &conn,
+            &ellmephant::names::Key::new("ghost").unwrap(),
+            &ellmephant::names::Key::new("new").unwrap()
+        )
+        .is_err(),
+        "missing old"
+    );
+    let err = links::rename(
+        &conn,
+        &ellmephant::names::Key::new("one").unwrap(),
+        &ellmephant::names::Key::new("two").unwrap(),
+    )
+    .unwrap_err();
     assert!(format!("{err}").contains("already exists"), "{err}");
     assert!(store::get(&conn, "one").unwrap().is_some(), "unchanged");
 }
@@ -95,7 +113,12 @@ fn rename_to_the_same_key_is_a_noop() {
     let _spec = VecSpec::of(&embedder);
     seed(&conn, &embedder, "one", "body");
 
-    let outcome = links::rename(&conn, "one", "one").expect("rename");
+    let outcome = links::rename(
+        &conn,
+        &ellmephant::names::Key::new("one").unwrap(),
+        &ellmephant::names::Key::new("one").unwrap(),
+    )
+    .expect("rename");
     assert_eq!((outcome.bodies, outcome.edges), (0, 0));
     assert!(store::get(&conn, "one").unwrap().is_some());
 }
@@ -108,7 +131,12 @@ fn rename_queues_a_new_vector_for_the_row_it_moves() {
     let _spec = VecSpec::of(&embedder);
     seed(&conn, &embedder, "old-name", "the body");
 
-    links::rename(&conn, "old-name", "new-name").expect("rename");
+    links::rename(
+        &conn,
+        &ellmephant::names::Key::new("old-name").unwrap(),
+        &ellmephant::names::Key::new("new-name").unwrap(),
+    )
+    .expect("rename");
     common::settle(&conn, &embedder);
 
     let id: i64 = conn
@@ -176,7 +204,12 @@ fn renaming_clears_a_dangling_edge() {
     );
 
     seed(&conn, &embedder, "stub", "placeholder");
-    links::rename(&conn, "stub", "later").expect("rename");
+    links::rename(
+        &conn,
+        &ellmephant::names::Key::new("stub").unwrap(),
+        &ellmephant::names::Key::new("later").unwrap(),
+    )
+    .expect("rename");
     assert!(
         links::dangling(&conn, &Reader::everything())
             .unwrap()
@@ -230,7 +263,13 @@ fn merge_into_repoints_every_reference_and_deletes_the_source() {
     seed(&conn, &embedder, "b", "also [[old]] here");
     let target_body = store::get(&conn, "new").unwrap().unwrap().body;
 
-    let out = links::merge_into(&conn, "old", "new", None).expect("merge");
+    let out = links::merge_into(
+        &conn,
+        &ellmephant::names::Key::new("old").unwrap(),
+        &ellmephant::names::Key::new("new").unwrap(),
+        None,
+    )
+    .expect("merge");
     assert_eq!(out.bodies, 2, "both referrers were rewritten");
     assert!(
         out.integrated.is_empty(),
@@ -277,7 +316,13 @@ fn merge_snapshots_only_the_bodies_it_rewrites() {
     seed(&conn, &embedder, "code-only", "code `[[old]]` only");
     let before = store::version::history(&conn, "referrer").unwrap().len();
 
-    let outcome = links::merge_into(&conn, "old", "new", None).expect("merge");
+    let outcome = links::merge_into(
+        &conn,
+        &ellmephant::names::Key::new("old").unwrap(),
+        &ellmephant::names::Key::new("new").unwrap(),
+        None,
+    )
+    .expect("merge");
     assert_eq!(outcome.bodies, 1);
 
     let hist = store::version::history(&conn, "referrer").unwrap();
@@ -312,7 +357,13 @@ fn merge_rewrites_prose_but_not_a_token_inside_a_code_span() {
     );
     seed(&conn, &embedder, "code-only", "code `[[old]]` only");
 
-    let out = links::merge_into(&conn, "old", "new", None).expect("merge");
+    let out = links::merge_into(
+        &conn,
+        &ellmephant::names::Key::new("old").unwrap(),
+        &ellmephant::names::Key::new("new").unwrap(),
+        None,
+    )
+    .expect("merge");
     assert_eq!(out.bodies, 1, "only the body with a prose token changed");
 
     let mixed = store::get(&conn, "mixed").unwrap().unwrap().body;
@@ -350,7 +401,12 @@ fn rename_snapshots_only_the_bodies_it_rewrites() {
     seed(&conn, &embedder, "code-only", "code `[[old]]` only");
     let before = store::version::history(&conn, "referrer").unwrap().len();
 
-    let outcome = links::rename(&conn, "old", "new").expect("rename");
+    let outcome = links::rename(
+        &conn,
+        &ellmephant::names::Key::new("old").unwrap(),
+        &ellmephant::names::Key::new("new").unwrap(),
+    )
+    .expect("rename");
     assert_eq!(outcome.bodies, 1);
 
     let hist = store::version::history(&conn, "referrer").unwrap();
@@ -387,7 +443,12 @@ fn rename_rewrites_prose_but_not_a_token_inside_a_code_span() {
     );
     seed(&conn, &embedder, "code-only", "code `[[old]]` only");
 
-    let outcome = links::rename(&conn, "old", "new").expect("rename");
+    let outcome = links::rename(
+        &conn,
+        &ellmephant::names::Key::new("old").unwrap(),
+        &ellmephant::names::Key::new("new").unwrap(),
+    )
+    .expect("rename");
     assert_eq!(outcome.bodies, 1, "only the prose token was rewritten");
 
     let mixed = store::get(&conn, "mixed").unwrap().unwrap().body;
@@ -408,7 +469,13 @@ fn merge_into_repoints_a_preload_but_not_a_project_link() {
     project::upsert(&conn, &project_fixture("p"), Some(&["old".to_string()])).expect("project");
     seed(&conn, &embedder, "pointer", "aimed at [[prj:old]]");
 
-    let out = links::merge_into(&conn, "old", "new", None).expect("merge");
+    let out = links::merge_into(
+        &conn,
+        &ellmephant::names::Key::new("old").unwrap(),
+        &ellmephant::names::Key::new("new").unwrap(),
+        None,
+    )
+    .expect("merge");
     assert_eq!(out.preloads, 1, "the project preload was repointed");
     let refs = project::preload(&conn, "p", project::Hydrate::None, &Reader::everything()).unwrap();
     assert_eq!(refs.len(), 1);
@@ -434,7 +501,13 @@ fn merge_into_drops_the_self_link_the_rewrite_would_create() {
     seed(&conn, &embedder, "old", "deleted");
     seed(&conn, &embedder, "new", "see [[old]] — and deleted");
 
-    links::merge_into(&conn, "old", "new", None).expect("merge");
+    links::merge_into(
+        &conn,
+        &ellmephant::names::Key::new("old").unwrap(),
+        &ellmephant::names::Key::new("new").unwrap(),
+        None,
+    )
+    .expect("merge");
     let edges: i64 = conn
         .query_row("SELECT count(*) FROM memory_link", [], |r| r.get(0))
         .unwrap();
@@ -460,7 +533,13 @@ fn merge_integrates_what_the_survivor_lacks_and_is_no_paste_gate() {
         "new",
         "survivor line.\nalpha fact.\nan inserted line.\nbeta fact.",
     );
-    let out = links::merge_into(&conn, "old", "new", None).expect("an interleaved fold is a fold");
+    let out = links::merge_into(
+        &conn,
+        &ellmephant::names::Key::new("old").unwrap(),
+        &ellmephant::names::Key::new("new").unwrap(),
+        None,
+    )
+    .expect("an interleaved fold is a fold");
     assert!(out.integrated.is_empty(), "every line was already carried");
     assert!(
         store::get(&conn, "old").unwrap().is_none(),
@@ -479,8 +558,13 @@ fn merge_integrates_what_the_survivor_lacks_and_is_no_paste_gate() {
         "alpha fact.\nthe line only the twin carries.",
     );
     let before = store::get(&conn, "new").unwrap().unwrap().body;
-    let out = links::merge_into(&conn, "twin", "new", None)
-        .expect("a missing line is integrated, not refused");
+    let out = links::merge_into(
+        &conn,
+        &ellmephant::names::Key::new("twin").unwrap(),
+        &ellmephant::names::Key::new("new").unwrap(),
+        None,
+    )
+    .expect("a missing line is integrated, not refused");
     assert_eq!(
         out.integrated,
         vec!["the line only the twin carries.".to_string()],
@@ -514,15 +598,33 @@ fn merge_into_refuses_a_missing_target_and_a_self_merge() {
     seed(&conn, &embedder, "b", "y");
 
     assert!(
-        links::merge_into(&conn, "ghost", "a", None).is_err(),
+        links::merge_into(
+            &conn,
+            &ellmephant::names::Key::new("ghost").unwrap(),
+            &ellmephant::names::Key::new("a").unwrap(),
+            None
+        )
+        .is_err(),
         "source must exist"
     );
     assert!(
-        links::merge_into(&conn, "a", "ghost", None).is_err(),
+        links::merge_into(
+            &conn,
+            &ellmephant::names::Key::new("a").unwrap(),
+            &ellmephant::names::Key::new("ghost").unwrap(),
+            None
+        )
+        .is_err(),
         "a merge into a typo must not destroy the source"
     );
     assert!(
-        links::merge_into(&conn, "a", "a", None).is_err(),
+        links::merge_into(
+            &conn,
+            &ellmephant::names::Key::new("a").unwrap(),
+            &ellmephant::names::Key::new("a").unwrap(),
+            None
+        )
+        .is_err(),
         "self-merge"
     );
 
@@ -606,7 +708,7 @@ fn reparse_makes_the_graph_agree_with_the_bodies() {
         "a live target dangles nothing"
     );
 
-    store::delete(&conn, "target", None).expect("delete");
+    store::delete(&conn, &ellmephant::names::Key::new("target").unwrap(), None).expect("delete");
 
     let rows = links::reparse(&conn).expect("reparse");
     assert_eq!(

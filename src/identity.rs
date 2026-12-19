@@ -43,8 +43,10 @@ pub fn resolve(paths: &Paths, headers: &HeaderMap) -> Result<Option<String>, Den
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
     let conn = crate::db::open_read_only(paths).map_err(|e| Denied::Unavailable(e.to_string()))?;
-    match crate::store::credential::verify(&conn, claimed, proof) {
-        Ok(Some(name)) => Ok(Some(name)),
+    let claimed_pen =
+        crate::names::Pen::new(claimed).map_err(|_| Denied::Forged(claimed.to_string()))?;
+    match crate::store::credential::verify(&conn, &claimed_pen, proof) {
+        Ok(Some(name)) => Ok(Some(name.to_string())),
         Ok(None) => Err(Denied::Forged(claimed.to_string())),
         Err(e) => Err(Denied::Unavailable(e.to_string())),
     }
@@ -143,7 +145,7 @@ impl Caller {
 
     pub fn reader(&self) -> crate::store::audience::Reader {
         match self.proven() {
-            Some(name) => crate::store::audience::Reader::pen(name.as_str()),
+            Some(name) => crate::store::audience::Reader::pen(name),
             None => crate::store::audience::Reader::anonymous(),
         }
     }
@@ -232,7 +234,8 @@ mod tests {
             [],
         )
         .unwrap();
-        let secret = crate::store::credential::issue(&conn, "James", None).unwrap();
+        let secret =
+            crate::store::credential::issue(&conn, &Pen::new("James").unwrap(), None).unwrap();
         (dir, paths, secret)
     }
 

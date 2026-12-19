@@ -31,7 +31,7 @@ pub async fn upsert(
         .await
     {
         Ok(out) => match out.conflict {
-            Some(current) => conflict_response(json, scope, out.key, current),
+            Some(current) => conflict_response(json, scope, out.key.to_string(), current),
             None => stored_response(server, json, scope, wait, out).await,
         },
         Err(e) => Err(ApiError::store(json, e)),
@@ -130,7 +130,7 @@ pub async fn memory_delete(
         Ok(name) => name.clone(),
         Err(r) => return Err(refusal_response(json, r, StatusCode::UNAUTHORIZED)),
     };
-    let lookup = key.clone();
+    let lookup = crate::names::Key::new(&key).map_err(|e| ApiError::store(json, e))?;
     match server
         .with_store("memory_delete", move |s| {
             crate::ops::memory_delete(s, &pen, &lookup)
@@ -248,7 +248,7 @@ pub async fn history_erase(
     proven_pen(&caller, json)?;
     match (ask_key, ask_orphans) {
         (Some(key), false) => {
-            let lookup = key.clone();
+            let lookup = crate::names::Key::new(&key).map_err(|e| ApiError::store(json, e))?;
             match server
                 .with_store("memory_history_erase", move |s| s.erase_history(&lookup))
                 .await
@@ -341,6 +341,11 @@ pub async fn upvote(
         None => vec![key.clone()],
     };
     let named = keys.join(", ");
+    let keys = keys
+        .into_iter()
+        .map(|k| crate::names::Key::new(&k))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| ApiError::bad(json, e.to_string()))?;
     match crate::mcp::upvote_sweep(&server, reader_from(&caller), keys).await {
         Ok(payload) => {
             tracing::info!(area = scope.area, keys = %named, "upvoted over http");
@@ -395,7 +400,7 @@ pub async fn append(
         Err(r) => return Err(refusal_response(json, r, StatusCode::UNAUTHORIZED)),
     };
     let force = params.flag("force");
-    let target = key.clone();
+    let target = crate::names::Key::slug(&key);
     match server
         .with_store("memory_append", move |s| {
             crate::ops::memory_append(s, &pen, &target, &line, force)
@@ -467,8 +472,8 @@ pub async fn merge(
             }
         },
     };
-    let from = key.clone();
-    let target = into.clone();
+    let from = crate::names::Key::slug(&key);
+    let target = crate::names::Key::slug(&into);
     let pen = match caller.pen() {
         Ok(name) => name.clone(),
         Err(r) => return Err(refusal_response(json, r, StatusCode::UNAUTHORIZED)),
@@ -544,8 +549,8 @@ pub async fn fold(
             }
         },
     };
-    let from = key.clone();
-    let target = into.clone();
+    let from = crate::names::Key::slug(&key);
+    let target = crate::names::Key::slug(&into);
     let pen = match caller.pen() {
         Ok(name) => name.clone(),
         Err(r) => return Err(refusal_response(json, r, StatusCode::UNAUTHORIZED)),
@@ -607,7 +612,7 @@ pub async fn adopt(
         Ok(pen) => pen.clone(),
         Err(r) => return Err(refusal_response(json, r, StatusCode::UNAUTHORIZED)),
     };
-    let adopting = key.clone();
+    let adopting = crate::names::Key::new(&key).map_err(|e| ApiError::store(json, e))?;
     let actor = pen.clone();
     match server
         .with_store("memory_adopt", move |s| {
@@ -840,7 +845,8 @@ pub async fn rename(
         Ok(name) => name.clone(),
         Err(r) => return Err(refusal_response(json, r, StatusCode::UNAUTHORIZED)),
     };
-    let old = key.clone();
+    let old = crate::names::Key::slug(&key);
+    let new_key = crate::names::Key::slug(&new_key);
     match server
         .with_store("memory_rename", move |s| {
             crate::ops::memory_rename(s, &pen, &old, &new_key)

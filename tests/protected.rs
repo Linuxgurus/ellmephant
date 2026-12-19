@@ -1,3 +1,5 @@
+use ellmephant::names::Key;
+use ellmephant::names::Pen;
 mod common;
 
 use common::temp_store;
@@ -13,7 +15,7 @@ fn seeded_with(key: &str, tags: Vec<String>) -> (tempfile::TempDir, Connection, 
     let conn = db::open(&paths).expect("open");
     let embedder = HashEmbedder::new(DIM);
     let mem = Memory {
-        key: key.to_string(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
         title: format!("{key} title"),
         body: format!("{key} body"),
         tags,
@@ -30,10 +32,12 @@ fn seeded(key: &str) -> (tempfile::TempDir, Connection, HashEmbedder) {
 fn patch(key: &str, body: &str, asserted_by: Option<&str>) -> store::Patch {
     store::Patch {
         keep_until: None,
-        key: Some(key.to_string()),
-        acted_by: asserted_by.map(str::to_string),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap()),
+        acted_by: (asserted_by.map(str::to_string))
+            .map(|v| TryInto::<ellmephant::names::Pen>::try_into(v).unwrap()),
         body: Some(body.to_string()),
-        asserted_by: asserted_by.map(str::to_string),
+        asserted_by: (asserted_by.map(str::to_string))
+            .map(|v| TryInto::<ellmephant::names::Pen>::try_into(v).unwrap()),
         ..Default::default()
     }
 }
@@ -59,7 +63,8 @@ fn a_protected_memory_refuses_a_write_with_no_lease() {
 #[test]
 fn holding_the_lease_lets_the_holder_write_it() {
     let (_dir, conn, embedder) = seeded("vault");
-    store::claim::acquire(&conn, "vault", "hands-mail-1:1", None).expect("take the lease");
+    store::claim::acquire(&conn, "vault", &Pen::new("hands-mail-1:1").unwrap(), None)
+        .expect("take the lease");
 
     common::merge_now(&conn, &embedder, &patch("vault", "leased write", None))
         .expect("the holder may write");
@@ -72,7 +77,7 @@ fn holding_the_lease_lets_the_holder_write_it() {
     .expect_err("a proven non-holder must be refused");
     assert!(err.to_string().contains("does not hold it"), "{err}");
 
-    store::claim::release(&conn, "vault", "hands-mail-1:1").expect("release");
+    store::claim::release(&conn, "vault", &Pen::new("hands-mail-1:1").unwrap()).expect("release");
     let body: String = conn
         .query_row("SELECT body FROM memory WHERE key = 'vault'", [], |r| {
             r.get(0)
@@ -85,11 +90,12 @@ fn holding_the_lease_lets_the_holder_write_it() {
 fn deleting_a_protected_memory_needs_the_lease_too() {
     let (_dir, conn, _embedder) = seeded("vault");
     assert!(
-        store::delete(&conn, "vault", None).is_err(),
+        store::delete(&conn, &Key::new("vault").unwrap(), None).is_err(),
         "an unleased delete must be refused"
     );
-    store::claim::acquire(&conn, "vault", "hands-mail-1:1", None).expect("lease");
-    assert!(store::delete(&conn, "vault", None).expect("leased delete"));
+    store::claim::acquire(&conn, "vault", &Pen::new("hands-mail-1:1").unwrap(), None)
+        .expect("lease");
+    assert!(store::delete(&conn, &Key::new("vault").unwrap(), None).expect("leased delete"));
 }
 
 #[test]
@@ -102,7 +108,8 @@ fn tagging_a_memory_protected_also_needs_a_lease() {
         .expect_err("protecting a memory must need a lease");
     assert!(err.to_string().contains("PROTECTED"), "{err}");
 
-    store::claim::acquire(&conn, "plain", "owner", None).expect("lease to protect");
+    store::claim::acquire(&conn, "plain", &Pen::new("owner").unwrap(), None)
+        .expect("lease to protect");
     common::merge_now(&conn, &embedder, &ratchet).expect("under a lease it may be protected");
 
     let tags: String = conn

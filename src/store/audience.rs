@@ -3,6 +3,8 @@ use std::collections::HashSet;
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension as _};
 
+use crate::names::{Audience, Pen};
+
 pub const PUBLIC: &str = "public";
 
 pub const PEN: &str = "pen:";
@@ -20,7 +22,7 @@ pub enum Kind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     pub kind: Kind,
-    pub name: String,
+    pub name: Pen,
 }
 
 impl Target {
@@ -51,7 +53,10 @@ pub fn parse(value: &str) -> Option<Vec<Target>> {
         {
             return None;
         }
-        let t = Target { kind, name };
+        let t = Target {
+            kind,
+            name: Pen::new(&name).ok()?,
+        };
         if out.iter().any(|x| x.token() == t.token()) {
             return None;
         }
@@ -111,43 +116,20 @@ pub fn effective(value: &str) -> &str {
     }
 }
 
-pub fn default_audience() -> String {
-    PUBLIC.to_string()
+pub fn default_audience() -> Audience {
+    Audience::public()
 }
 
 pub fn is_valid(value: &str) -> bool {
     parse(value).is_some()
 }
 
-pub fn for_write(private: bool, who: Option<&str>) -> crate::error::Result<String> {
-    if !private {
-        return Ok(PUBLIC.to_string());
-    }
-    match who {
-        Some(name) if !name.eq_ignore_ascii_case(crate::identity::ANONYMOUS) => Ok(pen(name)),
-        _ => Err(crate::error::Error::Invalid(
-            "a `private` write needs a PROVEN pen: it is private TO SOMEONE, and an anonymous \
-             connection is nobody. Send the identity pair, or write it public."
-                .into(),
-        )),
-    }
+pub fn for_write(private: bool, who: Option<&Pen>) -> crate::error::Result<Audience> {
+    Audience::for_write(private, who)
 }
 
-pub fn validated(conn: &rusqlite::Connection, spec: &str) -> crate::error::Result<String> {
-    let normal = normalise(spec)?;
-    if normal == PUBLIC {
-        return Ok(normal);
-    }
-    for target in parse(spec).unwrap_or_default() {
-        if crate::store::pen::id(conn, &target.name)?.is_none() {
-            return Err(crate::error::Error::Invalid(format!(
-                "`{}` names no pen: an audience must name a pen that exists, or it is a row nobody \
-                 can ever read",
-                target.name
-            )));
-        }
-    }
-    Ok(normal)
+pub fn validated(conn: &rusqlite::Connection, spec: &str) -> crate::error::Result<Audience> {
+    Audience::validated(conn, spec)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -163,9 +145,9 @@ pub struct Reader {
 }
 
 impl Reader {
-    pub fn pen(name: &str) -> Self {
+    pub fn pen(name: &Pen) -> Self {
         Reader {
-            pen: Some(pen(name)),
+            pen: Some(pen(name.as_str())),
             extra: Vec::new(),
             own_subtree: Vec::new(),
             borrowed_pens: Vec::new(),
@@ -180,7 +162,10 @@ impl Reader {
         let Some(p) = self.pen.clone() else {
             return self;
         };
-        let name = p.strip_prefix(PEN).unwrap_or(&p).to_string();
+        let name = p.strip_prefix(PEN).unwrap_or(&p);
+        let Ok(name) = Pen::new(name) else {
+            return self;
+        };
         let Ok(Some(row)) = crate::store::pen::find(conn, &name) else {
             return self;
         };
@@ -201,12 +186,15 @@ impl Reader {
         let Some(p) = self.pen.clone() else {
             return self;
         };
-        let me = p.strip_prefix(PEN).unwrap_or(&p).to_string();
+        let me = p.strip_prefix(PEN).unwrap_or(&p);
+        let Ok(me) = Pen::new(me) else {
+            return self;
+        };
         let Ok(held) = crate::store::sudo::reachable(conn, &me) else {
             return self;
         };
         for (pid, name, _source) in held {
-            let bare = name.trim().to_ascii_lowercase();
+            let bare = name.key();
             let token = format!("{PEN}{bare}");
             if !self.extra.contains(&token) {
                 self.extra.push(token.clone());
@@ -237,7 +225,7 @@ impl Reader {
         self
     }
 
-    pub fn is_borrowed(&self, audience: &str) -> bool {
+    pub fn is_borrowed(&self, audience: &Audience) -> bool {
         if self.exact(audience) {
             return false;
         }
@@ -313,7 +301,7 @@ impl Reader {
         let mut out = Vec::new();
         let mut stmt = conn.prepare("SELECT audience FROM memory WHERE key = ?1")?;
         for key in keys {
-            let audience: Option<String> = stmt
+            let audience: Option<Audience> = stmt
                 .query_row(rusqlite::params![key], |r| r.get(0))
                 .optional()?;
             if audience.is_some_and(|a| reader.crosses(&a)) {
@@ -323,31 +311,28 @@ impl Reader {
         Ok(out)
     }
 
-    pub fn crosses(&self, audience: &str) -> bool {
-        !self.all && audience != PUBLIC && self.sees(audience) && !self.exact(audience)
+    pub fn crosses(&self, audience: &Audience) -> bool {
+        !self.all && !audience.is_public() && self.sees(audience) && !self.exact(audience)
     }
 
-    pub fn exact(&self, audience: &str) -> bool {
-        match &self.pen {
-            Some(p) => parse(audience).is_some_and(|t| t.iter().any(|x| x.token() == *p)),
-            None => false,
-        }
-    }
-
-    pub fn sees(&self, audience: &str) -> bool {
-        if self.all || self.root || audience == PUBLIC {
-            return true;
-        }
-        let Some(targets) = parse(audience) else {
+    pub fn exact(&self, audience: &Audience) -> bool {
+        let Some(p) = &self.pen else {
             return false;
         };
-        self.permits(&targets)
+        audience.parse().iter().any(|x| x.token() == *p)
+    }
+
+    pub fn sees(&self, audience: &Audience) -> bool {
+        if self.all || self.root || audience.is_public() {
+            return true;
+        }
+        self.permits(&audience.parse())
     }
 
     /// The row-level gate: the audience AND a deadline not yet reached. `now` is
     /// the store's clock, fetched once by the caller so a listing compares every
     /// row against the same instant.
-    pub fn sees_live(&self, audience: &str, keep_until: Option<&str>, now: &str) -> bool {
+    pub fn sees_live(&self, audience: &Audience, keep_until: Option<&str>, now: &str) -> bool {
         self.sees(audience) && crate::store::clock::live(keep_until, now)
     }
 
@@ -361,12 +346,11 @@ impl Reader {
         })
     }
 
-    fn matches(audience: &str, tokens: &[String]) -> bool {
-        parse(audience).is_some_and(|targets| {
-            targets
-                .iter()
-                .any(|t| tokens.iter().any(|x| *x == t.token()))
-        })
+    fn matches(audience: &Audience, tokens: &[String]) -> bool {
+        audience
+            .parse()
+            .iter()
+            .any(|t| tokens.iter().any(|x| *x == t.token()))
     }
 
     pub fn scope(&self) -> Scope {
@@ -563,15 +547,18 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::names::Key;
 
     #[test]
     fn public_is_everyones_and_a_pen_is_one_pen() {
-        assert!(Reader::anonymous().sees(PUBLIC));
-        assert!(Reader::pen("stet").sees(PUBLIC));
-        assert!(Reader::pen("stet").sees("pen:stet"));
-        assert!(!Reader::pen("stet").sees("pen:james"));
+        assert!(Reader::anonymous().sees(&Audience::public()));
+        assert!(Reader::pen(&Pen::new("stet").unwrap()).sees(&Audience::public()));
+        assert!(Reader::pen(&Pen::new("stet").unwrap()).sees(&Audience::new("pen:stet").unwrap()));
         assert!(
-            !Reader::anonymous().sees("pen:stet"),
+            !Reader::pen(&Pen::new("stet").unwrap()).sees(&Audience::new("pen:james").unwrap())
+        );
+        assert!(
+            !Reader::anonymous().sees(&Audience::new("pen:stet").unwrap()),
             "a penless reader is not a pen: it sees public rows only"
         );
     }
@@ -590,13 +577,16 @@ mod tests {
     #[test]
     fn a_private_write_needs_a_proven_pen() {
         assert_eq!(for_write(false, None).unwrap(), PUBLIC);
-        assert_eq!(for_write(true, Some("Stet")).unwrap(), "pen:stet");
+        assert_eq!(
+            for_write(true, Some(&Pen::new("Stet").unwrap())).unwrap(),
+            "pen:stet"
+        );
         assert!(
             for_write(true, None).is_err(),
             "private to nobody is not a tier"
         );
         assert!(
-            for_write(true, Some(crate::identity::ANONYMOUS)).is_err(),
+            for_write(true, Some(&Pen::new(crate::identity::ANONYMOUS).unwrap())).is_err(),
             "anonymous is a truth, not a pen"
         );
     }
@@ -615,10 +605,10 @@ mod tests {
             LIVE,
             "even the maintenance reader"
         );
-        let (sql, binds) = Reader::pen("stet").sql();
+        let (sql, binds) = Reader::pen(&Pen::new("stet").unwrap()).sql();
         assert!(sql.contains("instr"), "{sql}");
         assert_eq!(binds, vec![",pen:stet,".to_string()]);
-        assert_eq!(Reader::pen("stet").down(), 0);
+        assert_eq!(Reader::pen(&Pen::new("stet").unwrap()).down(), 0);
 
         assert_eq!(sql.matches('?').count(), binds.len());
     }
@@ -644,18 +634,18 @@ mod tests {
             crate::store::add(
                 &conn,
                 &crate::store::Memory {
-                    key: key.into(),
+                    key: Key::new(key).unwrap(),
                     title: key.into(),
                     body: format!("body of {key}"),
-                    audience: audience.into(),
-                    asserted_by: Some("stet".into()),
+                    audience: Audience::new(audience).unwrap(),
+                    asserted_by: Some(Pen::new("stet").unwrap()),
                     ..Default::default()
                 },
             )
             .expect("add");
         }
 
-        let mut reader = Reader::pen("stet");
+        let mut reader = Reader::pen(&Pen::new("stet").unwrap());
         reader.extra.push("pen:james".into());
         let scope = reader.scope();
         let rows = scope
@@ -719,37 +709,43 @@ mod tests {
 
     #[test]
     fn a_named_pen_is_exact_and_subtree_reaches_down() {
-        let stet = Reader::pen("stet");
-        assert!(stet.sees("pen:stet"));
+        let stet = Reader::pen(&Pen::new("stet").unwrap());
+        assert!(stet.sees(&Audience::new("pen:stet").unwrap()));
         assert!(
-            stet.sees("pen:james,pen:stet"),
+            stet.sees(&Audience::new("pen:james,pen:stet").unwrap()),
             "a list matches if any address is mine"
         );
-        assert!(!stet.sees("pen:james"));
+        assert!(!stet.sees(&Audience::new("pen:james").unwrap()));
         assert!(
-            !stet.sees("subtree:james"),
+            !stet.sees(&Audience::new("subtree:james").unwrap()),
             "a pen with no tree reaches nothing above it"
         );
 
-        let mut stet = Reader::pen("stet");
+        let mut stet = Reader::pen(&Pen::new("stet").unwrap());
         stet.extra.push("subtree:estate".to_string());
         stet.extra.push("subtree:james".to_string());
-        assert!(stet.sees("subtree:james"), "a share aimed at my branch");
         assert!(
-            stet.sees("pen:stet,subtree:estate"),
+            stet.sees(&Audience::new("subtree:james").unwrap()),
+            "a share aimed at my branch"
+        );
+        assert!(
+            stet.sees(&Audience::new("pen:stet,subtree:estate").unwrap()),
             "any address on the row is enough"
         );
         assert!(
-            !stet.sees("subtree:someoneelse"),
+            !stet.sees(&Audience::new("subtree:someoneelse").unwrap()),
             "and only the tokens are real"
         );
 
-        let mut root = Reader::pen("estate");
+        let mut root = Reader::pen(&Pen::new("estate").unwrap());
         root.root = true;
-        assert!(root.sees("pen:stet"));
-        assert!(root.sees("subtree:james,pen:hands"));
+        assert!(root.sees(&Audience::new("pen:stet").unwrap()));
+        assert!(root.sees(&Audience::new("subtree:james,pen:hands").unwrap()));
 
-        assert!(!stet.sees("everyone-i-like"));
-        assert!(!Reader::anonymous().sees("pen:stet"));
+        assert!(
+            Audience::new("everyone-i-like").is_err(),
+            "an unknown tier is not an audience at all"
+        );
+        assert!(!Reader::anonymous().sees(&Audience::new("pen:stet").unwrap()));
     }
 }

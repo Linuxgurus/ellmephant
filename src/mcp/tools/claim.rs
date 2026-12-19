@@ -32,7 +32,7 @@ impl MemoryServer {
                 "refused: a write requires a proven identity — send `X-Stet-From` and `X-Stet-Auth` (reads need neither). `whoami` reports what this connection is.",
             )
             .map_err(|r| r.to_string())?
-            .to_string();
+            .clone();
         caller.may_lease()?;
         let _asserted_owner = owner;
         let owner = proven;

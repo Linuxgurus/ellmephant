@@ -31,7 +31,7 @@ const PADDED: &str = "It is important to note that the thing is really quite sim
 
 fn seed(conn: &Connection, embedder: &HashEmbedder, key: &str, body: &str) {
     let mem = Memory {
-        key: key.to_string(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
         title: key.to_string(),
         body: body.to_string(),
         tags: vec!["style".to_string()],
@@ -52,7 +52,7 @@ fn the_finder_names_only_the_rows_over_threshold_and_never_identity() {
 
     seed(&conn, &embedder, "terse-claim", TERSE);
     seed(&conn, &embedder, "padded-claim", PADDED);
-    seed(&conn, &embedder, "self:probe", PADDED);
+    seed(&conn, &embedder, "self-probe", PADDED);
 
     let report = style::find_seen(&conn, &Reader::everything(), 50).expect("find");
 
@@ -63,7 +63,7 @@ fn the_finder_names_only_the_rows_over_threshold_and_never_identity() {
     assert!(row.metrics.glue > GLUE_THRESHOLD, "{row:?}");
     assert!(row.score > 0 && row.score <= 100, "{row:?}");
     assert!(
-        find(&report, "self:probe").is_none(),
+        find(&report, "self-probe").is_none(),
         "identity rows are prose by design"
     );
     assert_eq!(
@@ -118,7 +118,7 @@ fn the_hint_is_advisory_on_write_and_the_row_still_lands() {
         &embedder,
         &store::Patch {
             keep_until: None,
-            key: Some("written-padded".to_string()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("written-padded").unwrap()),
             title: Some("written-padded".to_string()),
             body: Some(PADDED.to_string()),
             ..Default::default()
@@ -148,7 +148,7 @@ fn a_terse_write_carries_no_style_key() {
         &embedder,
         &store::Patch {
             keep_until: None,
-            key: Some("written-terse".to_string()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("written-terse").unwrap()),
             title: Some("written-terse".to_string()),
             body: Some(TERSE.to_string()),
             ..Default::default()

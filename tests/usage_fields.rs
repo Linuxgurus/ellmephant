@@ -15,7 +15,7 @@ const DIM: usize = 64;
 
 fn memory(key: &str, body: &str, tags: &[&str]) -> Memory {
     Memory {
-        key: key.to_string(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
         title: key.to_string(),
         body: body.to_string(),
         tags: tags.iter().map(|s| s.to_string()).collect(),
@@ -59,9 +59,9 @@ fn seed(conn: &Connection, embedder: &HashEmbedder) {
 
     let patch = Patch {
         keep_until: None,
-        key: Some("beta".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("beta").unwrap()),
         body: Some("the target of a link, rewritten".into()),
-        acted_by: Some("tester".into()),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("tester").unwrap()),
         ..Patch::default()
     };
     common::merge_now(conn, embedder, &patch).unwrap();

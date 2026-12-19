@@ -216,9 +216,10 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
     ) -> std::result::Result<String, String> {
         let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let key = p.key;
+        let lookup_key = crate::names::Key::new(&key).map_err(|e| e.to_string())?;
         let audit = p.audit;
         if let Some(n) = p.version {
-            let lookup = key.clone();
+            let lookup = lookup_key.clone();
             let past = self
                 .with_read("memory_get", reader.clone(), move |s| s.version(&lookup, n))
                 .await?
@@ -230,7 +231,7 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
             }
             return serde_json::to_string(&v).map_err(|e| e.to_string());
         }
-        let lookup = key.clone();
+        let lookup = lookup_key;
         let (mut mem, relation) = match self
             .with_read("memory_get", reader.clone(), move |s| {
                 let mem = s.show(&lookup)?;
@@ -278,7 +279,7 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
         let cap = p.limit.unwrap_or(HISTORY_LIMIT as u32) as usize;
         match p.key {
             Some(key) => {
-                let lookup = key.clone();
+                let lookup = crate::names::Key::new(&key).map_err(|e| e.to_string())?;
                 let rows = self
                     .with_read("memory_history", reader.clone(), move |s| {
                         s.versions(&lookup)
@@ -326,7 +327,13 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
     ) -> std::result::Result<String, String> {
         pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
         let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
-        upvote_sweep(self, reader, p.keys.into_vec())
+        let keys = p
+            .keys
+            .into_vec()
+            .into_iter()
+            .map(|k| crate::names::Key::new(&k).map_err(|e| e.to_string()))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        upvote_sweep(self, reader, keys)
             .await
             .map_err(|e| e.to_string())
     }
@@ -349,7 +356,7 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
     ) -> std::result::Result<String, String> {
         let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let key = p.key;
-        let lookup = key.clone();
+        let lookup = crate::names::Key::new(&key).map_err(|e| e.to_string())?;
         let links = self
             .with_read("memory_backlinks", reader.clone(), move |s| {
                 s.backlinks(&lookup)

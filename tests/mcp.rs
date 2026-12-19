@@ -35,7 +35,8 @@ fn credential_for(dir: &std::path::Path, pen: &str) -> String {
         [pen],
     )
     .expect("seed pen");
-    ellmephant::store::credential::issue(&conn, pen, None).expect("issue credential")
+    ellmephant::store::credential::issue(&conn, &ellmephant::names::Pen::new(pen).unwrap(), None)
+        .expect("issue credential")
 }
 
 fn settle(dir: &std::path::Path) {
@@ -1243,14 +1244,20 @@ async fn adopt_takes_responsibility_and_refuses_what_it_should() {
             .expect("seed pen");
         }
         let mem = |key: &str| ellmephant::store::Memory {
-            key: key.to_string(),
+            key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
             title: key.to_string(),
             body: "a fact".to_string(),
-            asserted_by: Some("other".to_string()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("other").unwrap()),
             ..Default::default()
         };
         ellmephant::store::add(&conn, &mem("claimable")).expect("add");
-        ellmephant::store::disclaim(&conn, "claimable", "other", false).expect("disclaim");
+        ellmephant::store::disclaim(
+            &conn,
+            &ellmephant::names::Key::new("claimable").unwrap(),
+            &ellmephant::names::Pen::new("other").unwrap(),
+            false,
+        )
+        .expect("disclaim");
         ellmephant::store::add(&conn, &mem("owned")).expect("add");
         ellmephant::store::add(&conn, &mem("secret")).expect("add");
         conn.execute(

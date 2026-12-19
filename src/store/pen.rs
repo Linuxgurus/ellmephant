@@ -11,11 +11,12 @@ use std::collections::HashMap;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{Error, Result};
+use crate::names::Pen;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub id: i64,
-    pub name: String,
+    pub name: Pen,
     pub kind: String,
     pub parent: Option<i64>,
     pub ceased: Option<String>,
@@ -26,14 +27,16 @@ const COLUMNS: &str = "id, name, kind, parent_id, ceased_at";
 fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     Ok(Row {
         id: r.get(0)?,
-        name: r.get(1)?,
+        name: r.get::<_, String>(1).and_then(|n| {
+            Pen::new(&n).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+        })?,
         kind: r.get(2)?,
         parent: r.get(3)?,
         ceased: r.get(4)?,
     })
 }
 
-pub fn find(conn: &Connection, name: &str) -> Result<Option<Row>> {
+pub fn find(conn: &Connection, name: &Pen) -> Result<Option<Row>> {
     Ok(conn
         .query_row(
             &format!("SELECT {COLUMNS} FROM pen WHERE lower(name) = lower(?1)"),
@@ -43,7 +46,7 @@ pub fn find(conn: &Connection, name: &str) -> Result<Option<Row>> {
         .optional()?)
 }
 
-pub fn row(conn: &Connection, name: &str) -> Result<Row> {
+pub fn row(conn: &Connection, name: &Pen) -> Result<Row> {
     find(conn, name)?.ok_or_else(|| Error::Invalid(format!("no pen named {name}")))
 }
 
@@ -58,7 +61,7 @@ pub fn by_id(conn: &Connection, id: i64) -> Result<Row> {
 }
 
 /// The exact row named, or `None`. No finger rewriting: this is "which row is called this".
-pub fn id(conn: &Connection, name: &str) -> Result<Option<i64>> {
+pub fn id(conn: &Connection, name: &Pen) -> Result<Option<i64>> {
     Ok(conn
         .query_row(
             "SELECT id FROM pen WHERE lower(name) = lower(?1)",
@@ -69,13 +72,13 @@ pub fn id(conn: &Connection, name: &str) -> Result<Option<i64>> {
 }
 
 /// The exact row named; a missing pen is an error naming it.
-pub fn require(conn: &Connection, name: &str) -> Result<i64> {
+pub fn require(conn: &Connection, name: &Pen) -> Result<i64> {
     id(conn, name)?.ok_or_else(|| Error::Invalid(format!("no pen named {name}")))
 }
 
 /// The pen that ANSWERS for `name`: a finger's parent, or the pen itself. `None` when no name was
 /// given; a missing pen is `None` rather than an error, because an owner may legitimately be gone.
-pub fn owner(conn: &Connection, name: Option<&str>) -> Result<Option<i64>> {
+pub fn owner(conn: &Connection, name: Option<&Pen>) -> Result<Option<i64>> {
     let Some(name) = name else { return Ok(None) };
     Ok(conn
         .query_row(
@@ -167,13 +170,14 @@ impl<'a> PenTree<'a> {
     }
 
     /// The stored name of the pen with this id, or `None` when no row has it.
-    pub fn name_of(&self, id: i64) -> Result<Option<String>> {
-        Ok(self
+    pub fn name_of(&self, id: i64) -> Result<Option<Pen>> {
+        let name: Option<String> = self
             .conn
             .query_row("SELECT name FROM pen WHERE id = ?1", params![id], |r| {
                 r.get(0)
             })
-            .optional()?)
+            .optional()?;
+        name.map(|n| Pen::new(&n)).transpose()
     }
 }
 
@@ -211,21 +215,32 @@ mod tests {
     #[test]
     fn a_name_finds_its_row_and_require_names_a_missing_pen() {
         let conn = conn();
-        assert_eq!(id(&conn, "STET").unwrap(), Some(3));
-        assert_eq!(id(&conn, "nobody").unwrap(), None);
-        assert_eq!(require(&conn, "stet").unwrap(), 3);
-        let err = require(&conn, "nobody").unwrap_err().to_string();
+        assert_eq!(id(&conn, &Pen::new("STET").unwrap()).unwrap(), Some(3));
+        assert_eq!(id(&conn, &Pen::new("nobody").unwrap()).unwrap(), None);
+        assert_eq!(require(&conn, &Pen::new("stet").unwrap()).unwrap(), 3);
+        let err = require(&conn, &Pen::new("nobody").unwrap())
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("nobody"), "{err}");
-        assert!(row(&conn, "nobody").is_err());
+        assert!(row(&conn, &Pen::new("nobody").unwrap()).is_err());
     }
 
     #[test]
     fn a_finger_answers_as_its_parent() {
         let conn = conn();
-        assert_eq!(owner(&conn, Some("finger")).unwrap(), Some(4));
-        assert_eq!(owner(&conn, Some("stet")).unwrap(), Some(3));
+        assert_eq!(
+            owner(&conn, Some(&Pen::new("finger").unwrap())).unwrap(),
+            Some(4)
+        );
+        assert_eq!(
+            owner(&conn, Some(&Pen::new("stet").unwrap())).unwrap(),
+            Some(3)
+        );
         assert_eq!(owner(&conn, None).unwrap(), None);
-        assert_eq!(owner(&conn, Some("nobody")).unwrap(), None);
+        assert_eq!(
+            owner(&conn, Some(&Pen::new("nobody").unwrap())).unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -253,7 +268,7 @@ mod tests {
     fn the_tree_walks_ancestors_descendants_and_names() {
         let conn = conn();
         let tree = PenTree::new(&conn);
-        let finger = row(&conn, "finger").unwrap();
+        let finger = row(&conn, &Pen::new("finger").unwrap()).unwrap();
         let up: Vec<i64> = tree
             .ancestors(&finger)
             .unwrap()
@@ -261,7 +276,7 @@ mod tests {
             .map(|r| r.id)
             .collect();
         assert_eq!(up, vec![4, 2, 1], "parent first, root last");
-        let estate = row(&conn, "estate").unwrap();
+        let estate = row(&conn, &Pen::new("estate").unwrap()).unwrap();
         assert!(tree.ancestors(&estate).unwrap().is_empty());
         let mut down: Vec<i64> = tree
             .descendants(&estate)

@@ -8,7 +8,7 @@ use ellmephant::store::{self, Memory};
 
 fn mem(key: &str, title: &str, body: &str) -> Memory {
     Memory {
-        key: key.to_string(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
         title: title.to_string(),
         body: body.to_string(),
         ..Default::default()

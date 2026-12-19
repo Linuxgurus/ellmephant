@@ -1,6 +1,7 @@
 use rusqlite::Connection;
 
 use crate::error::{Error, Result};
+use crate::names::Pen;
 
 use super::pen;
 
@@ -84,7 +85,7 @@ pub fn render(steps: &[Step]) -> String {
         .collect()
 }
 
-fn ancestry(conn: &Connection, name: &str) -> Result<Vec<String>> {
+fn ancestry(conn: &Connection, name: &Pen) -> Result<Vec<Pen>> {
     let Some(row) = pen::find(conn, name)? else {
         return Ok(Vec::new());
     };
@@ -95,9 +96,9 @@ fn ancestry(conn: &Connection, name: &str) -> Result<Vec<String>> {
         .collect())
 }
 
-pub fn relation(conn: &Connection, from: &str, to: &str) -> Result<Option<Kin>> {
+pub fn relation(conn: &Connection, from: &Pen, to: &Pen) -> Result<Option<Kin>> {
     let fold = |s: &str| s.to_ascii_lowercase();
-    if from.eq_ignore_ascii_case(to) {
+    if from.is(to.as_str()) {
         return Ok(Some(Kin {
             walk: "ME".to_string(),
             word: None,
@@ -105,7 +106,7 @@ pub fn relation(conn: &Connection, from: &str, to: &str) -> Result<Option<Kin>> 
     }
     let mine: Vec<String> = ancestry(conn, from)?.iter().map(|s| fold(s)).collect();
     let mut theirs = vec![to.to_string()];
-    theirs.extend(ancestry(conn, to)?);
+    theirs.extend(ancestry(conn, to)?.iter().map(|p| p.to_string()));
     let theirs: Vec<String> = theirs.iter().map(|s| fold(s)).collect();
 
     let (lca, up_to_lca) = if theirs.contains(&fold(from)) {

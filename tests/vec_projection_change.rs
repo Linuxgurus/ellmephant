@@ -8,7 +8,7 @@ use ellmephant::store::{Memory, encode};
 
 fn memory(key: &str, body: &str) -> Memory {
     Memory {
-        key: key.to_string(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
         title: key.to_string(),
         body: body.to_string(),
         ..Default::default()
@@ -160,7 +160,7 @@ fn a_rebuild_that_exceeds_the_budget_is_refused_and_nothing_is_purged() {
     );
 
     let writ = Memory {
-        key: "delta".to_string(),
+        key: TryInto::<ellmephant::names::Key>::try_into("delta").unwrap(),
         title: "delta".to_string(),
         body: "written while the index is stale".to_string(),
         ..Default::default()

@@ -1,13 +1,14 @@
 use super::Session;
 use crate::error::Result;
+use crate::names::Pen;
 use crate::store::mail;
 
 impl Session {
     pub fn mail_send(
         &self,
-        proven: &str,
-        sender: &str,
-        recipient: &str,
+        proven: &Pen,
+        sender: &Pen,
+        recipient: &Pen,
         subject: &str,
         body: &str,
         encoding: &str,
@@ -19,8 +20,8 @@ impl Session {
 
     pub fn mail_grant(
         &self,
-        grantor: &str,
-        surrogate: &str,
+        grantor: &Pen,
+        surrogate: &Pen,
         scopes: &str,
         expires_at: Option<&str>,
         note: Option<&str>,
@@ -28,21 +29,21 @@ impl Session {
         mail::grant(&self.conn, grantor, surrogate, scopes, expires_at, note)
     }
 
-    pub fn mail_revoke(&self, grantor: &str, surrogate: &str) -> Result<usize> {
+    pub fn mail_revoke(&self, grantor: &Pen, surrogate: &Pen) -> Result<usize> {
         mail::revoke(&self.conn, grantor, surrogate)
     }
 
-    pub fn mail_may_open_box(&self, reader: &str, requested: &str) -> Result<()> {
+    pub fn mail_may_open_box(&self, reader: &Pen, requested: &Pen) -> Result<()> {
         mail::may_open_box(reader, requested)
     }
 
-    pub fn mail_surrogates_of(&self, surrogate: &str) -> Result<Vec<mail::Surrogate>> {
+    pub fn mail_surrogates_of(&self, surrogate: &Pen) -> Result<Vec<mail::Surrogate>> {
         mail::surrogates_of(&self.conn, surrogate)
     }
 
     pub fn mail_index(
         &self,
-        recipient: &str,
+        recipient: &Pen,
         before: Option<i64>,
         count: usize,
     ) -> Result<Vec<mail::Envelope>> {
@@ -51,7 +52,7 @@ impl Session {
 
     pub fn mail_search(
         &self,
-        recipient: &str,
+        recipient: &Pen,
         needle: &str,
         before: Option<i64>,
         count: usize,
@@ -59,23 +60,23 @@ impl Session {
         mail::search(&self.conn, recipient, needle, before, count)
     }
 
-    pub fn mail_get(&mut self, recipient: &str, seq: i64) -> Result<(Option<mail::Letter>, i64)> {
+    pub fn mail_get(&mut self, recipient: &Pen, seq: i64) -> Result<(Option<mail::Letter>, i64)> {
         mail::get(&mut self.conn, recipient, seq)
     }
 
     pub fn mail_next(
         &mut self,
-        recipient: &str,
+        recipient: &Pen,
         after: Option<i64>,
     ) -> Result<(Option<mail::Letter>, i64)> {
         mail::next(&mut self.conn, recipient, after)
     }
 
-    pub fn mail_unread(&self, recipient: &str) -> Result<i64> {
+    pub fn mail_unread(&self, recipient: &Pen) -> Result<i64> {
         mail::unread(&self.conn, recipient)
     }
 
-    pub fn mail_head(&self, recipient: &str) -> Result<i64> {
+    pub fn mail_head(&self, recipient: &Pen) -> Result<i64> {
         mail::head(&self.conn, recipient)
     }
 

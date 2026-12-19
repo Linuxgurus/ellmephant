@@ -9,10 +9,10 @@ const DIM: usize = 8;
 
 fn seeded(conn: &rusqlite::Connection, embedder: &HashEmbedder, key: &str) -> i64 {
     let mem = Memory {
-        key: key.to_string(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
         title: "authored by james".to_string(),
         body: "the facts, as james asserted them".to_string(),
-        asserted_by: Some("james".to_string()),
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("james").unwrap()),
         ..Default::default()
     };
     common::add_now(conn, embedder, &mem).expect("add memory").0
@@ -54,10 +54,10 @@ fn a_tag_only_write_moves_the_writer_and_not_the_author() {
         &embedder,
         &store::Patch {
             keep_until: None,
-            key: Some("handed-to-cline".into()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("handed-to-cline").unwrap()),
             tags: Some(vec!["pen:cline".into()]),
-            acted_by: Some("cline".into()),
-            asserted_by: Some("cline".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
             ..Default::default()
         },
     )
@@ -95,10 +95,10 @@ fn a_body_write_by_another_pen_keeps_the_author_and_versions_itself() {
         &embedder,
         &store::Patch {
             keep_until: None,
-            key: Some("edited-later".into()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("edited-later").unwrap()),
             body: Some("the facts, corrected by cline".into()),
-            acted_by: Some("cline".into()),
-            asserted_by: Some("cline".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
             version_note: Some("correction".into()),
             ..Default::default()
         },
@@ -130,10 +130,10 @@ fn the_same_pen_writing_again_is_not_a_change_of_either_fact() {
         &embedder,
         &store::Patch {
             keep_until: None,
-            key: Some("james-again".into()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("james-again").unwrap()),
             tags: Some(vec!["pen:james".into()]),
-            acted_by: Some("james".into()),
-            asserted_by: Some("james".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("james").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("james").unwrap()),
             ..Default::default()
         },
     )

@@ -206,7 +206,7 @@ pub fn erase_orphans(conn: &Connection) -> Result<(usize, usize)> {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryIndex {
-    pub key: String,
+    pub key: crate::names::Key,
     pub versions: i64,
     pub last_written: String,
     pub orphan: bool,
@@ -248,28 +248,37 @@ mod erase_tests {
     fn an_orphans_history_is_the_only_copy_until_it_is_erased() {
         let (_dir, conn) = store();
         let mem = crate::store::Memory {
-            key: "a-key".into(),
+            key: crate::names::Key::new("a-key").unwrap(),
             title: "t".into(),
             body: "the body".into(),
             ..Default::default()
         };
         crate::store::add(&conn, &mem).expect("add");
-        crate::store::delete(&conn, "a-key", None).expect("delete");
+        crate::store::delete(&conn, &crate::names::Key::new("a-key").unwrap(), None)
+            .expect("delete");
         assert_eq!(orphan_keys(&conn).unwrap(), vec!["a-key".to_string()]);
-        assert!(!history(&conn, "a-key").unwrap().is_empty());
+        assert!(
+            !history(&conn, &crate::names::Key::new("a-key").unwrap())
+                .unwrap()
+                .is_empty()
+        );
 
         let (keys, versions) = erase_orphans(&conn).unwrap();
         assert_eq!(keys, 1, "one orphan key");
         assert!(versions >= 1, "and the versions that held the text");
         assert!(orphan_keys(&conn).unwrap().is_empty(), "the pile is gone");
-        assert!(history(&conn, "a-key").unwrap().is_empty());
+        assert!(
+            history(&conn, &crate::names::Key::new("a-key").unwrap())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
     fn a_live_key_is_not_an_orphan() {
         let (_dir, conn) = store();
         let mem = crate::store::Memory {
-            key: "still-here".into(),
+            key: crate::names::Key::new("still-here").unwrap(),
             title: "t".into(),
             body: "body".into(),
             ..Default::default()
@@ -373,19 +382,20 @@ mod history_search_tests {
     fn a_deleted_bodys_words_are_findable_and_then_erasable() {
         let (_d, conn) = store();
         let mem = crate::store::Memory {
-            key: "a-note".into(),
+            key: crate::names::Key::new("a-note").unwrap(),
             title: "t".into(),
             body: "the widget calibration constant is zebracorn".into(),
             ..Default::default()
         };
         crate::store::add(&conn, &mem).expect("add");
         let mut patch = crate::store::Patch {
-            key: Some("a-note".into()),
+            key: Some(crate::names::Key::new("a-note").unwrap()),
             body: Some("rewritten, the constant moved".into()),
             ..Default::default()
         };
         crate::store::merge(&conn, &patch).expect("merge");
-        crate::store::delete(&conn, "a-note", None).expect("delete");
+        crate::store::delete(&conn, &crate::names::Key::new("a-note").unwrap(), None)
+            .expect("delete");
         patch.key = None;
 
         let hits = search(&conn, "zebracorn", 10).expect("search");
@@ -403,7 +413,7 @@ mod history_search_tests {
                 .is_empty()
         );
 
-        erase(&conn, "a-note").expect("erase");
+        erase(&conn, &crate::names::Key::new("a-note").unwrap()).expect("erase");
         assert!(
             search(&conn, "zebracorn", 10).expect("search").is_empty(),
             "after erase the words are gone — the index follows the history"
@@ -431,27 +441,37 @@ mod history_visibility_tests {
         let (_d, conn) = store();
         for key in ["secret-a", "secret-b"] {
             let m = crate::store::Memory {
-                key: key.into(),
+                key: crate::names::Key::new(key).unwrap(),
                 title: "private".into(),
                 body: "zebracorn appears in a private note".into(),
-                audience: "pen:stet".into(),
-                asserted_by: Some("stet".to_string()),
+                audience: crate::names::Audience::new("pen:stet").unwrap(),
+                asserted_by: Some(crate::names::Pen::new("stet").unwrap()),
                 ..Default::default()
             };
             crate::store::add(&conn, &m).expect("add");
-            crate::store::delete(&conn, key, Some("stet")).expect("delete");
+            crate::store::delete(
+                &conn,
+                &crate::names::Key::new(key).unwrap(),
+                Some(&crate::names::Pen::new("stet").unwrap()),
+            )
+            .expect("delete");
         }
         let public = crate::store::Memory {
-            key: "public-c".into(),
+            key: crate::names::Key::new("public-c").unwrap(),
             title: "public".into(),
             body: "zebracorn appears in a public note".into(),
-            asserted_by: Some("stet".to_string()),
+            asserted_by: Some(crate::names::Pen::new("stet").unwrap()),
             ..Default::default()
         };
         crate::store::add(&conn, &public).expect("add");
-        crate::store::delete(&conn, "public-c", Some("stet")).expect("delete");
+        crate::store::delete(
+            &conn,
+            &crate::names::Key::new("public-c").unwrap(),
+            Some(&crate::names::Pen::new("stet").unwrap()),
+        )
+        .expect("delete");
 
-        let other = crate::store::audience::Reader::pen("cline");
+        let other = crate::store::audience::Reader::pen(&crate::names::Pen::new("cline").unwrap());
         let hits = search_visible(&conn, "zebracorn", 1, |key| {
             other.sees(&class_of(&conn, key))
         })
@@ -464,16 +484,16 @@ mod history_visibility_tests {
         assert_eq!(hits[0].key, "public-c");
     }
 
-    fn class_of(conn: &Connection, key: &str) -> String {
+    fn class_of(conn: &Connection, key: &str) -> crate::names::Audience {
         read_latest(conn, key)
             .ok()
             .flatten()
             .and_then(|s| {
                 s.get("audience")
                     .and_then(|a| a.as_str())
-                    .map(str::to_string)
+                    .and_then(|a| crate::names::Audience::new(a).ok())
             })
-            .unwrap_or_else(|| "public".into())
+            .unwrap_or_else(crate::names::Audience::public)
     }
 
     #[test]

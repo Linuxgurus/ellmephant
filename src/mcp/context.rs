@@ -26,11 +26,11 @@ pub(super) fn pen_name(
     ctx: &rmcp::service::RequestContext<rmcp::RoleServer>,
     declared: Option<&str>,
     paths: &Paths,
-) -> std::result::Result<String, String> {
+) -> std::result::Result<crate::names::Pen, String> {
     caller_of(ctx, declared, paths)
         .pen_or(
             "refused: a write requires a proven identity — send `X-Stet-From` and `X-Stet-Auth` (reads need neither). `whoami` reports what this connection is.",
         )
-        .map(ToString::to_string)
+        .cloned()
         .map_err(|r| r.to_string())
 }

@@ -11,9 +11,9 @@ fn a_letter_is_stored_addressed_and_stamped() -> Result<()> {
 
     let sent = mail::send(
         &conn,
-        "stet",
-        "stet",
-        "Twine",
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        &ellmephant::names::Pen::new("Twine").unwrap(),
         "the claim race",
         "I think the retry is wrong. Object?",
         "",
@@ -28,7 +28,12 @@ fn a_letter_is_stored_addressed_and_stamped() -> Result<()> {
         "I think the retry is wrong. Object?".len() as i64
     );
 
-    let inbox = mail::index(&conn, "twine", None, 50)?;
+    let inbox = mail::index(
+        &conn,
+        &ellmephant::names::Pen::new("twine").unwrap(),
+        None,
+        50,
+    )?;
     assert_eq!(inbox.len(), 1);
     assert_eq!(inbox[0].seq, sent.seq);
     Ok(())
@@ -39,34 +44,60 @@ fn before_pages_the_box_newest_first() -> Result<()> {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths)?;
 
-    let first = mail::send(&conn, "stet", "stet", "twine", "one", "first", "text")?;
-    let second = mail::send(&conn, "stet", "stet", "twine", "two", "second", "text")?;
+    let first = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        &ellmephant::names::Pen::new("twine").unwrap(),
+        "one",
+        "first",
+        "text",
+    )?;
+    let second = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        &ellmephant::names::Pen::new("twine").unwrap(),
+        "two",
+        "second",
+        "text",
+    )?;
     let _other = mail::send(
         &conn,
-        "stet",
-        "stet",
-        "james",
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        &ellmephant::names::Pen::new("james").unwrap(),
         "elsewhere",
         "not twine's",
         "text",
     )?;
 
-    let all = mail::index(&conn, "twine", None, 50)?;
+    let all = mail::index(
+        &conn,
+        &ellmephant::names::Pen::new("twine").unwrap(),
+        None,
+        50,
+    )?;
     assert_eq!(all.len(), 2, "only twine's box");
     assert_eq!(all[0].seq, second.seq, "newest first");
     assert_eq!(all[1].seq, first.seq);
 
-    let older = mail::index(&conn, "twine", Some(second.seq), 50)?;
+    let older = mail::index(
+        &conn,
+        &ellmephant::names::Pen::new("twine").unwrap(),
+        Some(second.seq),
+        50,
+    )?;
     assert_eq!(older.len(), 1, "everything before the seq");
     assert_eq!(older[0].seq, first.seq);
 
     assert_eq!(
-        mail::head(&conn, "twine")?,
+        mail::head(&conn, &ellmephant::names::Pen::new("twine").unwrap())?,
         second.seq,
         "head is the newest"
     );
     assert_eq!(
-        mail::head(&conn, "nobody")?,
+        mail::head(&conn, &ellmephant::names::Pen::new("nobody").unwrap())?,
         0,
         "an empty box is 0, not an error"
     );
@@ -81,9 +112,9 @@ fn the_body_is_fetched_on_demand_never_copied_into_an_envelope() -> Result<()> {
 
     let sent = mail::send(
         &conn,
-        "stet/finger-1",
-        "stet/finger-1",
-        "stet",
+        &ellmephant::names::Pen::new("stet/finger-1").unwrap(),
+        &ellmephant::names::Pen::new("stet/finger-1").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
         "report",
         &body,
         "text",
@@ -110,21 +141,33 @@ fn a_letter_is_refused_when_it_is_not_a_letter() -> Result<()> {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths)?;
 
+    assert!(ellmephant::names::Pen::new("").is_err(), "no sender");
+    assert!(ellmephant::names::Pen::new("  ").is_err(), "no recipient");
     assert!(
-        mail::send(&conn, "", "", "twine", "s", "b", "text").is_err(),
-        "no sender"
-    );
-    assert!(
-        mail::send(&conn, "stet", "stet", "  ", "s", "b", "text").is_err(),
-        "no recipient"
-    );
-    assert!(
-        mail::send(&conn, "stet", "stet", "twine", "s", "   ", "text").is_err(),
+        mail::send(
+            &conn,
+            &ellmephant::names::Pen::new("stet").unwrap(),
+            &ellmephant::names::Pen::new("stet").unwrap(),
+            &ellmephant::names::Pen::new("twine").unwrap(),
+            "s",
+            "   ",
+            "text"
+        )
+        .is_err(),
         "no body"
     );
 
     let huge = "x".repeat(mail::MAX_BODY_BYTES + 1);
-    let err = mail::send(&conn, "stet", "stet", "twine", "big", &huge, "text").unwrap_err();
+    let err = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        &ellmephant::names::Pen::new("twine").unwrap(),
+        "big",
+        &huge,
+        "text",
+    )
+    .unwrap_err();
     let msg = err.to_string();
     assert!(
         msg.contains("cap"),
@@ -138,14 +181,42 @@ fn a_prune_cannot_make_old_mail_look_new() -> Result<()> {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths)?;
 
-    let first = mail::send(&conn, "stet", "stet", "twine", "one", "first", "text")?;
-    let second = mail::send(&conn, "stet", "stet", "twine", "two", "second", "text")?;
+    let first = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        &ellmephant::names::Pen::new("twine").unwrap(),
+        "one",
+        "first",
+        "text",
+    )?;
+    let second = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        &ellmephant::names::Pen::new("twine").unwrap(),
+        "two",
+        "second",
+        "text",
+    )?;
 
     conn.execute("UPDATE mail SET at = datetime('now', '-30 days')", [])?;
     assert_eq!(mail::prune(&conn, 7)?, 2, "both aged out");
-    assert_eq!(mail::head(&conn, "twine")?, 0, "the box is empty");
+    assert_eq!(
+        mail::head(&conn, &ellmephant::names::Pen::new("twine").unwrap())?,
+        0,
+        "the box is empty"
+    );
 
-    let third = mail::send(&conn, "stet", "stet", "twine", "three", "third", "text")?;
+    let third = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        &ellmephant::names::Pen::new("twine").unwrap(),
+        "three",
+        "third",
+        "text",
+    )?;
     assert!(
         third.seq > second.seq,
         "a new letter must be NEWER than the pruned ones ({} !> {})",
@@ -162,9 +233,9 @@ fn an_encoded_body_keeps_its_encoding() -> Result<()> {
     let conn = db::open(&paths)?;
     let sent = mail::send(
         &conn,
-        "stet",
-        "stet",
-        "twine",
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        &ellmephant::names::Pen::new("twine").unwrap(),
         "a patch",
         "H4sIAAAA",
         "gzip+base64",
@@ -189,18 +260,23 @@ fn a_short_page_reports_its_own_top_not_the_boxs() -> Result<()> {
     for n in 0..40 {
         mail::send(
             &conn,
-            "james",
-            "james",
-            "stet",
+            &ellmephant::names::Pen::new("james").unwrap(),
+            &ellmephant::names::Pen::new("james").unwrap(),
+            &ellmephant::names::Pen::new("stet").unwrap(),
             &format!("letter {n}"),
             "body",
             "text",
         )?;
     }
 
-    let page = mail::index(&conn, "stet", None, 10)?;
+    let page = mail::index(
+        &conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        None,
+        10,
+    )?;
     let page_bottom = page.iter().map(|e| e.seq).min().expect("a full page");
-    let box_top = mail::head(&conn, "stet")?;
+    let box_top = mail::head(&conn, &ellmephant::names::Pen::new("stet").unwrap())?;
 
     assert_eq!(page.len(), 10, "a page is a page");
     assert!(
@@ -224,7 +300,16 @@ fn an_unauthorized_sender_is_refused_by_name() -> Result<()> {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths)?;
 
-    let err = mail::send(&conn, "cline", "james", "stet", "s", "b", "text").unwrap_err();
+    let err = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("cline").unwrap(),
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "s",
+        "b",
+        "text",
+    )
+    .unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("may not send as"), "{msg}");
     assert!(msg.contains("james"), "{msg}");
@@ -235,9 +320,24 @@ fn an_unauthorized_sender_is_refused_by_name() -> Result<()> {
 fn a_granted_surrogate_sends_and_the_letter_says_who_typed_it() -> Result<()> {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths)?;
-    let grant = mail::grant(&conn, "james", "cline", "send", None, Some("asleep"))?;
+    let grant = mail::grant(
+        &conn,
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("cline").unwrap(),
+        "send",
+        None,
+        Some("asleep"),
+    )?;
 
-    let env = mail::send(&conn, "cline", "james", "stet", "s", "b", "text")?;
+    let env = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("cline").unwrap(),
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "s",
+        "b",
+        "text",
+    )?;
     assert_eq!(env.sender, "james", "the letter is from the grantor");
     assert_eq!(
         env.sent_by.as_deref(),
@@ -264,11 +364,45 @@ fn a_granted_surrogate_sends_and_the_letter_says_who_typed_it() -> Result<()> {
 fn revoking_a_grant_refuses_the_very_next_letter() -> Result<()> {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths)?;
-    mail::grant(&conn, "james", "cline", "send", None, None)?;
-    assert!(mail::send(&conn, "cline", "james", "stet", "s", "b", "text").is_ok());
+    mail::grant(
+        &conn,
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("cline").unwrap(),
+        "send",
+        None,
+        None,
+    )?;
+    assert!(
+        mail::send(
+            &conn,
+            &ellmephant::names::Pen::new("cline").unwrap(),
+            &ellmephant::names::Pen::new("james").unwrap(),
+            &ellmephant::names::Pen::new("stet").unwrap(),
+            "s",
+            "b",
+            "text"
+        )
+        .is_ok()
+    );
 
-    assert_eq!(mail::revoke(&conn, "james", "cline")?, 1);
-    let err = mail::send(&conn, "cline", "james", "stet", "s", "b", "text").unwrap_err();
+    assert_eq!(
+        mail::revoke(
+            &conn,
+            &ellmephant::names::Pen::new("james").unwrap(),
+            &ellmephant::names::Pen::new("cline").unwrap()
+        )?,
+        1
+    );
+    let err = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("cline").unwrap(),
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "s",
+        "b",
+        "text",
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("may not send as"), "{err}");
     Ok(())
 }
@@ -279,14 +413,23 @@ fn an_expired_grant_is_refused() -> Result<()> {
     let conn = db::open(&paths)?;
     mail::grant(
         &conn,
-        "james",
-        "cline",
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("cline").unwrap(),
         "send",
         Some("2000-01-01 00:00:00"),
         None,
     )?;
 
-    let err = mail::send(&conn, "cline", "james", "stet", "s", "b", "text").unwrap_err();
+    let err = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("cline").unwrap(),
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "s",
+        "b",
+        "text",
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("may not send as"), "{err}");
     Ok(())
 }
@@ -297,8 +440,8 @@ fn an_rfc3339_past_deadline_is_not_live() -> Result<()> {
     let conn = db::open(&paths)?;
     let grant = mail::grant(
         &conn,
-        "james",
-        "cline",
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("cline").unwrap(),
         "send",
         Some("2000-01-01T00:00:00Z"),
         None,
@@ -309,7 +452,16 @@ fn an_rfc3339_past_deadline_is_not_live() -> Result<()> {
         "the deadline is canonicalised to UTC at write time"
     );
 
-    let err = mail::send(&conn, "cline", "james", "stet", "s", "b", "text").unwrap_err();
+    let err = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("cline").unwrap(),
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "s",
+        "b",
+        "text",
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("may not send as"), "{err}");
     Ok(())
 }
@@ -320,8 +472,8 @@ fn an_rfc3339_future_deadline_is_live_and_converted_to_utc() -> Result<()> {
     let conn = db::open(&paths)?;
     let grant = mail::grant(
         &conn,
-        "james",
-        "cline",
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("cline").unwrap(),
         "send",
         Some("2999-01-01T01:00:00+02:00"),
         None,
@@ -332,7 +484,15 @@ fn an_rfc3339_future_deadline_is_live_and_converted_to_utc() -> Result<()> {
         "an offset is folded into UTC"
     );
 
-    let env = mail::send(&conn, "cline", "james", "stet", "s", "b", "text")?;
+    let env = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("cline").unwrap(),
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "s",
+        "b",
+        "text",
+    )?;
     assert_eq!(env.sender, "james");
     Ok(())
 }
@@ -348,7 +508,15 @@ fn a_garbage_deadline_is_refused_at_grant_time() -> Result<()> {
         "2026-02-30T00:00:00Z",
         "2026-01-01",
     ] {
-        let err = mail::grant(&conn, "james", "cline", "send", Some(bad), None).unwrap_err();
+        let err = mail::grant(
+            &conn,
+            &ellmephant::names::Pen::new("james").unwrap(),
+            &ellmephant::names::Pen::new("cline").unwrap(),
+            "send",
+            Some(bad),
+            None,
+        )
+        .unwrap_err();
         let msg = err.to_string();
         assert!(
             msg.contains("RFC3339") && msg.contains("YYYY-MM-DD HH:MM:SS"),
@@ -364,9 +532,23 @@ fn a_garbage_deadline_is_refused_at_grant_time() -> Result<()> {
 fn a_null_deadline_remains_standing() -> Result<()> {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths)?;
-    let grant = mail::grant(&conn, "james", "cline", "send", None, None)?;
+    let grant = mail::grant(
+        &conn,
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("cline").unwrap(),
+        "send",
+        None,
+        None,
+    )?;
     assert!(grant.expires_at.is_none());
-    assert!(mail::may_send_as(&conn, "cline", "james").is_ok());
+    assert!(
+        mail::may_send_as(
+            &conn,
+            &ellmephant::names::Pen::new("cline").unwrap(),
+            &ellmephant::names::Pen::new("james").unwrap()
+        )
+        .is_ok()
+    );
     Ok(())
 }
 
@@ -377,22 +559,60 @@ fn the_owner_is_the_only_reader() -> Result<()> {
 
     // There is no grant that opens someone else's letters.
     for scope in ["read", "ack"] {
-        let err = mail::grant(&conn, "james", "cline", scope, None, None).unwrap_err();
+        let err = mail::grant(
+            &conn,
+            &ellmephant::names::Pen::new("james").unwrap(),
+            &ellmephant::names::Pen::new("cline").unwrap(),
+            scope,
+            None,
+            None,
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("send"), "{scope}: {err}");
     }
     assert!(
-        !mail::may_read_box(&conn, "cline", "james")?,
+        !mail::may_read_box(
+            &conn,
+            &ellmephant::names::Pen::new("cline").unwrap(),
+            &ellmephant::names::Pen::new("james").unwrap()
+        )?,
         "a stranger may not read the box"
     );
     assert!(
-        mail::may_read_box(&conn, "JAMES", "james")?,
+        mail::may_read_box(
+            &conn,
+            &ellmephant::names::Pen::new("JAMES").unwrap(),
+            &ellmephant::names::Pen::new("james").unwrap()
+        )?,
         "the owner may, however the name is typed"
     );
 
     // The one scope left is speaking as a pen, not touching its box.
-    mail::grant(&conn, "james", "cline", "send", None, None)?;
-    assert!(mail::may_send_as(&conn, "cline", "james").is_ok(), "send");
-    assert!(!mail::may_read_box(&conn, "cline", "james")?, "not read");
+    mail::grant(
+        &conn,
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("cline").unwrap(),
+        "send",
+        None,
+        None,
+    )?;
+    assert!(
+        mail::may_send_as(
+            &conn,
+            &ellmephant::names::Pen::new("cline").unwrap(),
+            &ellmephant::names::Pen::new("james").unwrap()
+        )
+        .is_ok(),
+        "send"
+    );
+    assert!(
+        !mail::may_read_box(
+            &conn,
+            &ellmephant::names::Pen::new("cline").unwrap(),
+            &ellmephant::names::Pen::new("james").unwrap()
+        )?,
+        "not read"
+    );
     Ok(())
 }
 
@@ -401,10 +621,30 @@ fn reading_marks_the_letter_read() -> Result<()> {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths)?;
 
-    let one = mail::send(&conn, "james", "james", "stet", "one", "first", "text")?;
-    let two = mail::send(&conn, "james", "james", "stet", "two", "second", "text")?;
+    let one = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "one",
+        "first",
+        "text",
+    )?;
+    let two = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "two",
+        "second",
+        "text",
+    )?;
 
-    assert_eq!(mail::unread(&conn, "stet")?, 2, "nothing read yet");
+    assert_eq!(
+        mail::unread(&conn, &ellmephant::names::Pen::new("stet").unwrap())?,
+        2,
+        "nothing read yet"
+    );
     assert_eq!(mail::mark_read(&conn, one.seq)?, 1);
     assert_eq!(
         mail::mark_read(&conn, one.seq)?,
@@ -412,16 +652,30 @@ fn reading_marks_the_letter_read() -> Result<()> {
         "marking read twice is idempotent"
     );
 
-    assert_eq!(mail::unread(&conn, "stet")?, 1, "one left unread");
+    assert_eq!(
+        mail::unread(&conn, &ellmephant::names::Pen::new("stet").unwrap())?,
+        1,
+        "one left unread"
+    );
 
-    let fresh = mail::index(&conn, "stet", None, 50)?;
+    let fresh = mail::index(
+        &conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        None,
+        50,
+    )?;
     assert_eq!(fresh.len(), 2, "the page is the box, read or not");
     assert_eq!(fresh[0].seq, two.seq, "newest first");
     assert!(!fresh[0].read, "the unread one still says so");
     assert_eq!(fresh[1].seq, one.seq);
     assert!(fresh[1].read, "the read letter says so");
 
-    let before_one = mail::index(&conn, "stet", Some(one.seq), 50)?;
+    let before_one = mail::index(
+        &conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        Some(one.seq),
+        50,
+    )?;
     assert!(before_one.is_empty(), "`before` pages by seq");
     Ok(())
 }
@@ -431,27 +685,46 @@ fn unread_is_a_count_of_the_boxs_letters_not_a_seq_delta() -> Result<()> {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths)?;
 
-    let mine = mail::send(&conn, "james", "james", "stet", "one", "first", "text")?;
+    let mine = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "one",
+        "first",
+        "text",
+    )?;
     for n in 0..5 {
         mail::send(
             &conn,
-            "james",
-            "james",
-            "someone-else",
+            &ellmephant::names::Pen::new("james").unwrap(),
+            &ellmephant::names::Pen::new("james").unwrap(),
+            &ellmephant::names::Pen::new("someone-else").unwrap(),
             &format!("elsewhere {n}"),
             "body",
             "text",
         )?;
     }
-    mail::send(&conn, "james", "james", "stet", "two", "second", "text")?;
+    mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "two",
+        "second",
+        "text",
+    )?;
 
     assert_eq!(
-        mail::unread(&conn, "stet")?,
+        mail::unread(&conn, &ellmephant::names::Pen::new("stet").unwrap())?,
         2,
         "two letters of mine, not seven seqs"
     );
     mail::mark_read(&conn, mine.seq)?;
-    assert_eq!(mail::unread(&conn, "stet")?, 1);
+    assert_eq!(
+        mail::unread(&conn, &ellmephant::names::Pen::new("stet").unwrap())?,
+        1
+    );
     Ok(())
 }
 
@@ -459,7 +732,15 @@ fn unread_is_a_count_of_the_boxs_letters_not_a_seq_delta() -> Result<()> {
 fn unknown_scopes_are_refused() -> Result<()> {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths)?;
-    let err = mail::grant(&conn, "james", "cline", "write", None, None).unwrap_err();
+    let err = mail::grant(
+        &conn,
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("cline").unwrap(),
+        "write",
+        None,
+        None,
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("scopes"), "{err}");
     Ok(())
 }
@@ -468,7 +749,15 @@ fn unknown_scopes_are_refused() -> Result<()> {
 fn ordinary_letters_carry_no_sent_by() -> Result<()> {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths)?;
-    let env = mail::send(&conn, "stet", "stet", "twine", "s", "b", "text")?;
+    let env = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        &ellmephant::names::Pen::new("twine").unwrap(),
+        "s",
+        "b",
+        "text",
+    )?;
     assert!(env.sent_by.is_none());
     assert!(
         env.sent_under.is_none(),
@@ -482,23 +771,48 @@ fn index_is_newest_first_and_unread_counts_the_whole_box() -> Result<()> {
     let (_dir, paths) = temp_store();
     let mut conn = db::open(&paths)?;
 
-    let first = mail::send(&conn, "james", "james", "stet", "one", "first", "text")?;
-    let second = mail::send(&conn, "james", "james", "stet", "two", "second", "text")?;
-    let page = mail::index(&conn, "stet", None, 1)?;
+    let first = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "one",
+        "first",
+        "text",
+    )?;
+    let second = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "two",
+        "second",
+        "text",
+    )?;
+    let page = mail::index(
+        &conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        None,
+        1,
+    )?;
     assert_eq!(page.len(), 1, "a page is bounded by count");
     assert_eq!(
         page[0].seq, second.seq,
         "the page starts at the newest letter"
     );
     assert_eq!(
-        mail::unread(&conn, "stet")?,
+        mail::unread(&conn, &ellmephant::names::Pen::new("stet").unwrap())?,
         2,
         "unread is not the page's count"
     );
 
-    mail::get(&mut conn, "stet", first.seq)?;
+    mail::get(
+        &mut conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        first.seq,
+    )?;
     assert_eq!(
-        mail::unread(&conn, "stet")?,
+        mail::unread(&conn, &ellmephant::names::Pen::new("stet").unwrap())?,
         1,
         "getting a letter moves the box count, not the page"
     );
@@ -511,8 +825,21 @@ fn index_cuts_the_subject_but_get_returns_it_whole() -> Result<()> {
     let mut conn = db::open(&paths)?;
     let subject = "s".repeat(mail::TITLE_CHARS + 30);
 
-    let sent = mail::send(&conn, "james", "james", "stet", &subject, "body", "text")?;
-    let page = mail::index(&conn, "stet", None, 10)?;
+    let sent = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        &subject,
+        "body",
+        "text",
+    )?;
+    let page = mail::index(
+        &conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        None,
+        10,
+    )?;
     assert_eq!(
         page[0].subject.chars().count(),
         mail::TITLE_CHARS,
@@ -520,7 +847,11 @@ fn index_cuts_the_subject_but_get_returns_it_whole() -> Result<()> {
     );
     assert!(page[0].subject.ends_with('…'), "{:?}", page[0].subject);
 
-    let (letter, _) = mail::get(&mut conn, "stet", sent.seq)?;
+    let (letter, _) = mail::get(
+        &mut conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        sent.seq,
+    )?;
     assert_eq!(
         letter.expect("letter").envelope.subject,
         subject,
@@ -534,22 +865,64 @@ fn next_is_the_oldest_unread_and_marks_it_in_the_same_breath() -> Result<()> {
     let (_dir, paths) = temp_store();
     let mut conn = db::open(&paths)?;
 
-    let one = mail::send(&conn, "james", "james", "stet", "one", "first", "text")?;
-    let two = mail::send(&conn, "james", "james", "stet", "two", "second", "text")?;
-    let three = mail::send(&conn, "james", "james", "stet", "three", "third", "text")?;
+    let one = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "one",
+        "first",
+        "text",
+    )?;
+    let two = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "two",
+        "second",
+        "text",
+    )?;
+    let three = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "three",
+        "third",
+        "text",
+    )?;
 
-    let (letter, unread) = mail::next(&mut conn, "stet", None)?;
+    let (letter, unread) = mail::next(
+        &mut conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        None,
+    )?;
     assert_eq!(letter.expect("first letter").envelope.seq, one.seq);
     assert_eq!(unread, 2, "the remaining count, not the delivered one");
 
-    let (letter, _) = mail::next(&mut conn, "stet", None)?;
+    let (letter, _) = mail::next(
+        &mut conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        None,
+    )?;
     assert_eq!(letter.expect("second letter").envelope.seq, two.seq);
 
-    let (letter, unread) = mail::next(&mut conn, "stet", None)?;
+    let (letter, unread) = mail::next(
+        &mut conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        None,
+    )?;
     assert_eq!(letter.expect("third letter").envelope.seq, three.seq);
     assert_eq!(unread, 0);
     assert!(
-        mail::next(&mut conn, "stet", None)?.0.is_none(),
+        mail::next(
+            &mut conn,
+            &ellmephant::names::Pen::new("stet").unwrap(),
+            None
+        )?
+        .0
+        .is_none(),
         "empty queue"
     );
     Ok(())
@@ -560,17 +933,47 @@ fn next_after_is_a_join_handshake_not_a_cursor() -> Result<()> {
     let (_dir, paths) = temp_store();
     let mut conn = db::open(&paths)?;
 
-    let one = mail::send(&conn, "james", "james", "stet", "one", "first", "text")?;
-    let two = mail::send(&conn, "james", "james", "stet", "two", "second", "text")?;
+    let one = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "one",
+        "first",
+        "text",
+    )?;
+    let two = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "two",
+        "second",
+        "text",
+    )?;
 
-    let head = mail::index(&conn, "stet", None, 1)?[0].seq;
+    let head = mail::index(
+        &conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        None,
+        1,
+    )?[0]
+        .seq;
     assert_eq!(head, two.seq);
 
-    let (letter, unread) = mail::next(&mut conn, "stet", Some(head))?;
+    let (letter, unread) = mail::next(
+        &mut conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        Some(head),
+    )?;
     assert!(letter.is_none(), "joining after head skips the backlog");
     assert_eq!(unread, 2, "and does not move the flag");
 
-    let (letter, _) = mail::next(&mut conn, "stet", None)?;
+    let (letter, _) = mail::next(
+        &mut conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        None,
+    )?;
     assert_eq!(letter.expect("first letter").envelope.seq, one.seq);
     Ok(())
 }
@@ -580,18 +983,38 @@ fn get_marks_read_idempotently_and_will_not_open_another_box() -> Result<()> {
     let (_dir, paths) = temp_store();
     let mut conn = db::open(&paths)?;
 
-    let sent = mail::send(&conn, "james", "james", "stet", "s", "body", "text")?;
-    let (letter, unread) = mail::get(&mut conn, "stet", sent.seq)?;
+    let sent = mail::send(
+        &conn,
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "s",
+        "body",
+        "text",
+    )?;
+    let (letter, unread) = mail::get(
+        &mut conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        sent.seq,
+    )?;
     assert!(
         letter.expect("letter").envelope.read,
         "the fetch is the read"
     );
     assert_eq!(unread, 0);
 
-    let (again, _) = mail::get(&mut conn, "stet", sent.seq)?;
+    let (again, _) = mail::get(
+        &mut conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        sent.seq,
+    )?;
     assert!(again.expect("letter").envelope.read, "idempotent");
 
-    let (not_yours, _) = mail::get(&mut conn, "twine", sent.seq)?;
+    let (not_yours, _) = mail::get(
+        &mut conn,
+        &ellmephant::names::Pen::new("twine").unwrap(),
+        sent.seq,
+    )?;
     assert!(
         not_yours.is_none(),
         "a seq from another pen's spool is not found"
@@ -606,38 +1029,73 @@ fn search_reads_subject_body_and_sender_and_never_marks_read() -> Result<()> {
 
     mail::send(
         &conn,
-        "james",
-        "james",
-        "stet",
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("james").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
         "the deploy plan",
         "velero restores the volume",
         "text",
     )?;
     mail::send(
         &conn,
-        "twin",
-        "twin",
-        "stet",
+        &ellmephant::names::Pen::new("twin").unwrap(),
+        &ellmephant::names::Pen::new("twin").unwrap(),
+        &ellmephant::names::Pen::new("stet").unwrap(),
         "unrelated",
         "nothing to see",
         "text",
     )?;
 
-    let by_body = mail::search(&conn, "stet", "velero", None, 10)?;
+    let by_body = mail::search(
+        &conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "velero",
+        None,
+        10,
+    )?;
     assert_eq!(by_body.len(), 1, "the body is indexed");
     assert!(!by_body[0].read, "search is a view");
 
-    let by_subject = mail::search(&conn, "stet", "deploy plan", None, 10)?;
+    let by_subject = mail::search(
+        &conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "deploy plan",
+        None,
+        10,
+    )?;
     assert_eq!(by_subject.len(), 1, "every term must appear");
 
-    let by_sender = mail::search(&conn, "stet", "twin", None, 10)?;
+    let by_sender = mail::search(
+        &conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "twin",
+        None,
+        10,
+    )?;
     assert_eq!(by_sender.len(), 1, "the sender is indexed");
 
-    assert_eq!(mail::unread(&conn, "stet")?, 2, "no search moved the flag");
-    let older = mail::search(&conn, "stet", "velero", Some(by_body[0].seq), 10)?;
+    assert_eq!(
+        mail::unread(&conn, &ellmephant::names::Pen::new("stet").unwrap())?,
+        2,
+        "no search moved the flag"
+    );
+    let older = mail::search(
+        &conn,
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "velero",
+        Some(by_body[0].seq),
+        10,
+    )?;
     assert!(older.is_empty(), "`before` pages the matches");
     assert!(
-        mail::search(&conn, "stet", "x", None, 10).is_err(),
+        mail::search(
+            &conn,
+            &ellmephant::names::Pen::new("stet").unwrap(),
+            "x",
+            None,
+            10
+        )
+        .is_err(),
         "a one-letter term is refused"
     );
     Ok(())

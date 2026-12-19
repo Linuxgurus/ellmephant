@@ -4,13 +4,14 @@ use serde::Serialize;
 use super::channel_row;
 use super::membership::members_of;
 use crate::error::{Error, Result};
+use crate::names::{ChannelKey, Pen};
 use crate::store::pen;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Message {
     pub seq: i64,
-    pub channel: String,
-    pub pen: String,
+    pub channel: ChannelKey,
+    pub pen: Pen,
     pub body: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<i64>,
@@ -21,8 +22,8 @@ pub struct Message {
 
 pub fn send(
     conn: &Connection,
-    pen: &str,
-    channel: &str,
+    pen: &Pen,
+    channel: &ChannelKey,
     body: &str,
     reply_to: Option<i64>,
 ) -> Result<Message> {
@@ -48,7 +49,7 @@ pub fn send(
     }
 
     if let Some(parent) = reply_to {
-        let parent_channel: Option<String> = conn
+        let parent_channel: Option<ChannelKey> = conn
             .query_row(
                 "SELECT channel FROM channel_message WHERE seq = ?1",
                 params![parent],
@@ -116,7 +117,7 @@ fn message_by_seq(conn: &Connection, seq: i64) -> Result<Message> {
 
 /// A presentation without an explicit turn token (legacy callers): `boundary` is deduped only within
 /// the short window. Prefer [`present_with_turn`] when the caller knows its turn.
-pub fn present(conn: &Connection, pen: &str, boundary: Option<&str>) -> Result<usize> {
+pub fn present(conn: &Connection, pen: &Pen, boundary: Option<&str>) -> Result<usize> {
     present_with_turn(conn, pen, boundary, None)
 }
 
@@ -129,7 +130,7 @@ pub fn present(conn: &Connection, pen: &str, boundary: Option<&str>) -> Result<u
 /// the short `boundary` window, so a reused token cannot buy permanent immunity.
 pub fn present_with_turn(
     conn: &Connection,
-    pen: &str,
+    pen: &Pen,
     boundary: Option<&str>,
     turn_id: Option<&str>,
 ) -> Result<usize> {
@@ -237,8 +238,8 @@ pub fn present_with_turn(
 
 pub fn fetch(
     conn: &Connection,
-    pen: &str,
-    channel: Option<&str>,
+    pen: &Pen,
+    channel: Option<&ChannelKey>,
     limit: i64,
 ) -> Result<Vec<Message>> {
     let id = pen::require(conn, pen)?;
@@ -288,13 +289,13 @@ pub fn fetch(
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Unread {
-    pub channel: String,
+    pub channel: ChannelKey,
     pub count: i64,
     pub oldest_seq: i64,
     pub latest_seq: i64,
 }
 
-pub fn unread(conn: &Connection, pen: &str) -> Result<Vec<Unread>> {
+pub fn unread(conn: &Connection, pen: &Pen) -> Result<Vec<Unread>> {
     let id = pen::require(conn, pen)?;
     let mut stmt = conn.prepare(
         "SELECT m.channel, COUNT(*), MIN(m.seq), MAX(m.seq)
@@ -319,11 +320,15 @@ pub fn unread(conn: &Connection, pen: &str) -> Result<Vec<Unread>> {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Pruned {
-    pub channel: String,
+    pub channel: ChannelKey,
     pub emptied: usize,
 }
 
-pub fn prune(conn: &Connection, only: Option<&str>, now: Option<&str>) -> Result<Vec<Pruned>> {
+pub fn prune(
+    conn: &Connection,
+    only: Option<&ChannelKey>,
+    now: Option<&str>,
+) -> Result<Vec<Pruned>> {
     if let Some(key) = only {
         channel_row(conn, key)?;
     }
@@ -345,18 +350,16 @@ pub fn prune(conn: &Connection, only: Option<&str>, now: Option<&str>) -> Result
     let tx = conn.unchecked_transaction()?;
     let mut out = Vec::new();
     for (key, keep) in channels {
+        let channel = ChannelKey::new(&key)?;
         let emptied = tx.execute(
             "UPDATE channel_message
                 SET body = '', pruned_at = ?2
               WHERE channel = ?1
                 AND pruned_at IS NULL
                 AND created <= datetime(?2, ?3)",
-            params![key, now, format!("-{keep} seconds")],
+            params![channel, now, format!("-{keep} seconds")],
         )?;
-        out.push(Pruned {
-            channel: key,
-            emptied,
-        });
+        out.push(Pruned { channel, emptied });
     }
     tx.commit()?;
     Ok(out)
@@ -369,7 +372,7 @@ const BOUNDARY_WINDOW_SECS: i64 = 120;
 /// explicit turn token cannot buy permanent immunity (#168) while a long turn outlives 120s (#339).
 const TURN_FAILSAFE_SECS: i64 = 1800;
 
-pub fn head(conn: &Connection, pen: &str) -> Result<i64> {
+pub fn head(conn: &Connection, pen: &Pen) -> Result<i64> {
     let id = pen::require(conn, pen)?;
     let head: Option<i64> = conn.query_row(
         "SELECT MAX(seq) FROM channel_delivery WHERE pen_id = ?1",
@@ -379,7 +382,7 @@ pub fn head(conn: &Connection, pen: &str) -> Result<i64> {
     Ok(head.unwrap_or(0))
 }
 
-pub fn since(conn: &Connection, pen: &str, after_seq: i64, limit: i64) -> Result<Vec<Message>> {
+pub fn since(conn: &Connection, pen: &Pen, after_seq: i64, limit: i64) -> Result<Vec<Message>> {
     let id = pen::require(conn, pen)?;
     let limit = limit.clamp(1, 500);
     let mut stmt = conn.prepare(
@@ -407,7 +410,12 @@ pub fn since(conn: &Connection, pen: &str, after_seq: i64, limit: i64) -> Result
     Ok(rows)
 }
 
-pub fn history(conn: &Connection, channel: &str, since: i64, limit: i64) -> Result<Vec<Message>> {
+pub fn history(
+    conn: &Connection,
+    channel: &ChannelKey,
+    since: i64,
+    limit: i64,
+) -> Result<Vec<Message>> {
     let limit = limit.clamp(1, 500);
     let mut stmt = conn.prepare(
         "SELECT m.seq, m.channel, p.name, m.body, m.reply_to, m.pruned_at, m.created

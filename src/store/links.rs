@@ -7,7 +7,7 @@ use serde::Serialize;
 use crate::embed::projection;
 use crate::error::{Error, Result};
 use crate::index;
-use crate::store::slug;
+use crate::names::{Audience, Key, Pen};
 
 static LINK_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[\[((?:prj:)?[a-z0-9-]+)\]\]").expect("link regex is valid"));
@@ -353,8 +353,8 @@ pub fn reparse(conn: &Connection) -> Result<usize> {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MergeInto {
-    pub from: String,
-    pub into: String,
+    pub from: Key,
+    pub into: Key,
     pub bodies: usize,
     pub preloads: usize,
     pub integrated: Vec<String>,
@@ -378,12 +378,12 @@ fn squash(s: &str) -> String {
 
 pub fn merge_into(
     conn: &Connection,
-    from: &str,
-    into: &str,
-    acted_by: Option<&str>,
+    from: &Key,
+    into: &Key,
+    acted_by: Option<&Pen>,
 ) -> Result<MergeInto> {
-    let from = slug::slugify(from);
-    let into = slug::slugify(into);
+    let from = Key::slug(from.as_str());
+    let into = Key::slug(into.as_str());
     crate::store::may_write(conn, &from, acted_by)?;
     crate::store::may_write(conn, &into, acted_by)?;
     if from == into {
@@ -391,7 +391,7 @@ pub fn merge_into(
             "a memory cannot be merged into itself".into(),
         ));
     }
-    let rowid = |key: &str| -> Result<i64> {
+    let rowid = |key: &Key| -> Result<i64> {
         conn.query_row(
             "SELECT id FROM memory
               WHERE key = ?1 AND (keep_until IS NULL OR keep_until > datetime('now'))",
@@ -467,20 +467,20 @@ pub fn merge_into(
 
 #[derive(Debug, Clone, Serialize)]
 pub struct FoldOutcome {
-    pub into: String,
-    pub from: String,
+    pub into: Key,
+    pub from: Key,
     pub integrated: Vec<String>,
     pub changed: bool,
 }
 
 pub fn fold_into(
     conn: &Connection,
-    from: &str,
-    into: &str,
-    acted_by: Option<&str>,
+    from: &Key,
+    into: &Key,
+    acted_by: Option<&Pen>,
 ) -> Result<FoldOutcome> {
-    let from = slug::slugify(from);
-    let into = slug::slugify(into);
+    let from = Key::slug(from.as_str());
+    let into = Key::slug(into.as_str());
     if from == into {
         return Err(Error::Config(
             "a memory cannot be folded into itself".into(),
@@ -496,12 +496,12 @@ pub fn fold_into(
 
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
 
-    let body_of = |key: &str| -> Result<(String, String, Option<String>)> {
+    let body_of = |key: &Key| -> Result<(String, Audience, Option<String>)> {
         tx.query_row(
             "SELECT body, audience, keep_until FROM memory
               WHERE key = ?1 AND (keep_until IS NULL OR keep_until > datetime('now'))",
             params![key],
-            |r| -> rusqlite::Result<(String, String, Option<String>)> {
+            |r| -> rusqlite::Result<(String, Audience, Option<String>)> {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             },
         )
@@ -513,12 +513,12 @@ pub fn fold_into(
             "SELECT id, title, body, audience, keep_until FROM memory
               WHERE key = ?1 AND (keep_until IS NULL OR keep_until > datetime('now'))",
             params![into],
-            |r| -> rusqlite::Result<(i64, String, String, String, Option<String>)> {
+            |r| -> rusqlite::Result<(i64, String, String, Audience, Option<String>)> {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             },
         )
         .optional()?
-        .ok_or_else(|| Error::NotFound(into.clone()))?;
+        .ok_or_else(|| Error::NotFound(into.to_string()))?;
     let (from_body, from_audience, from_keep) = body_of(&from)?;
 
     if !crate::store::may_read_audience(&tx, actor, &from_audience)? {

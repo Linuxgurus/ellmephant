@@ -1,3 +1,4 @@
+use ellmephant::names::{Key, Pen};
 mod common;
 
 use common::{count, temp_store};
@@ -25,16 +26,16 @@ fn registry(conn: &rusqlite::Connection, name: &str, parent: Option<&str>) {
 
 fn row(conn: &rusqlite::Connection, embedder: &HashEmbedder, key: &str, author: &str) {
     let mem = Memory {
-        key: key.to_string(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
         title: format!("written by {author}"),
         body: "the facts".to_string(),
-        asserted_by: Some(author.to_string()),
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into(author.to_string()).unwrap()),
         ..Default::default()
     };
     common::add_now(conn, embedder, &mem).expect("add memory");
 }
 
-fn owner(conn: &rusqlite::Connection, key: &str) -> Option<String> {
+fn owner(conn: &rusqlite::Connection, key: &str) -> Option<Pen> {
     store::get(conn, key).expect("get").expect("row").owner
 }
 
@@ -73,7 +74,13 @@ fn disclaim_makes_a_row_commons_and_says_so() {
     registry(&conn, "stet", None);
     row(&conn, &embedder, "released", "stet");
 
-    store::disclaim(&conn, "released", "stet", false).expect("disclaim");
+    store::disclaim(
+        &conn,
+        &Key::new("released").unwrap(),
+        &Pen::new("stet").unwrap(),
+        false,
+    )
+    .expect("disclaim");
 
     let mem = store::get(&conn, "released").unwrap().unwrap();
     assert_eq!(mem.owner, None, "nobody is answerable now");
@@ -97,8 +104,20 @@ fn anyone_may_adopt_a_commons_row_and_the_ledger_remembers() {
     registry(&conn, "cline", None);
     row(&conn, &embedder, "adopted", "stet");
 
-    store::disclaim(&conn, "adopted", "stet", false).expect("disclaim");
-    store::adopt(&conn, "adopted", "cline", false).expect("adopt");
+    store::disclaim(
+        &conn,
+        &Key::new("adopted").unwrap(),
+        &Pen::new("stet").unwrap(),
+        false,
+    )
+    .expect("disclaim");
+    store::adopt(
+        &conn,
+        &Key::new("adopted").unwrap(),
+        &Pen::new("cline").unwrap(),
+        false,
+    )
+    .expect("adopt");
 
     assert_eq!(owner(&conn, "adopted").as_deref(), Some("cline"));
     let events = store::pen_events(&conn, "adopted").unwrap();
@@ -118,9 +137,21 @@ fn a_finger_adopting_adopts_as_its_parent() {
     registry(&conn, "stet", None);
     registry(&conn, "stet/finger-4", Some("stet"));
     row(&conn, &embedder, "adopted-by-finger", "stet");
-    store::disclaim(&conn, "adopted-by-finger", "stet", false).unwrap();
+    store::disclaim(
+        &conn,
+        &Key::new("adopted-by-finger").unwrap(),
+        &Pen::new("stet").unwrap(),
+        false,
+    )
+    .unwrap();
 
-    store::adopt(&conn, "adopted-by-finger", "stet/finger-4", false).expect("adopt");
+    store::adopt(
+        &conn,
+        &Key::new("adopted-by-finger").unwrap(),
+        &Pen::new("stet/finger-4").unwrap(),
+        false,
+    )
+    .expect("adopt");
     assert_eq!(owner(&conn, "adopted-by-finger").as_deref(), Some("stet"));
 }
 
@@ -138,14 +169,15 @@ fn inherit_moves_the_rows_to_the_parent() {
     seed_pen(&conn, "hand-of-stet", Some("stet"));
     row(&conn, &embedder, "hand-work", "hand-of-stet");
 
-    let preview = store::retire_preview(&conn, "hand-of-stet").expect("preview");
+    let preview =
+        store::retire_preview(&conn, &Pen::new("hand-of-stet").unwrap()).expect("preview");
     assert_eq!(preview.rows, 1);
     assert_eq!(preview.parent.as_deref(), Some("stet"));
 
     store::retire(
         &conn,
-        "hand-of-stet",
-        "stet",
+        &Pen::new("hand-of-stet").unwrap(),
+        &Pen::new("stet").unwrap(),
         store::Rows::Inherit,
         store::History::Memorialize,
     )
@@ -187,8 +219,8 @@ fn disclaim_on_retirement_publishes_private_rows() {
 
     store::retire(
         &conn,
-        "hand-of-stet",
-        "stet",
+        &Pen::new("hand-of-stet").unwrap(),
+        &Pen::new("stet").unwrap(),
         store::Rows::Disclaim,
         store::History::Memorialize,
     )
@@ -217,8 +249,8 @@ fn delete_on_retirement_removes_the_rows_and_can_purge_the_record() {
 
     store::retire(
         &conn,
-        "hand-of-stet",
-        "stet",
+        &Pen::new("hand-of-stet").unwrap(),
+        &Pen::new("stet").unwrap(),
         store::Rows::Delete,
         store::History::Purge,
     )
@@ -251,8 +283,8 @@ fn a_root_pen_is_not_retirable_by_anyone() {
     for caller in ["james", "estate"] {
         let err = store::retire(
             &conn,
-            "estate",
-            caller,
+            &Pen::new("estate").unwrap(),
+            &Pen::new(caller).unwrap(),
             store::Rows::Disclaim,
             store::History::Memorialize,
         )
@@ -273,16 +305,16 @@ fn a_pen_cannot_be_retired_twice() {
 
     store::retire(
         &conn,
-        "hand-of-stet",
-        "stet",
+        &Pen::new("hand-of-stet").unwrap(),
+        &Pen::new("stet").unwrap(),
         store::Rows::Disclaim,
         store::History::Memorialize,
     )
     .unwrap();
     let err = store::retire(
         &conn,
-        "hand-of-stet",
-        "stet",
+        &Pen::new("hand-of-stet").unwrap(),
+        &Pen::new("stet").unwrap(),
         store::Rows::Disclaim,
         store::History::Memorialize,
     )
@@ -302,8 +334,8 @@ fn only_an_ancestor_may_retire_a_pen() {
     for caller in ["stet/leaf", "other-hand"] {
         let err = store::retire(
             &conn,
-            "hand-of-stet",
-            caller,
+            &Pen::new("hand-of-stet").unwrap(),
+            &Pen::new(caller).unwrap(),
             store::Rows::Disclaim,
             store::History::Memorialize,
         )
@@ -351,16 +383,16 @@ fn retirement_memorializes_or_forgets_versions_by_policy() {
 
     store::retire(
         &conn,
-        "remembered",
-        "stet",
+        &Pen::new("remembered").unwrap(),
+        &Pen::new("stet").unwrap(),
         store::Rows::Disclaim,
         store::History::Memorialize,
     )
     .expect("retire and memorialize");
     store::retire(
         &conn,
-        "forgotten",
-        "stet",
+        &Pen::new("forgotten").unwrap(),
+        &Pen::new("stet").unwrap(),
         store::Rows::Inherit,
         store::History::Forget,
     )
@@ -394,8 +426,13 @@ fn an_ancestor_may_disclaim_across_generations() {
     seed_pen(&conn, "stet/mid/leaf", Some("stet/mid"));
     row(&conn, &embedder, "deep-work", "stet/mid/leaf");
 
-    store::disclaim(&conn, "deep-work", "stet", false)
-        .expect("an ancestor may disclaim a descendant's row");
+    store::disclaim(
+        &conn,
+        &Key::new("deep-work").unwrap(),
+        &Pen::new("stet").unwrap(),
+        false,
+    )
+    .expect("an ancestor may disclaim a descendant's row");
     assert_eq!(owner(&conn, "deep-work"), None);
 }
 
@@ -409,14 +446,31 @@ fn a_sibling_may_not_adopt_an_owned_row_and_an_ancestor_must_force_it() {
     seed_pen(&conn, "hand-b", Some("stet"));
     row(&conn, &embedder, "a-work", "hand-a");
 
-    let err =
-        store::adopt(&conn, "a-work", "hand-b", true).expect_err("siblings may not take rows");
+    let err = store::adopt(
+        &conn,
+        &Key::new("a-work").unwrap(),
+        &Pen::new("hand-b").unwrap(),
+        true,
+    )
+    .expect_err("siblings may not take rows");
     assert!(format!("{err}").contains("ancestor"));
 
-    let err = store::adopt(&conn, "a-work", "stet", false).expect_err("an owned row needs force");
+    let err = store::adopt(
+        &conn,
+        &Key::new("a-work").unwrap(),
+        &Pen::new("stet").unwrap(),
+        false,
+    )
+    .expect_err("an owned row needs force");
     assert!(format!("{err}").contains("force=true"));
 
-    store::adopt(&conn, "a-work", "stet", true).expect("an ancestor may force-take it");
+    store::adopt(
+        &conn,
+        &Key::new("a-work").unwrap(),
+        &Pen::new("stet").unwrap(),
+        true,
+    )
+    .expect("an ancestor may force-take it");
     assert_eq!(owner(&conn, "a-work").as_deref(), Some("stet"));
 }
 
@@ -435,12 +489,22 @@ fn an_ancestor_may_not_publish_a_descendants_private_row_without_saying_so() {
     )
     .unwrap();
 
-    let err = store::disclaim(&conn, "private-work", "stet", false)
-        .expect_err("publishing needs the flag");
+    let err = store::disclaim(
+        &conn,
+        &Key::new("private-work").unwrap(),
+        &Pen::new("stet").unwrap(),
+        false,
+    )
+    .expect_err("publishing needs the flag");
     assert!(format!("{err}").contains("publish=true"));
 
-    let err = store::disclaim(&conn, "private-work", "stet", true)
-        .expect_err("an ancestor may not publish what it cannot read");
+    let err = store::disclaim(
+        &conn,
+        &Key::new("private-work").unwrap(),
+        &Pen::new("stet").unwrap(),
+        true,
+    )
+    .expect_err("an ancestor may not publish what it cannot read");
     assert!(format!("{err}").contains("cannot publish"), "{err}");
 
     conn.execute(
@@ -448,7 +512,13 @@ fn an_ancestor_may_not_publish_a_descendants_private_row_without_saying_so() {
         [],
     )
     .unwrap();
-    store::disclaim(&conn, "private-work", "stet", true).expect("publish deliberately");
+    store::disclaim(
+        &conn,
+        &Key::new("private-work").unwrap(),
+        &Pen::new("stet").unwrap(),
+        true,
+    )
+    .expect("publish deliberately");
     let mem = store::get(&conn, "private-work").unwrap().unwrap();
     assert_eq!(mem.audience, "public");
     assert_eq!(
@@ -513,11 +583,11 @@ fn rewrite(
 ) -> String {
     let patch = store::Patch {
         keep_until: None,
-        key: Some(key.to_string()),
-        acted_by: Some(author.to_string()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap()),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into(author.to_string()).unwrap()),
         title: Some(format!("rewritten by {author}")),
         body: Some("something else".to_string()),
-        asserted_by: Some(author.to_string()),
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into(author.to_string()).unwrap()),
         ..Default::default()
     };
     match store::merge(conn, &patch) {
@@ -573,7 +643,13 @@ fn the_commons_belongs_to_every_pen() {
     let (_dir, conn) = subtree();
     let embedder = HashEmbedder::new(DIM);
     row(&conn, &embedder, "everyones", "stet");
-    store::disclaim(&conn, "everyones", "stet", false).expect("disclaim");
+    store::disclaim(
+        &conn,
+        &Key::new("everyones").unwrap(),
+        &Pen::new("stet").unwrap(),
+        false,
+    )
+    .expect("disclaim");
 
     let err = rewrite(&conn, &embedder, "everyone", "cline");
     assert!(
@@ -610,7 +686,12 @@ fn a_peer_may_not_delete_another_pens_row() {
     let embedder = HashEmbedder::new(DIM);
     row(&conn, &embedder, "stets-note", "stet");
 
-    let err = store::delete(&conn, "stets-note", Some("cline")).expect_err("a sibling is refused");
+    let err = store::delete(
+        &conn,
+        &Key::new("stets-note").unwrap(),
+        Some(&Pen::new("cline").unwrap()),
+    )
+    .expect_err("a sibling is refused");
     assert!(format!("{err}").contains("may not write"), "{err}");
     assert!(
         store::get(&conn, "stets-note").unwrap().is_some(),
@@ -624,7 +705,14 @@ fn deleting_leaves_a_named_ledger_entry() {
     let embedder = HashEmbedder::new(DIM);
     row(&conn, &embedder, "stets-note", "stet");
 
-    assert!(store::delete(&conn, "stets-note", Some("stet")).expect("owner may delete"));
+    assert!(
+        store::delete(
+            &conn,
+            &Key::new("stets-note").unwrap(),
+            Some(&Pen::new("stet").unwrap())
+        )
+        .expect("owner may delete")
+    );
     assert!(store::get(&conn, "stets-note").unwrap().is_none());
 
     let events = store::pen_events(&conn, "stets-note").unwrap();
@@ -646,7 +734,14 @@ fn an_ancestor_may_delete_and_the_record_says_so() {
     let embedder = HashEmbedder::new(DIM);
     row(&conn, &embedder, "stets-note", "stet");
 
-    assert!(store::delete(&conn, "stets-note", Some("james")).expect("an ancestor reaches down"));
+    assert!(
+        store::delete(
+            &conn,
+            &Key::new("stets-note").unwrap(),
+            Some(&Pen::new("james").unwrap())
+        )
+        .expect("an ancestor reaches down")
+    );
     let events = store::pen_events(&conn, "stets-note").unwrap();
     let delete = events
         .iter()
@@ -665,9 +760,22 @@ fn a_commons_row_may_be_removed_by_anyone() {
     let (_dir, conn) = subtree();
     let embedder = HashEmbedder::new(DIM);
     row(&conn, &embedder, "everyones", "stet");
-    store::disclaim(&conn, "everyones", "stet", false).expect("disclaim");
+    store::disclaim(
+        &conn,
+        &Key::new("everyones").unwrap(),
+        &Pen::new("stet").unwrap(),
+        false,
+    )
+    .expect("disclaim");
 
-    assert!(store::delete(&conn, "everyones", Some("cline")).expect("the commons is anyone's"));
+    assert!(
+        store::delete(
+            &conn,
+            &Key::new("everyones").unwrap(),
+            Some(&Pen::new("cline").unwrap())
+        )
+        .expect("the commons is anyone's")
+    );
 }
 
 #[test]
@@ -676,7 +784,13 @@ fn stats_separate_the_commons_from_the_unattributed() {
     let embedder = HashEmbedder::new(DIM);
 
     row(&conn, &embedder, "released", "stet");
-    store::disclaim(&conn, "released", "stet", false).expect("disclaim");
+    store::disclaim(
+        &conn,
+        &Key::new("released").unwrap(),
+        &Pen::new("stet").unwrap(),
+        false,
+    )
+    .expect("disclaim");
 
     conn.execute(
         "INSERT INTO memory (key, title, body, created, updated, audience)
@@ -699,7 +813,13 @@ fn the_ownerless_rows_can_be_listed_not_only_counted() {
     let embedder = HashEmbedder::new(DIM);
 
     row(&conn, &embedder, "released", "stet");
-    store::disclaim(&conn, "released", "stet", false).expect("disclaim");
+    store::disclaim(
+        &conn,
+        &Key::new("released").unwrap(),
+        &Pen::new("stet").unwrap(),
+        false,
+    )
+    .expect("disclaim");
 
     conn.execute(
         "INSERT INTO memory (key, title, body, created, updated, audience)
@@ -739,7 +859,13 @@ fn the_unowned_listing_obeys_the_audience_tier() {
     let embedder = HashEmbedder::new(DIM);
 
     row(&conn, &embedder, "released", "stet");
-    store::disclaim(&conn, "released", "stet", false).expect("disclaim");
+    store::disclaim(
+        &conn,
+        &Key::new("released").unwrap(),
+        &Pen::new("stet").unwrap(),
+        false,
+    )
+    .expect("disclaim");
 
     row(&conn, &embedder, "secret", "stet");
     conn.execute(
@@ -759,7 +885,12 @@ fn the_unowned_listing_obeys_the_audience_tier() {
         "a private row's ADDRESS is not the commons: {keys:?}"
     );
 
-    let owner = store::unowned(&conn, &store::audience::Reader::pen("stet"), 50).expect("list");
+    let owner = store::unowned(
+        &conn,
+        &store::audience::Reader::pen(&Pen::new("stet").unwrap()),
+        50,
+    )
+    .expect("list");
     let keys: Vec<&str> = owner.iter().map(|r| r.key.as_str()).collect();
     assert!(keys.contains(&"secret"), "its own pen may see it: {keys:?}");
 }
@@ -781,14 +912,26 @@ fn destroying_an_invisible_private_row_says_forbidden_not_absent() {
         "the store itself can read it; the reader tier is what hides it"
     );
 
-    let err = store::delete(&conn, "stets-secret", Some("cline")).unwrap_err();
+    let err = store::delete(
+        &conn,
+        &Key::new("stets-secret").unwrap(),
+        Some(&Pen::new("cline").unwrap()),
+    )
+    .unwrap_err();
     assert!(
         format!("{err}").contains("forbidden"),
         "a write refusal is FORBIDDEN, not a claim of absence: {err}"
     );
     assert!(store::get(&conn, "stets-secret").unwrap().is_some());
 
-    assert!(store::delete(&conn, "stets-secret", Some("stet")).is_ok());
+    assert!(
+        store::delete(
+            &conn,
+            &Key::new("stets-secret").unwrap(),
+            Some(&Pen::new("stet").unwrap())
+        )
+        .is_ok()
+    );
 }
 
 #[test]
@@ -799,8 +942,13 @@ fn a_merge_is_a_delete_and_is_gated_like_one() {
     row(&conn, &embedder, "clines-note", "cline");
     row(&conn, &embedder, "stets-other", "stet");
 
-    let err =
-        store::links::merge_into(&conn, "stets-note", "clines-note", Some("cline")).unwrap_err();
+    let err = store::links::merge_into(
+        &conn,
+        &Key::new("stets-note").unwrap(),
+        &Key::new("clines-note").unwrap(),
+        Some(&Pen::new("cline").unwrap()),
+    )
+    .unwrap_err();
     assert!(
         format!("{err}").contains("may not write") || format!("{err}").contains("no such memory"),
         "a merge is a delete and needs the same reach: {err}"
@@ -810,19 +958,38 @@ fn a_merge_is_a_delete_and_is_gated_like_one() {
         "the source survives"
     );
 
-    let err =
-        store::links::merge_into(&conn, "stets-note", "clines-note", Some("stet")).unwrap_err();
+    let err = store::links::merge_into(
+        &conn,
+        &Key::new("stets-note").unwrap(),
+        &Key::new("clines-note").unwrap(),
+        Some(&Pen::new("stet").unwrap()),
+    )
+    .unwrap_err();
     assert!(
         format!("{err}").contains("may not write"),
         "the survivor is somebody else's: {err}"
     );
-    assert!(store::links::merge_into(&conn, "stets-note", "stets-other", Some("stet")).is_ok());
+    assert!(
+        store::links::merge_into(
+            &conn,
+            &Key::new("stets-note").unwrap(),
+            &Key::new("stets-other").unwrap(),
+            Some(&Pen::new("stet").unwrap())
+        )
+        .is_ok()
+    );
 }
 
 #[test]
 fn a_pen_mints_a_child_and_the_parent_is_the_caller() {
     let (_dir, conn) = subtree();
-    let minted = store::mint(&conn, "stet", "stet/hand", "self").expect("mint");
+    let minted = store::mint(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("stet/hand").unwrap(),
+        "self",
+    )
+    .expect("mint");
 
     assert_eq!(minted.parent, "stet", "the caller is the parent, by right");
     assert_eq!(minted.kind, "self");
@@ -835,63 +1002,157 @@ fn a_pen_mints_a_child_and_the_parent_is_the_caller() {
         .expect("parent");
     assert_eq!(parent.as_deref(), Some("stet"));
 
-    store::mint(&conn, "stet/hand", "stet/hand/finger-9", "finger").expect("mint a finger");
+    store::mint(
+        &conn,
+        &Pen::new("stet/hand").unwrap(),
+        &Pen::new("stet/hand/finger-9").unwrap(),
+        "finger",
+    )
+    .expect("mint a finger");
 }
 
 #[test]
 fn a_kind_is_never_inferred_from_the_name() {
     let (_dir, conn) = subtree();
-    let minted = store::mint(&conn, "stet", "assistant", "finger").expect("mint");
+    let minted = store::mint(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("assistant").unwrap(),
+        "finger",
+    )
+    .expect("mint");
     assert_eq!(minted.kind, "finger");
-    let err = store::mint(&conn, "stet", "weird-kind", "hand").unwrap_err();
+    let err = store::mint(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("weird-kind").unwrap(),
+        "hand",
+    )
+    .unwrap_err();
     assert!(format!("{err}").contains("`self` or `finger`"), "{err}");
 }
 
 #[test]
 fn a_name_is_spent_and_a_retired_pen_cannot_mint() {
     let (_dir, conn) = subtree();
-    store::mint(&conn, "stet", "stet/old-hand", "self").expect("mint");
+    store::mint(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("stet/old-hand").unwrap(),
+        "self",
+    )
+    .expect("mint");
 
-    let err = store::mint(&conn, "stet", "stet/old-hand", "self").unwrap_err();
+    let err = store::mint(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("stet/old-hand").unwrap(),
+        "self",
+    )
+    .unwrap_err();
     assert!(format!("{err}").contains("already a pen"), "{err}");
 
     store::retire(
         &conn,
-        "stet/old-hand",
-        "stet",
+        &Pen::new("stet/old-hand").unwrap(),
+        &Pen::new("stet").unwrap(),
         store::Rows::Disclaim,
         store::History::Memorialize,
     )
     .expect("retire");
-    let err = store::mint(&conn, "stet", "stet/old-hand", "self").unwrap_err();
+    let err = store::mint(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("stet/old-hand").unwrap(),
+        "self",
+    )
+    .unwrap_err();
     assert!(format!("{err}").contains("a name is spent"), "{err}");
 
-    let err = store::mint(&conn, "stet/old-hand", "stet/old-hand/child", "finger").unwrap_err();
+    let err = store::mint(
+        &conn,
+        &Pen::new("stet/old-hand").unwrap(),
+        &Pen::new("stet/old-hand/child").unwrap(),
+        "finger",
+    )
+    .unwrap_err();
     assert!(format!("{err}").contains("has been retired"), "{err}");
 }
 
 #[test]
 fn a_hand_may_credit_its_finger_and_nothing_else() {
     let (_dir, conn) = subtree();
-    store::mint(&conn, "stet", "stet/hand", "self").expect("mint");
-    store::mint(&conn, "stet/hand", "stet/hand/finger-1", "finger").expect("mint");
+    store::mint(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("stet/hand").unwrap(),
+        "self",
+    )
+    .expect("mint");
+    store::mint(
+        &conn,
+        &Pen::new("stet/hand").unwrap(),
+        &Pen::new("stet/hand/finger-1").unwrap(),
+        "finger",
+    )
+    .expect("mint");
 
-    store::may_act_as(&conn, "stet", "stet").expect("itself");
+    store::may_act_as(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("stet").unwrap(),
+    )
+    .expect("itself");
 
-    let err = store::may_act_as(&conn, "stet/hand", "stet/hand/finger-1").unwrap_err();
+    let err = store::may_act_as(
+        &conn,
+        &Pen::new("stet/hand").unwrap(),
+        &Pen::new("stet/hand/finger-1").unwrap(),
+    )
+    .unwrap_err();
     assert!(format!("{err}").contains("LIVE lend"), "{err}");
 
-    let lent = store::sudo::lend(&conn, "stet/hand", "stet/hand/finger-1", 60).expect("lend");
+    let lent = store::sudo::lend(
+        &conn,
+        &Pen::new("stet/hand").unwrap(),
+        &Pen::new("stet/hand/finger-1").unwrap(),
+        60,
+    )
+    .expect("lend");
     assert_eq!(lent.powerful, "stet/hand");
     assert_eq!(lent.weak, "stet/hand/finger-1");
-    store::may_act_as(&conn, "stet/hand", "stet/hand/finger-1")
-        .expect("its own finger, while lent");
-    store::sudo::lend(&conn, "stet", "stet/hand/finger-1", 60).expect("lend down the subtree");
-    store::may_act_as(&conn, "stet", "stet/hand/finger-1")
-        .expect("down the whole subtree, while lent");
+    store::may_act_as(
+        &conn,
+        &Pen::new("stet/hand").unwrap(),
+        &Pen::new("stet/hand/finger-1").unwrap(),
+    )
+    .expect("its own finger, while lent");
+    store::sudo::lend(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("stet/hand/finger-1").unwrap(),
+        60,
+    )
+    .expect("lend down the subtree");
+    store::may_act_as(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("stet/hand/finger-1").unwrap(),
+    )
+    .expect("down the whole subtree, while lent");
 
-    store::sudo::release(&conn, "stet/hand/finger-1", "stet/hand").expect("release");
-    let err = store::may_act_as(&conn, "stet/hand", "stet/hand/finger-1").unwrap_err();
+    store::sudo::release(
+        &conn,
+        &Pen::new("stet/hand/finger-1").unwrap(),
+        &Pen::new("stet/hand").unwrap(),
+    )
+    .expect("release");
+    let err = store::may_act_as(
+        &conn,
+        &Pen::new("stet/hand").unwrap(),
+        &Pen::new("stet/hand/finger-1").unwrap(),
+    )
+    .unwrap_err();
     assert!(
         format!("{err}").contains("LIVE lend"),
         "revocation is immediate: {err}"
@@ -902,17 +1163,37 @@ fn a_hand_may_credit_its_finger_and_nothing_else() {
         [],
     )
     .unwrap();
-    let err = store::may_act_as(&conn, "stet", "stet/hand/finger-1").unwrap_err();
+    let err = store::may_act_as(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("stet/hand/finger-1").unwrap(),
+    )
+    .unwrap_err();
     assert!(
         format!("{err}").contains("LIVE lend"),
         "expiry is immediate: {err}"
     );
 
-    let err = store::may_act_as(&conn, "stet", "cline").unwrap_err();
+    let err = store::may_act_as(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("cline").unwrap(),
+    )
+    .unwrap_err();
     assert!(format!("{err}").contains("never a peer"), "{err}");
-    let err = store::may_act_as(&conn, "stet/hand", "stet").unwrap_err();
+    let err = store::may_act_as(
+        &conn,
+        &Pen::new("stet/hand").unwrap(),
+        &Pen::new("stet").unwrap(),
+    )
+    .unwrap_err();
     assert!(format!("{err}").contains("never a peer"), "{err}");
-    let err = store::may_act_as(&conn, "stet", "nobody-at-all").unwrap_err();
+    let err = store::may_act_as(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("nobody-at-all").unwrap(),
+    )
+    .unwrap_err();
     assert!(format!("{err}").contains("is not a pen"), "{err}");
 }
 
@@ -920,18 +1201,41 @@ fn a_hand_may_credit_its_finger_and_nothing_else() {
 fn a_fingers_work_is_its_hands_and_retirement_moves_it() {
     let (_dir, conn) = subtree();
     let embedder = HashEmbedder::new(DIM);
-    store::mint(&conn, "stet", "stet/hand", "self").expect("mint");
-    store::mint(&conn, "stet/hand", "stet/hand/finger-2", "finger").expect("mint");
+    store::mint(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("stet/hand").unwrap(),
+        "self",
+    )
+    .expect("mint");
+    store::mint(
+        &conn,
+        &Pen::new("stet/hand").unwrap(),
+        &Pen::new("stet/hand/finger-2").unwrap(),
+        "finger",
+    )
+    .expect("mint");
 
-    store::sudo::lend(&conn, "stet/hand", "stet/hand/finger-2", 300).expect("lend");
-    store::may_act_as(&conn, "stet/hand", "stet/hand/finger-2").expect("act as the finger");
+    store::sudo::lend(
+        &conn,
+        &Pen::new("stet/hand").unwrap(),
+        &Pen::new("stet/hand/finger-2").unwrap(),
+        300,
+    )
+    .expect("lend");
+    store::may_act_as(
+        &conn,
+        &Pen::new("stet/hand").unwrap(),
+        &Pen::new("stet/hand/finger-2").unwrap(),
+    )
+    .expect("act as the finger");
     row(&conn, &embedder, "finger-work", "stet/hand/finger-2");
     assert_eq!(owner(&conn, "finger-work").as_deref(), Some("stet/hand"));
 
     store::retire(
         &conn,
-        "stet/hand/finger-2",
-        "stet/hand",
+        &Pen::new("stet/hand/finger-2").unwrap(),
+        &Pen::new("stet/hand").unwrap(),
         store::Rows::Inherit,
         store::History::Memorialize,
     )
@@ -956,16 +1260,36 @@ fn a_pen_cannot_be_named_anonymous_or_given_an_unaddressable_name() {
     let (_dir, conn) = subtree();
 
     for name in ["anonymous", "ANONYMOUS", " anonymous "] {
-        let err = store::mint(&conn, "stet", name, "finger").unwrap_err();
+        let err = store::mint(
+            &conn,
+            &Pen::new("stet").unwrap(),
+            &Pen::new(name).unwrap(),
+            "finger",
+        )
+        .unwrap_err();
         assert!(format!("{err}").contains("reserved"), "{name}: {err}");
     }
 
-    for name in ["stet/finger,1", "stet finger"] {
-        let err = store::mint(&conn, "stet", name, "finger").unwrap_err();
-        assert!(format!("{err}").contains("addressed"), "{name}: {err}");
-    }
+    assert!(
+        Pen::new("stet/finger,1").is_err(),
+        "a comma is unaddressable in an audience, so it is refused at the type boundary"
+    );
+    let err = store::mint(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("stet finger").unwrap(),
+        "finger",
+    )
+    .unwrap_err();
+    assert!(format!("{err}").contains("addressed"), "{err}");
 
-    store::mint(&conn, "stet", "stet/finger-9f3a1c", "finger").expect("a good name");
+    store::mint(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("stet/finger-9f3a1c").unwrap(),
+        "finger",
+    )
+    .expect("a good name");
 }
 
 fn deeper_tree(conn: &rusqlite::Connection) {
@@ -990,7 +1314,7 @@ fn a_walk_names_every_relation_and_never_doubles_back() {
     deeper_tree(&conn);
 
     let kin = |a: &str, b: &str| {
-        store::relation::relation(&conn, a, b)
+        store::relation::relation(&conn, &Pen::new(a).unwrap(), &Pen::new(b).unwrap())
             .unwrap()
             .map(|k| k.gloss())
     };
@@ -1023,9 +1347,13 @@ fn a_walk_names_every_relation_and_never_doubles_back() {
         "no common root"
     );
 
-    let sibling = store::relation::relation(&conn, "stet", "cline")
-        .unwrap()
-        .unwrap();
+    let sibling = store::relation::relation(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("cline").unwrap(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(sibling.walk, "S");
     assert!(!sibling.walk.contains("PC"));
 }
@@ -1041,7 +1369,11 @@ fn a_cousin_is_the_walk_through_the_common_ancestor() {
     )
     .unwrap();
 
-    let kin = |a: &str, b: &str| store::relation::relation(&conn, a, b).unwrap().unwrap();
+    let kin = |a: &str, b: &str| {
+        store::relation::relation(&conn, &Pen::new(a).unwrap(), &Pen::new(b).unwrap())
+            .unwrap()
+            .unwrap()
+    };
     assert_eq!(kin("stet/hand", "cline/hand").walk, "PSC");
     assert_eq!(kin("stet/hand", "cline/hand").word, Some("cousin"));
     let removed = kin("stet/hand/f-1/f-2", "cline/hand");
@@ -1056,7 +1388,12 @@ fn whois_answers_what_a_pen_is_and_what_it_is_to_you() {
     let embedder = HashEmbedder::new(DIM);
     row(&conn, &embedder, "hands-work", "stet/hand");
 
-    let seen = store::whois(&conn, "stet", "stet/hand").expect("whois");
+    let seen = store::whois(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("stet/hand").unwrap(),
+    )
+    .expect("whois");
     assert_eq!(seen.name, "stet/hand");
     assert_eq!(seen.kind, "self");
     assert_eq!(seen.parent.as_deref(), Some("stet"));
@@ -1068,12 +1405,27 @@ fn whois_answers_what_a_pen_is_and_what_it_is_to_you() {
     assert_eq!(seen.owns, 1, "the rows it answers for");
     assert!(seen.ceased.is_none());
 
-    let from_cline = store::whois(&conn, "cline", "stet/hand").expect("whois");
+    let from_cline = store::whois(
+        &conn,
+        &Pen::new("cline").unwrap(),
+        &Pen::new("stet/hand").unwrap(),
+    )
+    .expect("whois");
     assert_eq!(from_cline.relation.as_deref(), Some("SC \"nephew\""));
-    let from_self = store::whois(&conn, "stet/hand", "stet/hand").expect("whois");
+    let from_self = store::whois(
+        &conn,
+        &Pen::new("stet/hand").unwrap(),
+        &Pen::new("stet/hand").unwrap(),
+    )
+    .expect("whois");
     assert_eq!(from_self.relation.as_deref(), Some("ME"));
 
-    let island = store::whois(&conn, "stet", "island").expect("whois");
+    let island = store::whois(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("island").unwrap(),
+    )
+    .expect("whois");
     assert_eq!(
         island.relation, None,
         "no common root is an answer, not an error"
@@ -1081,16 +1433,26 @@ fn whois_answers_what_a_pen_is_and_what_it_is_to_you() {
 
     store::retire(
         &conn,
-        "stet/hand",
-        "stet",
+        &Pen::new("stet/hand").unwrap(),
+        &Pen::new("stet").unwrap(),
         store::Rows::Disclaim,
         store::History::Memorialize,
     )
     .expect("retire");
-    let gone = store::whois(&conn, "stet", "stet/hand").expect("whois");
+    let gone = store::whois(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("stet/hand").unwrap(),
+    )
+    .expect("whois");
     assert!(gone.ceased.is_some(), "history outlives the thing");
 
-    let err = store::whois(&conn, "stet", "nobody-at-all").unwrap_err();
+    let err = store::whois(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("nobody-at-all").unwrap(),
+    )
+    .unwrap_err();
     assert!(format!("{err}").contains("no pen named"), "{err}");
 }
 
@@ -1102,11 +1464,11 @@ fn an_ancestor_writes_a_descendants_row_and_the_attribution_says_so() {
 
     let rewrite = store::Patch {
         keep_until: None,
-        key: Some("stets-note".into()),
-        acted_by: Some("james".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("stets-note").unwrap()),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("james").unwrap()),
         title: Some("rewritten by james".into()),
         body: Some("the ancestor's correction".into()),
-        asserted_by: Some("james".into()),
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("james").unwrap()),
         ..Default::default()
     };
     store::merge(&conn, &rewrite).expect("an ancestor may write down its subtree");
@@ -1143,21 +1505,44 @@ fn the_tree_attaches_from_configuration_and_becomes_one_root() {
     };
     assert_eq!(roots(&conn), 4, "five names, all roots");
 
-    store::set_parent(&conn, "james", "estate").expect("james under estate");
-    store::set_parent(&conn, "stet", "james").expect("stet under james");
-    store::set_parent(&conn, "cline", "james").expect("cline under james");
+    store::set_parent(
+        &conn,
+        &Pen::new("james").unwrap(),
+        &Pen::new("estate").unwrap(),
+    )
+    .expect("james under estate");
+    store::set_parent(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("james").unwrap(),
+    )
+    .expect("stet under james");
+    store::set_parent(
+        &conn,
+        &Pen::new("cline").unwrap(),
+        &Pen::new("james").unwrap(),
+    )
+    .expect("cline under james");
 
     assert_eq!(roots(&conn), 1, "one root: the estate");
     assert!(
-        store::relation::relation(&conn, "estate", "cline")
-            .unwrap()
-            .is_some()
+        store::relation::relation(
+            &conn,
+            &Pen::new("estate").unwrap(),
+            &Pen::new("cline").unwrap()
+        )
+        .unwrap()
+        .is_some()
     );
     assert_eq!(
-        store::relation::relation(&conn, "stet", "cline")
-            .unwrap()
-            .unwrap()
-            .walk,
+        store::relation::relation(
+            &conn,
+            &Pen::new("stet").unwrap(),
+            &Pen::new("cline").unwrap()
+        )
+        .unwrap()
+        .unwrap()
+        .walk,
         "S"
     );
 }
@@ -1167,16 +1552,46 @@ fn a_bad_edge_is_refused_by_name_and_the_rest_apply() {
     let (_dir, conn) = subtree();
     conn.execute("UPDATE pen SET parent_id = NULL", []).unwrap();
 
-    store::set_parent(&conn, "james", "estate").unwrap();
-    let err = store::set_parent(&conn, "estate", "james").unwrap_err();
+    store::set_parent(
+        &conn,
+        &Pen::new("james").unwrap(),
+        &Pen::new("estate").unwrap(),
+    )
+    .unwrap();
+    let err = store::set_parent(
+        &conn,
+        &Pen::new("estate").unwrap(),
+        &Pen::new("james").unwrap(),
+    )
+    .unwrap_err();
     assert!(format!("{err}").contains("loop"), "{err}");
-    let err = store::set_parent(&conn, "stet", "stet").unwrap_err();
+    let err = store::set_parent(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("stet").unwrap(),
+    )
+    .unwrap_err();
     assert!(format!("{err}").contains("own parent"), "{err}");
-    let err = store::set_parent(&conn, "stet", "nobody-at-all").unwrap_err();
+    let err = store::set_parent(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("nobody-at-all").unwrap(),
+    )
+    .unwrap_err();
     assert!(format!("{err}").contains("no pen named"), "{err}");
 
-    store::set_parent(&conn, "stet", "james").unwrap();
-    store::set_parent(&conn, "stet", "james").unwrap();
+    store::set_parent(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("james").unwrap(),
+    )
+    .unwrap();
+    store::set_parent(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("james").unwrap(),
+    )
+    .unwrap();
     let parent: Option<String> = conn
         .query_row(
             "SELECT p.name FROM pen c JOIN pen p ON p.id = c.parent_id WHERE c.name = 'stet'",
@@ -1190,12 +1605,22 @@ fn a_bad_edge_is_refused_by_name_and_the_rest_apply() {
 #[test]
 fn a_seed_never_overwrites_what_the_table_already_says() {
     let (_dir, conn) = subtree();
-    store::set_parent(&conn, "stet", "estate").unwrap();
+    store::set_parent(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("estate").unwrap(),
+    )
+    .unwrap();
 
-    let seeded = store::seed_parent(&conn, "stet", "james").unwrap();
+    let seeded = store::seed_parent(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("james").unwrap(),
+    )
+    .unwrap();
     assert_eq!(
         seeded,
-        store::Seeded::Disagrees("estate".into()),
+        store::Seeded::Disagrees(Pen::new("estate").unwrap()),
         "{seeded:?}"
     );
 
@@ -1218,11 +1643,21 @@ fn a_seed_attaches_a_bare_pen_and_agrees_when_repeated() {
     let (_dir, conn) = subtree();
     conn.execute("UPDATE pen SET parent_id = NULL", []).unwrap();
     assert_eq!(
-        store::seed_parent(&conn, "james", "estate").unwrap(),
+        store::seed_parent(
+            &conn,
+            &Pen::new("james").unwrap(),
+            &Pen::new("estate").unwrap()
+        )
+        .unwrap(),
         store::Seeded::Attached
     );
     assert_eq!(
-        store::seed_parent(&conn, "james", "estate").unwrap(),
+        store::seed_parent(
+            &conn,
+            &Pen::new("james").unwrap(),
+            &Pen::new("estate").unwrap()
+        )
+        .unwrap(),
         store::Seeded::Already
     );
 }
@@ -1230,7 +1665,13 @@ fn a_seed_attaches_a_bare_pen_and_agrees_when_repeated() {
 #[test]
 fn a_second_pen_differing_only_in_case_cannot_be_minted() {
     let (_dir, conn) = subtree();
-    let err = store::mint(&conn, "estate", "JAMES", "self").unwrap_err();
+    let err = store::mint(
+        &conn,
+        &Pen::new("estate").unwrap(),
+        &Pen::new("JAMES").unwrap(),
+        "self",
+    )
+    .unwrap_err();
     assert!(
         format!("{err}").to_lowercase().contains("case"),
         "the refusal should NAME the reason, not be a bare constraint error: {err}"
@@ -1241,7 +1682,8 @@ fn a_second_pen_differing_only_in_case_cannot_be_minted() {
 fn lookups_fold_case_and_the_spelling_is_preserved() {
     let (_dir, conn) = subtree();
     registry(&conn, "MixedCase", None);
-    let preview = store::retire_preview(&conn, "mixedcase").expect("a folded lookup finds the row");
+    let preview = store::retire_preview(&conn, &Pen::new("mixedcase").unwrap())
+        .expect("a folded lookup finds the row");
     assert_eq!(preview.pen, "MixedCase", "and reports the stored spelling");
     let spelling: String = conn
         .query_row(
@@ -1278,7 +1720,12 @@ fn the_case_folded_index_is_built_once_the_table_is_clean() {
 #[test]
 fn holding_a_session_reaches_the_powerful_pens_rows_and_stops_when_released() {
     let (_dir, conn) = subtree();
-    store::set_parent(&conn, "stet", "estate").unwrap();
+    store::set_parent(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("estate").unwrap(),
+    )
+    .unwrap();
     let embedder = HashEmbedder::new(DIM);
     registry(&conn, "stets-hand", Some("stet"));
     row(&conn, &embedder, "stets-private", "stets-hand");
@@ -1291,10 +1738,10 @@ fn holding_a_session_reaches_the_powerful_pens_rows_and_stops_when_released() {
     .unwrap();
 
     let sees = |who: &str| {
-        ellmephant::store::audience::Reader::pen(who)
+        ellmephant::store::audience::Reader::pen(&Pen::new(who).unwrap())
             .in_tree(&conn)
             .with_borrowed(&conn)
-            .sees("pen:stets-hand")
+            .sees(&ellmephant::names::Audience::new("pen:stets-hand").unwrap())
     };
     assert!(!sees("cline"), "with no session, a nephew is refused");
     assert!(
@@ -1302,11 +1749,29 @@ fn holding_a_session_reaches_the_powerful_pens_rows_and_stops_when_released() {
         "and so is an uncle-of-nobody: james is not an ancestor of stet"
     );
 
-    store::sudo::grant(&conn, "estate", "james", 60, "test").unwrap();
-    store::sudo::sudo(&conn, "james", "estate", 30).unwrap();
+    store::sudo::grant(
+        &conn,
+        &Pen::new("estate").unwrap(),
+        &Pen::new("james").unwrap(),
+        60,
+        "test",
+    )
+    .unwrap();
+    store::sudo::sudo(
+        &conn,
+        &Pen::new("james").unwrap(),
+        &Pen::new("estate").unwrap(),
+        30,
+    )
+    .unwrap();
     assert!(sees("james"), "holding the estate reaches every branch");
 
-    store::sudo::release(&conn, "james", "estate").unwrap();
+    store::sudo::release(
+        &conn,
+        &Pen::new("james").unwrap(),
+        &Pen::new("estate").unwrap(),
+    )
+    .unwrap();
     assert!(!sees("james"), "released means released");
 }
 
@@ -1323,20 +1788,31 @@ fn a_lend_dies_when_the_parentage_that_justified_it_moves() {
     .unwrap();
 
     let sees = |who: &str| {
-        ellmephant::store::audience::Reader::pen(who)
+        ellmephant::store::audience::Reader::pen(&Pen::new(who).unwrap())
             .in_tree(&conn)
             .with_borrowed(&conn)
-            .sees("pen:james")
+            .sees(&ellmephant::names::Audience::new("pen:james").unwrap())
     };
     assert!(
         !sees("cline"),
         "no session: a child does not read its parent's rows"
     );
 
-    store::sudo::lend(&conn, "james", "cline", 600).unwrap();
+    store::sudo::lend(
+        &conn,
+        &Pen::new("james").unwrap(),
+        &Pen::new("cline").unwrap(),
+        600,
+    )
+    .unwrap();
     assert!(sees("cline"), "the lend is live");
 
-    store::set_parent(&conn, "cline", "estate").unwrap();
+    store::set_parent(
+        &conn,
+        &Pen::new("cline").unwrap(),
+        &Pen::new("estate").unwrap(),
+    )
+    .unwrap();
     assert!(
         !sees("cline"),
         "a lend whose parentage has moved grants nothing, even before it expires"
@@ -1346,22 +1822,46 @@ fn a_lend_dies_when_the_parentage_that_justified_it_moves() {
 #[test]
 fn a_borrowed_read_is_recorded_as_borrowed_not_as_a_subtree_read() {
     let (_dir, conn) = subtree();
-    store::set_parent(&conn, "stet", "estate").unwrap();
-    store::sudo::grant(&conn, "estate", "james", 60, "test").unwrap();
-    store::sudo::sudo(&conn, "james", "estate", 30).unwrap();
+    store::set_parent(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("estate").unwrap(),
+    )
+    .unwrap();
+    store::sudo::grant(
+        &conn,
+        &Pen::new("estate").unwrap(),
+        &Pen::new("james").unwrap(),
+        60,
+        "test",
+    )
+    .unwrap();
+    store::sudo::sudo(
+        &conn,
+        &Pen::new("james").unwrap(),
+        &Pen::new("estate").unwrap(),
+        30,
+    )
+    .unwrap();
 
-    let reader = ellmephant::store::audience::Reader::pen("james")
+    let reader = ellmephant::store::audience::Reader::pen(&Pen::new("james").unwrap())
         .in_tree(&conn)
         .with_borrowed(&conn);
     assert!(
-        reader.is_borrowed("pen:stet"),
+        reader.is_borrowed(&ellmephant::names::Audience::new("pen:stet").unwrap()),
         "stet's rows are reached by SPENDING a session, not by ancestry"
     );
     assert!(
-        !reader.is_borrowed("subtree:james"),
+        !reader.is_borrowed(&ellmephant::names::Audience::new("subtree:james").unwrap()),
         "a share aimed at the reader's own branch is a subtree read and must stay labelled so"
     );
-    store::audit::record(&conn, "james", Some("k"), store::audit::Why::Borrowed, None);
+    store::audit::record(
+        &conn,
+        &Pen::new("james").unwrap(),
+        Some(&Key::new("k").unwrap()),
+        store::audit::Why::Borrowed,
+        None,
+    );
     let recent = store::audit::recent(&conn, 1).unwrap();
     assert_eq!(recent[0].3, "borrowed");
 }
@@ -1369,11 +1869,30 @@ fn a_borrowed_read_is_recorded_as_borrowed_not_as_a_subtree_read() {
 #[test]
 fn sessions_are_listable_and_expiry_is_visible() {
     let (_dir, conn) = subtree();
-    store::sudo::grant(&conn, "estate", "james", 60, "test").unwrap();
+    store::sudo::grant(
+        &conn,
+        &Pen::new("estate").unwrap(),
+        &Pen::new("james").unwrap(),
+        60,
+        "test",
+    )
+    .unwrap();
     assert!(store::sudo::live_sessions(&conn, None).unwrap().is_empty());
 
-    store::sudo::sudo(&conn, "james", "estate", 30).unwrap();
-    store::sudo::lend(&conn, "james", "cline", 60).unwrap();
+    store::sudo::sudo(
+        &conn,
+        &Pen::new("james").unwrap(),
+        &Pen::new("estate").unwrap(),
+        30,
+    )
+    .unwrap();
+    store::sudo::lend(
+        &conn,
+        &Pen::new("james").unwrap(),
+        &Pen::new("cline").unwrap(),
+        60,
+    )
+    .unwrap();
 
     let all = store::sudo::live_sessions(&conn, None).unwrap();
     assert_eq!(all.len(), 2, "both sessions are listed");
@@ -1383,10 +1902,15 @@ fn sessions_are_listable_and_expiry_is_visible() {
     );
     assert!(all.iter().any(|s| s.weak == "cline" && s.source == "lend"));
 
-    let one = store::sudo::live_sessions(&conn, Some("cline")).unwrap();
+    let one = store::sudo::live_sessions(&conn, Some(&Pen::new("cline").unwrap())).unwrap();
     assert_eq!(one.len(), 1, "narrowed to one pen");
 
-    store::sudo::release(&conn, "james", "estate").unwrap();
+    store::sudo::release(
+        &conn,
+        &Pen::new("james").unwrap(),
+        &Pen::new("estate").unwrap(),
+    )
+    .unwrap();
     let after = store::sudo::live_sessions(&conn, None).unwrap();
     assert_eq!(after.len(), 1, "a released session is gone from the list");
 }
@@ -1412,7 +1936,7 @@ fn shared(conn: &rusqlite::Connection, embedder: &HashEmbedder, key: &str, audie
 
 fn sees(conn: &rusqlite::Connection, who: &str, key: &str) -> bool {
     let mem = store::get(conn, key).unwrap().unwrap();
-    ellmephant::store::audience::Reader::pen(who)
+    ellmephant::store::audience::Reader::pen(&Pen::new(who).unwrap())
         .in_tree(conn)
         .with_borrowed(conn)
         .sees(&mem.audience)
@@ -1422,7 +1946,12 @@ fn sees(conn: &rusqlite::Connection, who: &str, key: &str) -> bool {
 fn a_row_shared_to_two_pens_is_readable_by_those_two_and_no_others() {
     let (_dir, conn) = subtree();
     let embedder = HashEmbedder::new(DIM);
-    store::set_parent(&conn, "stet", "estate").unwrap();
+    store::set_parent(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("estate").unwrap(),
+    )
+    .unwrap();
     shared(&conn, &embedder, "tax", "pen:james,pen:cline");
 
     assert!(sees(&conn, "james", "tax"), "the writer");
@@ -1437,7 +1966,12 @@ fn a_row_shared_to_two_pens_is_readable_by_those_two_and_no_others() {
 #[test]
 fn a_subtree_share_reaches_the_branch_and_an_exact_share_does_not_reach_up() {
     let (_dir, conn) = subtree();
-    store::set_parent(&conn, "stet", "estate").unwrap();
+    store::set_parent(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("estate").unwrap(),
+    )
+    .unwrap();
     let embedder = HashEmbedder::new(DIM);
     shared(&conn, &embedder, "branch", "subtree:james");
     shared(&conn, &embedder, "exact", "pen:cline");
@@ -1461,11 +1995,11 @@ fn an_audience_naming_a_pen_that_does_not_exist_is_refused() {
     let (_dir, conn) = subtree();
     let embedder = HashEmbedder::new(DIM);
     let mem = Memory {
-        key: "ghost".into(),
+        key: TryInto::<ellmephant::names::Key>::try_into("ghost").unwrap(),
         title: "ghost".into(),
         body: "addressed to nobody".into(),
-        asserted_by: Some("james".into()),
-        audience: "pen:nobody-at-all".into(),
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("james").unwrap()),
+        audience: TryInto::<ellmephant::names::Audience>::try_into("pen:nobody-at-all").unwrap(),
         ..Default::default()
     };
     let err = common::add_now(&conn, &embedder, &mem).unwrap_err();
@@ -1484,21 +2018,62 @@ fn assignment_follows_the_tree_and_needs_force_to_take_it_back() {
     registry(&conn, "a-child", Some("a"));
     registry(&conn, "peer", None);
     row(&conn, &embedder, "given", "a");
-    store::disclaim(&conn, "given", "a", false).expect("disclaim");
+    store::disclaim(
+        &conn,
+        &Key::new("given").unwrap(),
+        &Pen::new("a").unwrap(),
+        false,
+    )
+    .expect("disclaim");
 
-    store::assign(&conn, "given", "a", "a-child", false).expect("downward assignment");
+    store::assign(
+        &conn,
+        &Key::new("given").unwrap(),
+        &Pen::new("a").unwrap(),
+        &Pen::new("a-child").unwrap(),
+        false,
+    )
+    .expect("downward assignment");
     assert_eq!(owner(&conn, "given").as_deref(), Some("a-child"));
 
-    store::assign(&conn, "given", "a", "a-child", false).expect("idempotent");
+    store::assign(
+        &conn,
+        &Key::new("given").unwrap(),
+        &Pen::new("a").unwrap(),
+        &Pen::new("a-child").unwrap(),
+        false,
+    )
+    .expect("idempotent");
 
-    let err = store::assign(&conn, "given", "a", "a", false).unwrap_err();
+    let err = store::assign(
+        &conn,
+        &Key::new("given").unwrap(),
+        &Pen::new("a").unwrap(),
+        &Pen::new("a").unwrap(),
+        false,
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("force=true"), "{err}");
-    store::assign(&conn, "given", "a", "a", true).expect("forced take-back");
+    store::assign(
+        &conn,
+        &Key::new("given").unwrap(),
+        &Pen::new("a").unwrap(),
+        &Pen::new("a").unwrap(),
+        true,
+    )
+    .expect("forced take-back");
     assert_eq!(owner(&conn, "given").as_deref(), Some("a"));
 
     conn.execute("UPDATE memory SET owner = NULL WHERE key = 'given'", [])
         .expect("disclaim again");
-    let err = store::assign(&conn, "given", "a", "peer", false).unwrap_err();
+    let err = store::assign(
+        &conn,
+        &Key::new("given").unwrap(),
+        &Pen::new("a").unwrap(),
+        &Pen::new("peer").unwrap(),
+        false,
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("own subtree"), "{err}");
 }
 
@@ -1510,11 +2085,11 @@ fn row_with_audience(
     audience: &str,
 ) {
     let mem = Memory {
-        key: key.to_string(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
         title: format!("written by {author}"),
         body: "the facts".to_string(),
-        asserted_by: Some(author.to_string()),
-        audience: audience.to_string(),
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into(author.to_string()).unwrap()),
+        audience: TryInto::<ellmephant::names::Audience>::try_into(audience.to_string()).unwrap(),
         ..Default::default()
     };
     common::add_now(conn, embedder, &mem).expect("write the row");
@@ -1523,11 +2098,11 @@ fn row_with_audience(
 fn merge_as(conn: &rusqlite::Connection, key: &str, actor: &str, audience: Option<&str>) -> String {
     let patch = store::Patch {
         keep_until: None,
-        key: Some(key.to_string()),
-        acted_by: Some(actor.to_string()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap()),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into(actor.to_string()).unwrap()),
         body: Some(format!("changed by {actor}")),
-        asserted_by: Some(actor.to_string()),
-        audience: audience.map(|a| a.to_string()),
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into(actor.to_string()).unwrap()),
+        audience: audience.map(|a| ellmephant::names::Audience::new(a).unwrap()),
         ..Default::default()
     };
     match store::merge(conn, &patch) {
@@ -1629,16 +2204,30 @@ fn an_ancestor_may_not_overwrite_a_row_it_cannot_read() {
 fn a_write_credited_to_a_finger_needs_a_live_lend_and_records_the_hand_as_the_writer() {
     let (_dir, conn) = subtree();
     let _embedder = HashEmbedder::new(DIM);
-    store::mint(&conn, "stet", "stet/hand", "self").expect("mint");
-    store::mint(&conn, "stet/hand", "stet/hand/finger-1", "finger").expect("mint");
+    store::mint(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("stet/hand").unwrap(),
+        "self",
+    )
+    .expect("mint");
+    store::mint(
+        &conn,
+        &Pen::new("stet/hand").unwrap(),
+        &Pen::new("stet/hand/finger-1").unwrap(),
+        "finger",
+    )
+    .expect("mint");
 
     let patch = || store::Patch {
         keep_until: None,
-        key: Some("credited".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("credited").unwrap()),
         title: Some("credited".into()),
         body: Some("the finger's work".into()),
-        asserted_by: Some("stet/hand/finger-1".into()),
-        acted_by: Some("stet/hand".into()),
+        asserted_by: Some(
+            TryInto::<ellmephant::names::Pen>::try_into("stet/hand/finger-1").unwrap(),
+        ),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet/hand").unwrap()),
         ..Default::default()
     };
 
@@ -1648,7 +2237,13 @@ fn a_write_credited_to_a_finger_needs_a_live_lend_and_records_the_hand_as_the_wr
         "a descendant is necessary, a live lend is what permits: {err}"
     );
 
-    store::sudo::lend(&conn, "stet/hand", "stet/hand/finger-1", 60).expect("lend");
+    store::sudo::lend(
+        &conn,
+        &Pen::new("stet/hand").unwrap(),
+        &Pen::new("stet/hand/finger-1").unwrap(),
+        60,
+    )
+    .expect("lend");
     store::merge(&conn, &patch()).expect("credited write");
 
     let mem = store::get(&conn, "credited").unwrap().unwrap();
@@ -1672,10 +2267,10 @@ fn a_cas_compare_must_not_leak_a_version_to_a_pen_that_may_not_write() {
 
     let patch = store::Patch {
         keep_until: None,
-        key: Some("james-secret".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("james-secret").unwrap()),
         body: Some("probe".into()),
-        asserted_by: Some("cline".into()),
-        acted_by: Some("cline".into()),
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
         expected_version: Some(0),
         ..Default::default()
     };
@@ -1698,10 +2293,10 @@ fn a_stranger_is_not_told_that_a_row_is_private() {
 
     let patch = store::Patch {
         keep_until: None,
-        key: Some("stets-private-2".into()),
-        audience: Some("public".into()),
-        asserted_by: Some("cline".into()),
-        acted_by: Some("cline".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("stets-private-2").unwrap()),
+        audience: Some(TryInto::<ellmephant::names::Audience>::try_into("public").unwrap()),
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
         ..Default::default()
     };
     let err = format!("{}", store::merge(&conn, &patch).unwrap_err());
@@ -1716,18 +2311,40 @@ fn a_stranger_is_not_told_that_a_row_is_private() {
 fn a_hand_may_reclassify_its_own_row_while_crediting_its_finger() {
     let (_dir, conn) = subtree();
     let embedder = HashEmbedder::new(DIM);
-    store::mint(&conn, "stet", "stet/hand", "self").expect("mint");
-    store::mint(&conn, "stet/hand", "stet/hand/finger-1", "finger").expect("mint");
-    store::sudo::lend(&conn, "stet/hand", "stet/hand/finger-1", 60).expect("lend");
+    store::mint(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("stet/hand").unwrap(),
+        "self",
+    )
+    .expect("mint");
+    store::mint(
+        &conn,
+        &Pen::new("stet/hand").unwrap(),
+        &Pen::new("stet/hand/finger-1").unwrap(),
+        "finger",
+    )
+    .expect("mint");
+    store::sudo::lend(
+        &conn,
+        &Pen::new("stet/hand").unwrap(),
+        &Pen::new("stet/hand/finger-1").unwrap(),
+        60,
+    )
+    .expect("lend");
 
     row_with_audience(&conn, &embedder, "hands-note", "stet/hand", "public");
 
     let patch = store::Patch {
         keep_until: None,
-        key: Some("hands-note".into()),
-        audience: Some("pen:stet,pen:stet/hand".into()),
-        asserted_by: Some("stet/hand/finger-1".into()),
-        acted_by: Some("stet/hand".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("hands-note").unwrap()),
+        audience: Some(
+            TryInto::<ellmephant::names::Audience>::try_into("pen:stet,pen:stet/hand").unwrap(),
+        ),
+        asserted_by: Some(
+            TryInto::<ellmephant::names::Pen>::try_into("stet/hand/finger-1").unwrap(),
+        ),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet/hand").unwrap()),
         ..Default::default()
     };
     store::merge(&conn, &patch).expect("the hand answers for its own row");
@@ -1746,11 +2363,11 @@ fn a_row_addressed_to_others_only_is_refused_at_write() {
     let embedder = HashEmbedder::new(DIM);
 
     let trap = Memory {
-        key: "trap-door".into(),
+        key: TryInto::<ellmephant::names::Key>::try_into("trap-door").unwrap(),
         title: "for james only".into(),
         body: "and not for me".into(),
-        asserted_by: Some("cline".into()),
-        audience: "pen:james".into(),
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
+        audience: TryInto::<ellmephant::names::Audience>::try_into("pen:james").unwrap(),
         ..Default::default()
     };
     let err = common::add_now(&conn, &embedder, &trap).expect_err("the trap is refused");
@@ -1775,7 +2392,7 @@ fn a_row_addressed_to_others_only_is_refused_at_write() {
     );
 
     let ok = Memory {
-        audience: "pen:james,pen:cline".into(),
+        audience: TryInto::<ellmephant::names::Audience>::try_into("pen:james,pen:cline").unwrap(),
         ..trap
     };
     common::add_now(&conn, &embedder, &ok).expect("addressing yourself too is allowed");
@@ -1786,19 +2403,45 @@ fn a_row_addressed_to_others_only_is_refused_at_write() {
 fn a_protected_row_asks_the_pen_that_acts_for_the_lease() {
     let (_dir, conn) = subtree();
     let embedder = HashEmbedder::new(DIM);
-    store::mint(&conn, "stet", "stet/hand", "self").expect("mint");
-    store::mint(&conn, "stet/hand", "stet/hand/finger-1", "finger").expect("mint");
-    store::sudo::lend(&conn, "stet/hand", "stet/hand/finger-1", 60).expect("lend");
+    store::mint(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("stet/hand").unwrap(),
+        "self",
+    )
+    .expect("mint");
+    store::mint(
+        &conn,
+        &Pen::new("stet/hand").unwrap(),
+        &Pen::new("stet/hand/finger-1").unwrap(),
+        "finger",
+    )
+    .expect("mint");
+    store::sudo::lend(
+        &conn,
+        &Pen::new("stet/hand").unwrap(),
+        &Pen::new("stet/hand/finger-1").unwrap(),
+        60,
+    )
+    .expect("lend");
 
     row_with_audience(&conn, &embedder, "protected-note", "stet/hand", "public");
-    store::claim::acquire(&conn, "protected-note", "stet/hand", Some(60)).expect("lease");
+    store::claim::acquire(
+        &conn,
+        "protected-note",
+        &Pen::new("stet/hand").unwrap(),
+        Some(60),
+    )
+    .expect("lease");
 
     let patch = store::Patch {
         keep_until: None,
-        key: Some("protected-note".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("protected-note").unwrap()),
         tags: Some(vec!["protected".into()]),
-        asserted_by: Some("stet/hand/finger-1".into()),
-        acted_by: Some("stet/hand".into()),
+        asserted_by: Some(
+            TryInto::<ellmephant::names::Pen>::try_into("stet/hand/finger-1").unwrap(),
+        ),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet/hand").unwrap()),
         ..Default::default()
     };
     store::merge(&conn, &patch).expect("the holder may write under its own lease");
@@ -1811,18 +2454,29 @@ fn a_live_lease_held_by_someone_else_is_not_permission_to_delete() {
     row_with_audience(&conn, &embedder, "stets-protected", "stet", "public");
     let patch = store::Patch {
         keep_until: None,
-        key: Some("stets-protected".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("stets-protected").unwrap()),
         tags: Some(vec!["protected".into()]),
-        asserted_by: Some("stet".into()),
-        acted_by: Some("stet".into()),
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
         ..Default::default()
     };
-    store::claim::acquire(&conn, "stets-protected", "stet", Some(60)).expect("lease");
+    store::claim::acquire(
+        &conn,
+        "stets-protected",
+        &Pen::new("stet").unwrap(),
+        Some(60),
+    )
+    .expect("lease");
     store::merge(&conn, &patch).expect("stet protects and leases its own row");
 
     let err = format!(
         "{}",
-        store::delete(&conn, "stets-protected", Some("james")).unwrap_err()
+        store::delete(
+            &conn,
+            &Key::new("stets-protected").unwrap(),
+            Some(&Pen::new("james").unwrap())
+        )
+        .unwrap_err()
     );
     assert!(err.contains("does not hold it"), "{err}");
     assert!(
@@ -1830,7 +2484,12 @@ fn a_live_lease_held_by_someone_else_is_not_permission_to_delete() {
         "and the row is still there"
     );
 
-    store::delete(&conn, "stets-protected", Some("stet")).expect("the holder may delete");
+    store::delete(
+        &conn,
+        &Key::new("stets-protected").unwrap(),
+        Some(&Pen::new("stet").unwrap()),
+    )
+    .expect("the holder may delete");
     assert!(store::get(&conn, "stets-protected").unwrap().is_none());
 }
 
@@ -1842,10 +2501,10 @@ fn a_public_row_cannot_be_narrowed_into_the_trap_in_two_steps() {
 
     let patch = store::Patch {
         keep_until: None,
-        key: Some("two-step".into()),
-        audience: Some("pen:james".into()),
-        asserted_by: Some("cline".into()),
-        acted_by: Some("cline".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("two-step").unwrap()),
+        audience: Some(TryInto::<ellmephant::names::Audience>::try_into("pen:james").unwrap()),
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
         ..Default::default()
     };
     let err = format!("{}", store::merge(&conn, &patch).unwrap_err());
@@ -1865,12 +2524,18 @@ fn a_public_row_cannot_be_narrowed_into_the_trap_in_two_steps() {
 fn a_retired_authors_row_is_still_writable() {
     let (_dir, conn) = subtree();
     let embedder = HashEmbedder::new(DIM);
-    store::mint(&conn, "james", "ghost", "self").expect("mint a pen that will depart");
+    store::mint(
+        &conn,
+        &Pen::new("james").unwrap(),
+        &Pen::new("ghost").unwrap(),
+        "self",
+    )
+    .expect("mint a pen that will depart");
     row_with_audience(&conn, &embedder, "ghosts-note", "ghost", "pen:ghost");
     store::retire(
         &conn,
-        "ghost",
-        "james",
+        &Pen::new("ghost").unwrap(),
+        &Pen::new("james").unwrap(),
         store::Rows::Inherit,
         store::History::Memorialize,
     )
@@ -1878,10 +2543,10 @@ fn a_retired_authors_row_is_still_writable() {
 
     let patch = store::Patch {
         keep_until: None,
-        key: Some("ghosts-note".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("ghosts-note").unwrap()),
         tags: Some(vec!["after-death".into()]),
-        asserted_by: Some("james".into()),
-        acted_by: Some("james".into()),
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("james").unwrap()),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("james").unwrap()),
         ..Default::default()
     };
     store::merge(&conn, &patch).expect("the parent may still tidy what the pen left behind");
@@ -1895,9 +2560,9 @@ fn an_update_on_an_owned_row_must_name_the_pen_that_acts() {
 
     let patch = store::Patch {
         keep_until: None,
-        key: Some("owned-note".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("owned-note").unwrap()),
         body: Some("no actor named".into()),
-        asserted_by: Some("cline".into()),
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
         acted_by: None,
         ..Default::default()
     };
@@ -1914,9 +2579,27 @@ fn an_update_on_an_owned_row_must_name_the_pen_that_acts() {
 fn a_lend_grants_the_credit_and_not_the_owners_blind_write() {
     let (_dir, conn) = subtree();
     let embedder = HashEmbedder::new(DIM);
-    store::mint(&conn, "stet", "stet/hand", "self").expect("mint");
-    store::mint(&conn, "stet/hand", "stet/hand/finger-1", "finger").expect("mint");
-    store::sudo::lend(&conn, "stet/hand", "stet/hand/finger-1", 60).expect("lend");
+    store::mint(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("stet/hand").unwrap(),
+        "self",
+    )
+    .expect("mint");
+    store::mint(
+        &conn,
+        &Pen::new("stet/hand").unwrap(),
+        &Pen::new("stet/hand/finger-1").unwrap(),
+        "finger",
+    )
+    .expect("mint");
+    store::sudo::lend(
+        &conn,
+        &Pen::new("stet/hand").unwrap(),
+        &Pen::new("stet/hand/finger-1").unwrap(),
+        60,
+    )
+    .expect("lend");
 
     row_with_audience(
         &conn,
@@ -1938,10 +2621,12 @@ fn a_lend_grants_the_credit_and_not_the_owners_blind_write() {
 
     let patch = store::Patch {
         keep_until: None,
-        key: Some("fingers-private".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("fingers-private").unwrap()),
         body: Some("the hand writing as its finger".into()),
-        asserted_by: Some("stet/hand/finger-1".into()),
-        acted_by: Some("stet/hand".into()),
+        asserted_by: Some(
+            TryInto::<ellmephant::names::Pen>::try_into("stet/hand/finger-1").unwrap(),
+        ),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet/hand").unwrap()),
         ..Default::default()
     };
     let err = format!("{}", store::merge(&conn, &patch).unwrap_err());
@@ -1954,10 +2639,20 @@ fn a_lend_grants_the_credit_and_not_the_owners_blind_write() {
 #[test]
 fn whois_is_invariant_under_the_case_of_the_name() {
     let (_dir, conn) = subtree();
-    let base = store::whois(&conn, "cline", "james").expect("the pen exists");
+    let base = store::whois(
+        &conn,
+        &Pen::new("cline").unwrap(),
+        &Pen::new("james").unwrap(),
+    )
+    .expect("the pen exists");
     assert_eq!(base.name, "james", "the row's own spelling");
     for spelling in ["James", "JAMES", "jAmEs", "james"] {
-        let w = store::whois(&conn, "cline", spelling).expect("case-insensitive lookup");
+        let w = store::whois(
+            &conn,
+            &Pen::new("cline").unwrap(),
+            &Pen::new(spelling).unwrap(),
+        )
+        .expect("case-insensitive lookup");
         assert_eq!(
             w.name, "james",
             "{spelling} must report the STORED spelling, not echo the query"
@@ -1967,16 +2662,31 @@ fn whois_is_invariant_under_the_case_of_the_name() {
             "kin must not depend on how the caller typed it ({spelling})"
         );
     }
-    let me = store::whois(&conn, "James", "james").expect("self across cases");
+    let me = store::whois(
+        &conn,
+        &Pen::new("James").unwrap(),
+        &Pen::new("james").unwrap(),
+    )
+    .expect("self across cases");
     assert_eq!(me.relation.as_deref(), Some("ME"));
 }
 
 #[test]
 fn kin_is_invariant_under_the_case_of_the_viewer_too() {
     let (_dir, conn) = subtree();
-    let base = store::whois(&conn, "cline", "james").expect("the pen exists");
+    let base = store::whois(
+        &conn,
+        &Pen::new("cline").unwrap(),
+        &Pen::new("james").unwrap(),
+    )
+    .expect("the pen exists");
     for viewer in ["cline", "CLINE", "Cline", "cLiNe"] {
-        let w = store::whois(&conn, viewer, "james").expect("viewer resolves case-insensitively");
+        let w = store::whois(
+            &conn,
+            &Pen::new(viewer).unwrap(),
+            &Pen::new("james").unwrap(),
+        )
+        .expect("viewer resolves case-insensitively");
         assert_eq!(
             w.relation, base.relation,
             "the answer must not depend on how the VIEWER spells itself ({viewer})"
@@ -1998,19 +2708,19 @@ fn a_legacy_row_with_no_author_can_still_be_written_but_a_new_one_cannot_claim_t
 
     let patch = store::Patch {
         keep_until: None,
-        key: Some("legacy-orphan".into()),
-        acted_by: Some("cline".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("legacy-orphan").unwrap()),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
         tags: Some(vec!["tidied".into()]),
         ..Default::default()
     };
     store::merge(&conn, &patch).expect("a legacy unattributed row is not trapped");
 
     let mem = Memory {
-        key: "fresh-anonymous".into(),
+        key: TryInto::<ellmephant::names::Key>::try_into("fresh-anonymous").unwrap(),
         title: "for james only".into(),
         body: "claimed to be nobody".into(),
-        asserted_by: Some("anonymous".into()),
-        audience: "pen:james".into(),
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("anonymous").unwrap()),
+        audience: TryInto::<ellmephant::names::Audience>::try_into("pen:james").unwrap(),
         ..Default::default()
     };
     let err = format!("{}", common::add_now(&conn, &embedder, &mem).unwrap_err());
@@ -2022,11 +2732,11 @@ fn nobody_can_claim_the_anonymous_exemption_to_address_a_row_to_others_only() {
     let (_dir, conn) = subtree();
     let embedder = HashEmbedder::new(DIM);
     let mem = Memory {
-        key: "anonymous-trap".into(),
+        key: TryInto::<ellmephant::names::Key>::try_into("anonymous-trap").unwrap(),
         title: "for james only".into(),
         body: "and nobody can read it".into(),
-        asserted_by: Some("anonymous".into()),
-        audience: "pen:james".into(),
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("anonymous").unwrap()),
+        audience: TryInto::<ellmephant::names::Audience>::try_into("pen:james").unwrap(),
         ..Default::default()
     };
     let err = format!("{}", common::add_now(&conn, &embedder, &mem).unwrap_err());
@@ -2040,18 +2750,38 @@ fn nobody_can_claim_the_anonymous_exemption_to_address_a_row_to_others_only() {
 fn private_names_the_pen_that_acts_not_the_pen_it_credits() {
     let (_dir, conn) = subtree();
     let _embedder = HashEmbedder::new(DIM);
-    store::mint(&conn, "stet", "stet/hand", "self").expect("mint");
-    store::mint(&conn, "stet/hand", "stet/hand/finger-1", "finger").expect("mint");
-    store::sudo::lend(&conn, "stet/hand", "stet/hand/finger-1", 60).expect("lend");
+    store::mint(
+        &conn,
+        &Pen::new("stet").unwrap(),
+        &Pen::new("stet/hand").unwrap(),
+        "self",
+    )
+    .expect("mint");
+    store::mint(
+        &conn,
+        &Pen::new("stet/hand").unwrap(),
+        &Pen::new("stet/hand/finger-1").unwrap(),
+        "finger",
+    )
+    .expect("mint");
+    store::sudo::lend(
+        &conn,
+        &Pen::new("stet/hand").unwrap(),
+        &Pen::new("stet/hand/finger-1").unwrap(),
+        60,
+    )
+    .expect("lend");
 
     let patch = store::Patch {
         keep_until: None,
-        key: Some("handed-note".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("handed-note").unwrap()),
         title: Some("handed note".into()),
         body: Some("the hand's own words".into()),
         private: Some(true),
-        asserted_by: Some("stet/hand/finger-1".into()),
-        acted_by: Some("stet/hand".into()),
+        asserted_by: Some(
+            TryInto::<ellmephant::names::Pen>::try_into("stet/hand/finger-1").unwrap(),
+        ),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet/hand").unwrap()),
         ..Default::default()
     };
     let err = format!("{}", store::merge(&conn, &patch).unwrap_err());
@@ -2062,12 +2792,12 @@ fn private_names_the_pen_that_acts_not_the_pen_it_credits() {
 
     let alone = store::Patch {
         keep_until: None,
-        key: Some("handed-note".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("handed-note").unwrap()),
         title: Some("handed note".into()),
         body: Some("the hand's own words".into()),
         private: Some(true),
-        asserted_by: Some("stet/hand".into()),
-        acted_by: Some("stet/hand".into()),
+        asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet/hand").unwrap()),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet/hand").unwrap()),
         ..Default::default()
     };
     store::merge(&conn, &alone).expect("private alone");
@@ -2091,8 +2821,8 @@ fn a_write_to_an_already_trapped_row_says_it_was_already_trapped() {
 
     let patch = store::Patch {
         keep_until: None,
-        key: Some("old-trap".into()),
-        acted_by: Some("cline".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("old-trap").unwrap()),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
         tags: Some(vec!["tidied".into()]),
         ..Default::default()
     };
@@ -2120,9 +2850,9 @@ fn a_write_that_changes_a_trapped_rows_audience_says_the_new_one_still_excludes_
 
     let patch = store::Patch {
         keep_until: None,
-        key: Some("moving-trap".into()),
-        acted_by: Some("cline".into()),
-        audience: Some("pen:stet".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("moving-trap").unwrap()),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
+        audience: Some(TryInto::<ellmephant::names::Audience>::try_into("pen:stet").unwrap()),
         ..Default::default()
     };
     let err = format!("{}", store::merge(&conn, &patch).unwrap_err());
@@ -2151,9 +2881,9 @@ fn a_first_time_trap_says_would_be_and_that_the_write_changes_the_audience() {
 
     let patch = store::Patch {
         keep_until: None,
-        key: Some("first-trap".into()),
-        acted_by: Some("cline".into()),
-        audience: Some("pen:james".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("first-trap").unwrap()),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
+        audience: Some(TryInto::<ellmephant::names::Audience>::try_into("pen:james").unwrap()),
         ..Default::default()
     };
     let err = format!("{}", store::merge(&conn, &patch).unwrap_err());
@@ -2199,8 +2929,8 @@ fn a_legacy_anonymous_row_can_be_made_private_by_the_pen_that_answers_for_it() {
 
     let patch = store::Patch {
         keep_until: None,
-        key: Some("orphan".into()),
-        acted_by: Some("cline".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("orphan").unwrap()),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
         private: Some(true),
         ..Default::default()
     };
@@ -2217,11 +2947,11 @@ fn a_row_addressed_to_others_must_name_its_author() {
     let (_dir, conn) = subtree();
     let embedder = HashEmbedder::new(DIM);
     let mem = Memory {
-        key: "nameless".into(),
+        key: TryInto::<ellmephant::names::Key>::try_into("nameless").unwrap(),
         title: "addressed to someone".into(),
         body: "with no author".into(),
         asserted_by: None,
-        audience: "pen:james".into(),
+        audience: TryInto::<ellmephant::names::Audience>::try_into("pen:james").unwrap(),
         ..Default::default()
     };
     let err = format!("{}", common::add_now(&conn, &embedder, &mem).unwrap_err());
@@ -2248,9 +2978,11 @@ fn a_reordered_audience_is_not_a_changed_audience() {
 
     let patch = store::Patch {
         keep_until: None,
-        key: Some("reorder-trap".into()),
-        acted_by: Some("cline".into()),
-        audience: Some("pen:stet,pen:james".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("reorder-trap").unwrap()),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
+        audience: Some(
+            TryInto::<ellmephant::names::Audience>::try_into("pen:stet,pen:james").unwrap(),
+        ),
         ..Default::default()
     };
     let err = format!("{}", store::merge(&conn, &patch).unwrap_err());
@@ -2269,10 +3001,12 @@ fn private_false_with_an_explicit_audience_is_not_a_contradiction() {
 
     let patch = store::Patch {
         keep_until: None,
-        key: Some("published-note".into()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into("published-note").unwrap()),
         private: Some(false),
-        audience: Some("pen:james,pen:cline".into()),
-        acted_by: Some("cline".into()),
+        audience: Some(
+            TryInto::<ellmephant::names::Audience>::try_into("pen:james,pen:cline").unwrap(),
+        ),
+        acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
         ..Default::default()
     };
     store::merge(&conn, &patch).expect("private: false plus an audience is consistent");
@@ -2307,8 +3041,8 @@ fn a_failed_retirement_leaves_no_half_disposed_pen() {
 
     let err = store::retire(
         &conn,
-        "hand-of-stet",
-        "stet",
+        &Pen::new("hand-of-stet").unwrap(),
+        &Pen::new("stet").unwrap(),
         store::Rows::Inherit,
         store::History::Memorialize,
     )

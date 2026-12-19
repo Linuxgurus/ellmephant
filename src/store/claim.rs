@@ -2,6 +2,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::names::Pen;
 
 use super::pen;
 
@@ -12,7 +13,7 @@ pub const MAX_TTL_SECONDS: i64 = 86_400;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Claim {
     pub name: String,
-    pub owner: String,
+    pub owner: Pen,
     pub acquired_at: String,
     pub expires_at: String,
     pub live: bool,
@@ -30,7 +31,7 @@ pub struct Release {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claim: Option<Claim>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub released_by: Option<String>,
+    pub released_by: Option<Pen>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -55,16 +56,6 @@ fn normalize_name(raw: &str) -> Result<String> {
     Ok(name.to_lowercase())
 }
 
-fn normalize_owner(raw: &str) -> Result<String> {
-    let owner = raw.trim();
-    if owner.is_empty() {
-        return Err(Error::Claim(
-            "a claim needs a non-empty `owner`".to_string(),
-        ));
-    }
-    Ok(owner.to_lowercase())
-}
-
 fn normalize_ttl(ttl_seconds: Option<i64>) -> Result<i64> {
     let ttl = ttl_seconds.unwrap_or(DEFAULT_TTL_SECONDS);
     if ttl <= 0 {
@@ -83,11 +74,11 @@ fn normalize_ttl(ttl_seconds: Option<i64>) -> Result<i64> {
 pub fn acquire(
     conn: &Connection,
     name: &str,
-    owner: &str,
+    owner: &Pen,
     ttl_seconds: Option<i64>,
 ) -> Result<Acquire> {
     let name = normalize_name(name)?;
-    let owner = normalize_owner(owner)?;
+    let owner = Pen::new(&owner.to_ascii_lowercase())?;
     let ttl = normalize_ttl(ttl_seconds)?;
     let offset = format!("+{ttl} seconds");
 
@@ -108,7 +99,7 @@ pub fn acquire(
     }
 }
 
-fn try_acquire(conn: &Connection, name: &str, owner: &str, offset: &str) -> Result<Option<Claim>> {
+fn try_acquire(conn: &Connection, name: &str, owner: &Pen, offset: &str) -> Result<Option<Claim>> {
     Ok(conn
         .query_row(
             &format!(
@@ -134,18 +125,18 @@ fn try_acquire(conn: &Connection, name: &str, owner: &str, offset: &str) -> Resu
         .optional()?)
 }
 
-pub fn release(conn: &Connection, name: &str, owner: &str) -> Result<Release> {
+pub fn release(conn: &Connection, name: &str, owner: &Pen) -> Result<Release> {
     release_by(conn, name, owner, None)
 }
 
 pub fn release_by(
     conn: &Connection,
     name: &str,
-    actor: &str,
+    actor: &Pen,
     reason: Option<&str>,
 ) -> Result<Release> {
     let name = normalize_name(name)?;
-    let actor = normalize_owner(actor)?;
+    let actor = Pen::new(&actor.to_ascii_lowercase())?;
     let Some(claim) = get(conn, &name)? else {
         return Ok(Release {
             released: false,
@@ -154,7 +145,7 @@ pub fn release_by(
             reason: None,
         });
     };
-    let mine = claim.owner == actor;
+    let mine = claim.owner.is(actor.as_str());
     let ancestor = if mine {
         false
     } else {
@@ -267,7 +258,7 @@ mod tests {
     #[test]
     fn a_free_name_is_won() {
         let (_dir, conn) = store();
-        let out = acquire(&conn, "bank", "hand-a", None).expect("acquire");
+        let out = acquire(&conn, "bank", &Pen::new("hand-a").unwrap(), None).expect("acquire");
         assert!(out.won);
         assert_eq!(out.claim.owner, "hand-a");
         assert!(out.claim.live);
@@ -276,8 +267,8 @@ mod tests {
     #[test]
     fn a_live_lease_held_by_another_is_refused_and_named() {
         let (_dir, conn) = store();
-        acquire(&conn, "bank", "hand-a", Some(300)).expect("first");
-        let out = acquire(&conn, "bank", "hand-b", Some(300)).expect("second");
+        acquire(&conn, "bank", &Pen::new("hand-a").unwrap(), Some(300)).expect("first");
+        let out = acquire(&conn, "bank", &Pen::new("hand-b").unwrap(), Some(300)).expect("second");
         assert!(!out.won, "a live lease must refuse the second writer");
         assert_eq!(out.claim.owner, "hand-a", "and name the holder");
     }
@@ -285,22 +276,24 @@ mod tests {
     #[test]
     fn the_same_owner_renewing_is_a_win() {
         let (_dir, conn) = store();
-        acquire(&conn, "bank", "hand-a", Some(300)).expect("first");
-        let out = acquire(&conn, "bank", "hand-a", Some(600)).expect("renew");
+        acquire(&conn, "bank", &Pen::new("hand-a").unwrap(), Some(300)).expect("first");
+        let out = acquire(&conn, "bank", &Pen::new("hand-a").unwrap(), Some(600)).expect("renew");
         assert!(out.won, "the holder may renew its own lease");
     }
 
     #[test]
     fn a_shorter_renewal_cannot_shorten_a_live_lease() {
         let (_dir, conn) = store();
-        let long = acquire(&conn, "finger", "hands", Some(3840)).expect("long lease");
-        let probe = acquire(&conn, "finger", "hands", Some(60)).expect("probe");
+        let long =
+            acquire(&conn, "finger", &Pen::new("hands").unwrap(), Some(3840)).expect("long lease");
+        let probe = acquire(&conn, "finger", &Pen::new("hands").unwrap(), Some(60)).expect("probe");
         assert!(probe.won, "the holder may renew");
         assert_eq!(
             probe.claim.expires_at, long.claim.expires_at,
             "a shorter TTL must not move the deadline backwards"
         );
-        let longer = acquire(&conn, "finger", "hands", Some(7200)).expect("extend");
+        let longer =
+            acquire(&conn, "finger", &Pen::new("hands").unwrap(), Some(7200)).expect("extend");
         assert!(
             longer.claim.expires_at > long.claim.expires_at,
             "a longer TTL must extend the lease"
@@ -310,13 +303,13 @@ mod tests {
     #[test]
     fn an_expired_lease_is_taken_over() {
         let (_dir, conn) = store();
-        acquire(&conn, "bank", "hand-a", Some(300)).expect("first");
+        acquire(&conn, "bank", &Pen::new("hand-a").unwrap(), Some(300)).expect("first");
         conn.execute(
             "UPDATE claim SET expires_at = datetime('now', '-1 second') WHERE name = 'bank'",
             [],
         )
         .expect("expire");
-        let out = acquire(&conn, "bank", "hand-b", Some(300)).expect("second");
+        let out = acquire(&conn, "bank", &Pen::new("hand-b").unwrap(), Some(300)).expect("second");
         assert!(out.won, "an expired lease must not block");
         assert_eq!(out.claim.owner, "hand-b");
     }
@@ -340,8 +333,9 @@ mod tests {
     fn the_holder_still_releases_its_own_lease() {
         let (_dir, conn) = store();
         pens(&conn);
-        acquire(&conn, "finger", "hands", Some(300)).expect("acquire");
-        let out = release_by(&conn, "finger", "hands", None).expect("own release");
+        acquire(&conn, "finger", &Pen::new("hands").unwrap(), Some(300)).expect("acquire");
+        let out =
+            release_by(&conn, "finger", &Pen::new("hands").unwrap(), None).expect("own release");
         assert!(out.released);
         assert!(
             out.released_by.is_none(),
@@ -353,9 +347,14 @@ mod tests {
     fn an_ancestor_may_end_a_descendants_lease_with_a_reason() {
         let (_dir, conn) = store();
         pens(&conn);
-        acquire(&conn, "finger", "hands", Some(300)).expect("acquire");
-        let out = release_by(&conn, "finger", "stet", Some("  the launcher was killed  "))
-            .expect("ancestor release");
+        acquire(&conn, "finger", &Pen::new("hands").unwrap(), Some(300)).expect("acquire");
+        let out = release_by(
+            &conn,
+            "finger",
+            &Pen::new("stet").unwrap(),
+            Some("  the launcher was killed  "),
+        )
+        .expect("ancestor release");
         assert!(
             out.released,
             "an ancestor may clear a dead descendant's lease"
@@ -373,9 +372,14 @@ mod tests {
     fn an_ancestor_release_is_on_the_record() {
         let (_dir, conn) = store();
         pens(&conn);
-        acquire(&conn, "finger", "hands", Some(300)).expect("acquire");
-        release_by(&conn, "finger", "stet", Some("the launcher was killed"))
-            .expect("ancestor release");
+        acquire(&conn, "finger", &Pen::new("hands").unwrap(), Some(300)).expect("acquire");
+        release_by(
+            &conn,
+            "finger",
+            &Pen::new("stet").unwrap(),
+            Some("the launcher was killed"),
+        )
+        .expect("ancestor release");
         let rows = revocations(&conn, Some("finger"), 10).expect("revocations");
         assert_eq!(rows.len(), 1, "one act, one row");
         let (_, name, owner, by, reason) = &rows[0];
@@ -389,7 +393,8 @@ mod tests {
     fn a_release_that_dropped_nothing_claims_nothing() {
         let (_dir, conn) = store();
         pens(&conn);
-        let out = release_by(&conn, "finger", "stet", Some("raced")).expect("no lease");
+        let out = release_by(&conn, "finger", &Pen::new("stet").unwrap(), Some("raced"))
+            .expect("no lease");
         assert!(!out.released);
         assert!(
             out.released_by.is_none(),
@@ -407,8 +412,8 @@ mod tests {
     fn a_holders_own_release_writes_nothing() {
         let (_dir, conn) = store();
         pens(&conn);
-        acquire(&conn, "finger", "hands", Some(300)).expect("acquire");
-        release_by(&conn, "finger", "hands", None).expect("own release");
+        acquire(&conn, "finger", &Pen::new("hands").unwrap(), Some(300)).expect("acquire");
+        release_by(&conn, "finger", &Pen::new("hands").unwrap(), None).expect("own release");
         assert!(
             revocations(&conn, Some("finger"), 10)
                 .expect("revocations")
@@ -421,8 +426,8 @@ mod tests {
     fn an_ancestor_without_a_reason_is_refused() {
         let (_dir, conn) = store();
         pens(&conn);
-        acquire(&conn, "finger", "hands", Some(300)).expect("acquire");
-        let refused = release_by(&conn, "finger", "stet", Some("   "));
+        acquire(&conn, "finger", &Pen::new("hands").unwrap(), Some(300)).expect("acquire");
+        let refused = release_by(&conn, "finger", &Pen::new("stet").unwrap(), Some("   "));
         assert!(
             refused.is_err(),
             "a quiet ancestor release is indistinguishable from a leak"
@@ -437,9 +442,14 @@ mod tests {
     fn a_pen_that_is_not_an_ancestor_is_refused_and_told_who_holds_it() {
         let (_dir, conn) = store();
         pens(&conn);
-        acquire(&conn, "finger", "hands", Some(300)).expect("acquire");
-        let out =
-            release_by(&conn, "finger", "twine", Some("cousin's privilege")).expect("refused");
+        acquire(&conn, "finger", &Pen::new("hands").unwrap(), Some(300)).expect("acquire");
+        let out = release_by(
+            &conn,
+            "finger",
+            &Pen::new("twine").unwrap(),
+            Some("cousin's privilege"),
+        )
+        .expect("refused");
         assert!(!out.released, "a cousin is not an ancestor");
         assert_eq!(out.claim.expect("still held").owner, "hands");
     }
@@ -447,15 +457,15 @@ mod tests {
     #[test]
     fn release_only_drops_your_own() {
         let (_dir, conn) = store();
-        acquire(&conn, "bank", "hand-a", Some(300)).expect("first");
-        let refused = release(&conn, "bank", "hand-b").expect("wrong owner");
+        acquire(&conn, "bank", &Pen::new("hand-a").unwrap(), Some(300)).expect("first");
+        let refused = release(&conn, "bank", &Pen::new("hand-b").unwrap()).expect("wrong owner");
         assert!(!refused.released, "a non-owner cannot release");
         assert_eq!(
             refused.claim.expect("still held").owner,
             "hand-a",
             "and the reply names the holder"
         );
-        let dropped = release(&conn, "bank", "hand-a").expect("owner");
+        let dropped = release(&conn, "bank", &Pen::new("hand-a").unwrap()).expect("owner");
         assert!(dropped.released);
         assert!(get(&conn, "bank").expect("get").is_none(), "gone");
     }
@@ -463,16 +473,24 @@ mod tests {
     #[test]
     fn bad_input_is_refused() {
         let (_dir, conn) = store();
-        assert!(acquire(&conn, "  ", "hand-a", None).is_err());
-        assert!(acquire(&conn, "bank", "", None).is_err());
-        assert!(acquire(&conn, "bank", "hand-a", Some(0)).is_err());
-        assert!(acquire(&conn, "bank", "hand-a", Some(MAX_TTL_SECONDS + 1)).is_err());
+        assert!(acquire(&conn, "  ", &Pen::new("hand-a").unwrap(), None).is_err());
+        assert!(Pen::new("").is_err());
+        assert!(acquire(&conn, "bank", &Pen::new("hand-a").unwrap(), Some(0)).is_err());
+        assert!(
+            acquire(
+                &conn,
+                "bank",
+                &Pen::new("hand-a").unwrap(),
+                Some(MAX_TTL_SECONDS + 1)
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn list_shows_expired_rows() {
         let (_dir, conn) = store();
-        acquire(&conn, "bank", "hand-a", Some(1)).expect("first");
+        acquire(&conn, "bank", &Pen::new("hand-a").unwrap(), Some(1)).expect("first");
         conn.execute(
             "UPDATE claim SET expires_at = datetime('now', '-1 second') WHERE name = 'bank'",
             [],

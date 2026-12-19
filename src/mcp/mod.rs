@@ -564,7 +564,7 @@ pub(crate) fn json_ok(value: serde_json::Value) -> String {
 pub(crate) async fn upvote_sweep(
     server: &MemoryServer,
     reader: crate::store::audience::Reader,
-    keys: Vec<String>,
+    keys: Vec<crate::names::Key>,
 ) -> crate::error::Result<String> {
     if keys.is_empty() {
         return Err(Error::Invalid(
@@ -572,7 +572,7 @@ pub(crate) async fn upvote_sweep(
         ));
     }
     let probe = keys.clone();
-    let visible: Vec<String> = server
+    let visible: Vec<crate::names::Key> = server
         .with_read("memory_upvote", reader, move |s| {
             Ok(probe
                 .into_iter()
@@ -580,7 +580,7 @@ pub(crate) async fn upvote_sweep(
                 .collect::<Vec<_>>())
         })
         .await?;
-    let hidden: Vec<String> = keys
+    let hidden: Vec<crate::names::Key> = keys
         .iter()
         .filter(|k| !visible.iter().any(|v| v == *k))
         .cloned()

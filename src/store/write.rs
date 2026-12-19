@@ -6,6 +6,7 @@ use super::memory::get;
 use super::{Memory, MergeOutcome, Patch};
 use crate::error::{Error, Result};
 use crate::index;
+use crate::names::{Audience, Key, Pen};
 use crate::store::{audience, encode, links, pen, rules, slug, sudo, tags, version};
 
 fn taken_variants(conn: &Connection, base: &str) -> Result<HashSet<String>> {
@@ -18,12 +19,15 @@ fn taken_variants(conn: &Connection, base: &str) -> Result<HashSet<String>> {
     Ok(set)
 }
 
-fn resolve_key(conn: &Connection, mem: &Memory) -> Result<String> {
-    if !mem.key.trim().is_empty() {
-        return Ok(slug::slugify(&mem.key));
+fn resolve_key(conn: &Connection, mem: &Memory) -> Result<Key> {
+    if !mem.key.is_empty() {
+        return Ok(Key::slug(&mem.key));
     }
     let base = slug::slugify(&mem.title);
-    Ok(slug::unique_slug(&base, &taken_variants(conn, &base)?))
+    Ok(Key::slug(&slug::unique_slug(
+        &base,
+        &taken_variants(conn, &base)?,
+    )))
 }
 
 pub(in crate::store) fn write_links(
@@ -46,7 +50,7 @@ pub(in crate::store) fn write_links(
     Ok(())
 }
 
-pub fn add(conn: &Connection, mem: &Memory) -> Result<(i64, String)> {
+pub fn add(conn: &Connection, mem: &Memory) -> Result<(i64, Key)> {
     check_body(&mem.body)?;
     if let Some(stamp) = &mem.keep_until {
         crate::store::clock::canonical(conn, stamp)?;
@@ -76,7 +80,7 @@ fn check_body(body: &str) -> Result<()> {
     Ok(())
 }
 
-fn held_authority(conn: &Connection, caller: &str) -> Result<Vec<i64>> {
+fn held_authority(conn: &Connection, caller: &Pen) -> Result<Vec<i64>> {
     Ok(sudo::reachable(conn, caller)?
         .into_iter()
         .map(|(id, _, _)| id)
@@ -85,8 +89,8 @@ fn held_authority(conn: &Connection, caller: &str) -> Result<Vec<i64>> {
 
 pub(in crate::store) fn may_read_audience(
     conn: &Connection,
-    caller: &str,
-    audience: &str,
+    caller: &Pen,
+    audience: &Audience,
 ) -> Result<bool> {
     let reader = crate::store::audience::Reader::pen(caller)
         .in_tree(conn)
@@ -97,9 +101,9 @@ pub(in crate::store) fn may_read_audience(
 pub(in crate::store) fn may_write(
     conn: &Connection,
     key: &str,
-    caller: Option<&str>,
+    caller: Option<&Pen>,
 ) -> Result<()> {
-    let row: Option<(Option<i64>, String)> = conn
+    let row: Option<(Option<i64>, Audience)> = conn
         .query_row(
             "SELECT owner, audience FROM memory WHERE key = ?1",
             params![key],
@@ -163,7 +167,7 @@ fn add_impl(
     mem: &Memory,
     note: Option<&str>,
     expected: Option<i64>,
-) -> Result<(i64, String, bool, Option<i64>)> {
+) -> Result<(i64, Key, bool, Option<i64>)> {
     let key = resolve_key(conn, mem)?;
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     // Once the deadline passes the key is FREE: an expired-but-unswept row is
@@ -232,7 +236,7 @@ pub(in crate::store) fn guard_protected(
     key: &str,
     was: &[String],
     patch: &Patch,
-    writer: Option<&str>,
+    writer: Option<&Pen>,
 ) -> Result<()> {
     let becomes = patch.tags.as_ref().is_some_and(|t| is_protected(t));
     if !is_protected(was) && !becomes {
@@ -250,7 +254,7 @@ pub(in crate::store) fn guard_protected(
             claim.expires_at, claim.owner
         )));
     }
-    if let Some(writer) = writer.filter(|w| !claim.owner.eq_ignore_ascii_case(w)) {
+    if let Some(writer) = writer.filter(|w| !claim.owner.eq_ignore_ascii_case(w.as_str())) {
         return Err(Error::Invalid(format!(
             "`{key}` is PROTECTED and leased by `{}` until {}; `{writer}` does not hold it.",
             claim.owner, claim.expires_at
@@ -262,7 +266,7 @@ pub(in crate::store) fn guard_protected(
 pub(in crate::store) fn guard_protected_lease(
     conn: &Connection,
     key: &str,
-    writer: Option<&str>,
+    writer: Option<&Pen>,
 ) -> Result<()> {
     let Some(mem) = get(conn, key)? else {
         return Ok(());
@@ -272,7 +276,7 @@ pub(in crate::store) fn guard_protected_lease(
     }
     match crate::store::claim::get(conn, key)? {
         Some(claim) if claim.live => match writer {
-            Some(w) if claim.owner.eq_ignore_ascii_case(w) => Ok(()),
+            Some(w) if claim.owner.eq_ignore_ascii_case(w.as_str()) => Ok(()),
             Some(w) => Err(Error::Invalid(format!(
                 "`{key}` is PROTECTED and leased by `{}` until {}; `{w}` does not hold it. A live lease \
                  held by someone else is not permission to delete.",
@@ -307,7 +311,7 @@ pub fn merge(conn: &Connection, patch: &Patch) -> Result<MergeOutcome> {
         .as_ref()
         .map(|m| m.tags.clone())
         .unwrap_or_default();
-    let writer = patch.acted_by.as_deref();
+    let writer = patch.acted_by.as_ref();
     let ctx = rules::WriteCtx {
         conn,
         patch,
@@ -401,19 +405,19 @@ fn document(ctx: &rules::WriteCtx<'_>) -> Result<(Memory, bool)> {
     let audience = match &patch.audience {
         // An explicit audience is validated as given: `Some("")` is a refusal, not
         // a request for the default public row.
-        Some(spec) => audience::validated(ctx.conn, spec)?,
+        Some(spec) => audience::validated(ctx.conn, spec.as_str())?,
         None => match (patch.private, old) {
-            (None, Some(o)) => audience::validated(ctx.conn, audience::effective(&o.audience))?,
+            (None, Some(o)) => audience::validated(ctx.conn, o.audience.effective())?,
             (private, _) => {
-                let derived = audience::for_write(
+                let derived = Audience::for_write(
                     private == Some(true),
                     patch
                         .acted_by
-                        .as_deref()
-                        .or(patch.asserted_by.as_deref())
-                        .or(old.and_then(|o| o.asserted_by.as_deref())),
+                        .as_ref()
+                        .or(patch.asserted_by.as_ref())
+                        .or(old.and_then(|o| o.asserted_by.as_ref())),
                 )?;
-                audience::validated(ctx.conn, &derived)?
+                audience::validated(ctx.conn, derived.as_str())?
             }
         },
     };
@@ -424,7 +428,7 @@ fn document(ctx: &rules::WriteCtx<'_>) -> Result<(Memory, bool)> {
     };
     Ok((
         Memory {
-            key: ctx.key.to_string(),
+            key: Key::slug(ctx.key),
             title,
             body,
             tags,
@@ -444,7 +448,7 @@ fn document(ctx: &rules::WriteCtx<'_>) -> Result<(Memory, bool)> {
 }
 
 struct Prepared {
-    pub(in crate::store) key: String,
+    pub(in crate::store) key: Key,
     existing: Option<(i64, String, String, Option<String>)>,
     note: Option<String>,
 }
@@ -503,7 +507,7 @@ fn apply(tx: &Connection, mem: &Memory, prepared: &Prepared) -> Result<i64> {
     Ok(id)
 }
 
-fn ensure_pen(conn: &Connection, name: &str) -> Result<i64> {
+fn ensure_pen(conn: &Connection, name: &Pen) -> Result<i64> {
     if let Some(id) = pen::owner(conn, Some(name))? {
         return Ok(id);
     }
@@ -566,7 +570,7 @@ fn insert_row(tx: &Connection, key: &str, mem: &Memory, audience: &str) -> Resul
             mem.origin,
             audience,
             mem.edited_by,
-            match mem.asserted_by.as_deref() {
+            match mem.asserted_by.as_ref() {
                 Some(name) => Some(ensure_pen(tx, name)?),
                 None => None,
             },

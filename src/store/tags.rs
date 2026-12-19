@@ -371,7 +371,7 @@ pub fn merge_tags(
             });
             continue;
         }
-        if let Err(e) = crate::store::may_write(&tx, &key, Some(proven.as_str())) {
+        if let Err(e) = crate::store::may_write(&tx, &key, Some(proven)) {
             refused.push(RefusedRow {
                 owner: owner_name(&tx, &key)?,
                 reason: e.to_string(),
@@ -391,8 +391,7 @@ pub fn merge_tags(
                 tags: Some(after.clone()),
                 ..Default::default()
             };
-            if let Err(e) =
-                crate::store::guard_protected(&tx, &key, &before, &patch, Some(proven.as_str()))
+            if let Err(e) = crate::store::guard_protected(&tx, &key, &before, &patch, Some(proven))
             {
                 refused.push(RefusedRow {
                     owner: owner_name(&tx, &key)?,

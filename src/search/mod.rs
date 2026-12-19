@@ -464,7 +464,7 @@ impl Hydrator<'_> {
         Ok(Some(Hit {
             id: candidate.id,
             via: via(candidate),
-            key: mem.key,
+            key: mem.key.to_string(),
             title: mem.title,
             tags: mem.tags,
             chars,

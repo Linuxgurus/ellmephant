@@ -1,5 +1,6 @@
 use super::Session;
 use crate::error::Result;
+use crate::names::{ChannelKey, Pen};
 use crate::store::channel;
 
 impl Session {
@@ -7,22 +8,22 @@ impl Session {
         channel::channels(&self.conn)
     }
 
-    pub fn channel_unread(&self, pen: &str) -> Result<Vec<channel::Unread>> {
+    pub fn channel_unread(&self, pen: &Pen) -> Result<Vec<channel::Unread>> {
         channel::unread(&self.conn, pen)
     }
 
-    pub fn channel_join(&self, pen: &str, channel: &str) -> Result<()> {
+    pub fn channel_join(&self, pen: &Pen, channel: &ChannelKey) -> Result<()> {
         channel::join(&self.conn, pen, channel)
     }
 
-    pub fn channel_leave(&self, pen: &str, channel: &str) -> Result<()> {
+    pub fn channel_leave(&self, pen: &Pen, channel: &ChannelKey) -> Result<()> {
         channel::leave(&self.conn, pen, channel)
     }
 
     pub fn channel_send(
         &self,
-        pen: &str,
-        channel: &str,
+        pen: &Pen,
+        channel: &ChannelKey,
         body: &str,
         reply_to: Option<i64>,
     ) -> Result<channel::Message> {
@@ -31,21 +32,21 @@ impl Session {
 
     pub fn channel_present(
         &self,
-        pen: &str,
+        pen: &Pen,
         boundary: Option<&str>,
         turn_id: Option<&str>,
     ) -> Result<usize> {
         channel::present_with_turn(&self.conn, pen, boundary, turn_id)
     }
 
-    pub fn channel_invite(&self, actor: &str, pen: &str, channel: &str) -> Result<()> {
+    pub fn channel_invite(&self, actor: &Pen, pen: &Pen, channel: &ChannelKey) -> Result<()> {
         channel::invite(&self.conn, actor, pen, channel)
     }
 
     pub fn channel_fetch(
         &self,
-        pen: &str,
-        channel: Option<&str>,
+        pen: &Pen,
+        channel: Option<&ChannelKey>,
         limit: i64,
     ) -> Result<Vec<channel::Message>> {
         channel::fetch(&self.conn, pen, channel, limit)
@@ -53,8 +54,8 @@ impl Session {
 
     pub fn channel_create(
         &self,
-        pen: &str,
-        key: &str,
+        pen: &Pen,
+        key: &ChannelKey,
         title: &str,
         members: &str,
         gate: &str,
@@ -64,8 +65,8 @@ impl Session {
 
     pub fn channel_set_gate(
         &self,
-        pen: &str,
-        channel: &str,
+        pen: &Pen,
+        channel: &ChannelKey,
         gate: &str,
     ) -> Result<channel::Channel> {
         channel::set_gate(&self.conn, pen, channel, gate)
@@ -73,32 +74,32 @@ impl Session {
 
     pub fn channel_set_retention(
         &self,
-        pen: &str,
-        channel: &str,
+        pen: &Pen,
+        channel: &ChannelKey,
         keep_secs: i64,
     ) -> Result<channel::Channel> {
         channel::set_retention(&self.conn, pen, channel, keep_secs)
     }
 
-    pub fn channel_prune(&self, only: Option<&str>) -> Result<Vec<channel::Pruned>> {
+    pub fn channel_prune(&self, only: Option<&ChannelKey>) -> Result<Vec<channel::Pruned>> {
         channel::prune(&self.conn, only, None)
     }
 
-    pub fn channel_events(&self, channel: &str) -> Result<Vec<channel::Event>> {
+    pub fn channel_events(&self, channel: &ChannelKey) -> Result<Vec<channel::Event>> {
         channel::events(&self.conn, channel)
     }
 
-    pub fn channel_members(&self, channel: &str) -> Result<Vec<channel::Member>> {
+    pub fn channel_members(&self, channel: &ChannelKey) -> Result<Vec<channel::Member>> {
         channel::members(&self.conn, channel)
     }
 
-    pub fn channel_head(&self, pen: &str) -> Result<i64> {
+    pub fn channel_head(&self, pen: &Pen) -> Result<i64> {
         channel::head(&self.conn, pen)
     }
 
     pub fn channel_since(
         &self,
-        pen: &str,
+        pen: &Pen,
         after_seq: i64,
         limit: i64,
     ) -> Result<Vec<channel::Message>> {
@@ -107,18 +108,18 @@ impl Session {
 
     pub fn channel_history(
         &self,
-        channel: &str,
+        channel: &ChannelKey,
         since: i64,
         limit: i64,
     ) -> Result<Vec<channel::Message>> {
         channel::history(&self.conn, channel, since, limit)
     }
 
-    pub fn channel_gate(&self, pen: &str, class: channel::Class) -> Result<()> {
+    pub fn channel_gate(&self, pen: &Pen, class: channel::Class) -> Result<()> {
         channel::gate(&self.conn, pen, class)
     }
 
-    pub fn channel_breach(&self, pen: &str) -> Result<Option<channel::Breach>> {
+    pub fn channel_breach(&self, pen: &Pen) -> Result<Option<channel::Breach>> {
         channel::breach(&self.conn, pen)
     }
 }

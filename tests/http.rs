@@ -1,3 +1,5 @@
+use ellmephant::names::Key;
+use ellmephant::names::{ChannelKey, Pen};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -241,7 +243,9 @@ async fn a_drained_queue_reports_empty() {
 
     let stand_in = session(dir.path());
     assert!(
-        stand_in.encode_document("zz-drained").expect("embed"),
+        stand_in
+            .encode_document(&Key::new("zz-drained").unwrap())
+            .expect("embed"),
         "there was a job to do"
     );
     drop(stand_in);
@@ -2334,7 +2338,7 @@ fn identity_fixture(paths: &Paths) {
             [name],
         )
         .unwrap();
-        if ellmephant::store::credential::verify(&conn, name, secret)
+        if ellmephant::store::credential::verify(&conn, &Pen::new(name).unwrap(), secret)
             .unwrap()
             .is_none()
         {
@@ -2401,7 +2405,13 @@ async fn the_http_write_accepts_an_as_claim_but_only_with_a_live_lend() {
 
     {
         let conn = ellmephant::db::open(&paths).unwrap();
-        ellmephant::store::sudo::lend(&conn, "http-as-tester", "http-as-tester/f-1", 60).unwrap();
+        ellmephant::store::sudo::lend(
+            &conn,
+            &Pen::new("http-as-tester").unwrap(),
+            &Pen::new("http-as-tester/f-1").unwrap(),
+            60,
+        )
+        .unwrap();
     }
     let (status, body) = post(json!({
         "key": "finger-note", "title": "Finger note", "body": "b",
@@ -2465,7 +2475,14 @@ async fn the_sudo_verbs_are_on_the_door() {
 
     {
         let conn = ellmephant::db::open(&Paths::from_root(dir.path())).unwrap();
-        ellmephant::store::sudo::grant(&conn, "estate", "tester", 600, "test").unwrap();
+        ellmephant::store::sudo::grant(
+            &conn,
+            &Pen::new("estate").unwrap(),
+            &Pen::new("tester").unwrap(),
+            600,
+            "test",
+        )
+        .unwrap();
     }
 
     let borrowed = tool(
@@ -2682,19 +2699,33 @@ async fn a_pen_behind_a_gated_channel_cannot_change_the_record() {
              INSERT OR IGNORE INTO pen (name, kind) VALUES ('james', 'self');",
         )
         .unwrap();
-        ellmephant::store::channel::invite(&conn, "james", "http-as-gated", "ops_team").unwrap();
-        ellmephant::store::channel::invite(&conn, "james", "james", "ops_team").unwrap();
+        ellmephant::store::channel::invite(
+            &conn,
+            &Pen::new("james").unwrap(),
+            &Pen::new("http-as-gated").unwrap(),
+            &ChannelKey::new("ops_team").unwrap(),
+        )
+        .unwrap();
+        ellmephant::store::channel::invite(
+            &conn,
+            &Pen::new("james").unwrap(),
+            &Pen::new("james").unwrap(),
+            &ChannelKey::new("ops_team").unwrap(),
+        )
+        .unwrap();
         let m = ellmephant::store::channel::send(
             &conn,
-            "james",
-            "ops_team",
+            &Pen::new("james").unwrap(),
+            &ChannelKey::new("ops_team").unwrap(),
             "the cluster is on fire",
             None,
         )
         .expect("send");
         seq = m.seq;
-        ellmephant::store::channel::present(&conn, "http-as-gated", None).unwrap();
-        ellmephant::store::channel::present(&conn, "http-as-gated", None).unwrap();
+        ellmephant::store::channel::present(&conn, &Pen::new("http-as-gated").unwrap(), None)
+            .unwrap();
+        ellmephant::store::channel::present(&conn, &Pen::new("http-as-gated").unwrap(), None)
+            .unwrap();
         conn.execute(
             "UPDATE channel_delivery SET presented_at = datetime('now','-5 minutes')
               WHERE seq = ?1 AND pen_id = (SELECT id FROM pen WHERE name = 'http-as-gated')",
@@ -2734,7 +2765,9 @@ async fn a_pen_behind_a_gated_channel_cannot_change_the_record() {
 
     {
         let conn = ellmephant::db::open(&paths).unwrap();
-        let heard = ellmephant::store::channel::fetch(&conn, "http-as-gated", None, 50).unwrap();
+        let heard =
+            ellmephant::store::channel::fetch(&conn, &Pen::new("http-as-gated").unwrap(), None, 50)
+                .unwrap();
         assert_eq!(heard.len(), 1, "one message was waiting");
         assert!(heard[0].body.contains("on fire"));
     }
@@ -2779,18 +2812,37 @@ async fn the_gate_gives_the_same_verdict_on_both_doors() {
         )
         .unwrap();
         use ellmephant::store::channel as ch;
-        ch::invite(&conn, "james", "http-as-gated", "ops_team").unwrap();
-        ch::invite(&conn, "james", "james", "ops_team").unwrap();
-        let m = ch::send(&conn, "james", "ops_team", "the cluster is on fire", None).unwrap();
-        ch::present(&conn, "http-as-gated", None).unwrap();
-        ch::present(&conn, "http-as-gated", None).unwrap();
+        ch::invite(
+            &conn,
+            &Pen::new("james").unwrap(),
+            &Pen::new("http-as-gated").unwrap(),
+            &ChannelKey::new("ops_team").unwrap(),
+        )
+        .unwrap();
+        ch::invite(
+            &conn,
+            &Pen::new("james").unwrap(),
+            &Pen::new("james").unwrap(),
+            &ChannelKey::new("ops_team").unwrap(),
+        )
+        .unwrap();
+        let m = ch::send(
+            &conn,
+            &Pen::new("james").unwrap(),
+            &ChannelKey::new("ops_team").unwrap(),
+            "the cluster is on fire",
+            None,
+        )
+        .unwrap();
+        ch::present(&conn, &Pen::new("http-as-gated").unwrap(), None).unwrap();
+        ch::present(&conn, &Pen::new("http-as-gated").unwrap(), None).unwrap();
         conn.execute(
             "UPDATE channel_delivery SET presented_at = datetime('now','-5 minutes')
               WHERE seq = ?1 AND pen_id = (SELECT id FROM pen WHERE name='http-as-gated')",
             [m.seq],
         )
         .unwrap();
-        let b = ch::breach(&conn, "http-as-gated").unwrap();
+        let b = ch::breach(&conn, &Pen::new("http-as-gated").unwrap()).unwrap();
         assert!(b.is_some(), "the fixture must actually gate the pen: {b:?}");
     }
 
@@ -2844,7 +2896,8 @@ async fn the_gate_gives_the_same_verdict_on_both_doors() {
     {
         let paths = Paths::from_root(dir.path());
         let conn = ellmephant::db::open(&paths).unwrap();
-        ellmephant::store::channel::fetch(&conn, "http-as-gated", None, 50).unwrap();
+        ellmephant::store::channel::fetch(&conn, &Pen::new("http-as-gated").unwrap(), None, 50)
+            .unwrap();
     }
     let mcp_after = tool(
         service.peer(),
@@ -2887,18 +2940,32 @@ async fn a_locked_pen_may_rebuild_but_may_not_prune() {
              INSERT OR IGNORE INTO pen (name, kind) VALUES ('james', 'self');",
         )
         .unwrap();
-        ellmephant::store::channel::invite(&conn, "james", "http-as-gated", "ops_team").unwrap();
-        ellmephant::store::channel::invite(&conn, "james", "james", "ops_team").unwrap();
+        ellmephant::store::channel::invite(
+            &conn,
+            &Pen::new("james").unwrap(),
+            &Pen::new("http-as-gated").unwrap(),
+            &ChannelKey::new("ops_team").unwrap(),
+        )
+        .unwrap();
+        ellmephant::store::channel::invite(
+            &conn,
+            &Pen::new("james").unwrap(),
+            &Pen::new("james").unwrap(),
+            &ChannelKey::new("ops_team").unwrap(),
+        )
+        .unwrap();
         ellmephant::store::channel::send(
             &conn,
-            "james",
-            "ops_team",
+            &Pen::new("james").unwrap(),
+            &ChannelKey::new("ops_team").unwrap(),
             "the cluster is on fire",
             None,
         )
         .expect("send");
-        ellmephant::store::channel::present(&conn, "http-as-gated", None).unwrap();
-        ellmephant::store::channel::present(&conn, "http-as-gated", None).unwrap();
+        ellmephant::store::channel::present(&conn, &Pen::new("http-as-gated").unwrap(), None)
+            .unwrap();
+        ellmephant::store::channel::present(&conn, &Pen::new("http-as-gated").unwrap(), None)
+            .unwrap();
         conn.execute(
             "UPDATE channel_delivery SET presented_at = datetime('now','-5 minutes')
               WHERE pen_id = (SELECT id FROM pen WHERE name = 'http-as-gated')",
@@ -2975,7 +3042,8 @@ async fn pen_rotate_returns_a_new_secret_and_the_old_one_dies() {
             [],
         )
         .unwrap();
-        ellmephant::store::credential::issue(&conn, "rotate-tester", None).unwrap()
+        ellmephant::store::credential::issue(&conn, &Pen::new("rotate-tester").unwrap(), None)
+            .unwrap()
     };
 
     let res = app

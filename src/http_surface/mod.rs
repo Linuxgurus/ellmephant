@@ -231,10 +231,14 @@ fn memory_patch_text(text: &str) -> Result<(store::Patch, Option<String>), Strin
     let Some(key) = fm.key else {
         return Err("missing `Key:` front-matter field".to_string());
     };
+    let audience = fm
+        .audience
+        .map(|a| crate::names::Audience::new(&a).map_err(|e| e.to_string()))
+        .transpose()?;
     Ok((
         store::Patch {
             acted_by: None,
-            key: Some(key),
+            key: Some(crate::names::Key::slug(&key)),
             title: fm.title,
             body: Some(fm.body),
             source: fm.source,
@@ -242,7 +246,7 @@ fn memory_patch_text(text: &str) -> Result<(store::Patch, Option<String>), Strin
             origin: fm.origin,
             tags: fm.tags,
             private: fm.private,
-            audience: fm.audience,
+            audience,
             keep_until: fm.keep_until,
             from_record: fm.from_record,
             version_note: fm.version_note,
@@ -275,10 +279,14 @@ struct MemoryJson {
 fn memory_patch_json(bytes: &[u8]) -> Result<(store::Patch, Option<String>), String> {
     let m: MemoryJson = serde_json::from_slice(bytes).map_err(|e| format!("bad JSON: {e}"))?;
     let as_pen = m.as_pen;
+    let audience = m
+        .audience
+        .map(|a| crate::names::Audience::new(&a).map_err(|e| e.to_string()))
+        .transpose()?;
     Ok((
         store::Patch {
             acted_by: None,
-            key: m.key,
+            key: m.key.map(|k| crate::names::Key::slug(&k)),
             title: m.title,
             body: m.body,
             source: m.source,
@@ -286,7 +294,7 @@ fn memory_patch_json(bytes: &[u8]) -> Result<(store::Patch, Option<String>), Str
             origin: m.origin,
             tags: m.tags,
             private: m.private,
-            audience: m.audience,
+            audience,
             keep_until: m.keep_until,
             from_record: m.from_record,
             version_note: m.version_note,
@@ -406,10 +414,10 @@ impl axum::extract::FromRequestParts<HttpState> for crate::identity::Caller {
     }
 }
 
-fn proven_pen(caller: &crate::identity::Caller, json: bool) -> ApiResult<String> {
+fn proven_pen(caller: &crate::identity::Caller, json: bool) -> ApiResult<crate::names::Pen> {
     caller
         .pen_or("refused: this needs a proven pen — send `X-Stet-From` and `X-Stet-Auth`")
-        .map(ToString::to_string)
+        .cloned()
         .map_err(|r| refusal_response(json, r, StatusCode::UNAUTHORIZED))
 }
 

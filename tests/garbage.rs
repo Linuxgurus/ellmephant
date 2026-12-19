@@ -13,12 +13,17 @@ use rusqlite::{Connection, params};
 const DIM: usize = 64;
 
 fn memory(key: &str, body: &str, tags: &[&str], audience: &str) -> Memory {
+    let audience = if audience.is_empty() {
+        ellmephant::names::Audience::public()
+    } else {
+        TryInto::<ellmephant::names::Audience>::try_into(audience.to_string()).unwrap()
+    };
     Memory {
-        key: key.to_string(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
         title: key.to_string(),
         body: body.to_string(),
         tags: tags.iter().map(|s| s.to_string()).collect(),
-        audience: audience.to_string(),
+        audience,
         ..Default::default()
     }
 }
@@ -240,12 +245,12 @@ fn scope_is_the_callers_reader() {
         &embedder,
         &ellmephant::store::Patch {
             keep_until: None,
-            key: Some("stets-note".into()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("stets-note").unwrap()),
             title: Some("hers".into()),
             body: Some("hers".into()),
             tags: Some(vec!["t".into()]),
-            acted_by: Some("stet".into()),
-            asserted_by: Some("stet".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
             private: Some(true),
             ..Default::default()
         },
@@ -253,9 +258,19 @@ fn scope_is_the_callers_reader() {
     .unwrap();
     age(&conn, "stets-note", 60);
 
-    let owner = garbage::find_seen(&conn, &Reader::pen("stet"), &Args::default()).unwrap();
+    let owner = garbage::find_seen(
+        &conn,
+        &Reader::pen(&ellmephant::names::Pen::new("stet").unwrap()),
+        &Args::default(),
+    )
+    .unwrap();
     assert_eq!(owner.total, 1);
-    let other = garbage::find_seen(&conn, &Reader::pen("james"), &Args::default()).unwrap();
+    let other = garbage::find_seen(
+        &conn,
+        &Reader::pen(&ellmephant::names::Pen::new("james").unwrap()),
+        &Args::default(),
+    )
+    .unwrap();
     assert_eq!(
         other.total, 0,
         "another pen's private row is absent, not counted"
@@ -305,7 +320,7 @@ fn a_hidden_citer_does_not_count_toward_a_visible_rows_degree() {
         &memory("mine", "a public fact", &["t"], ""),
     );
     let mut hidden = memory("hidden", "hers alone", &["t"], "pen:stet");
-    hidden.asserted_by = Some("stet".into());
+    hidden.asserted_by = Some(ellmephant::names::Pen::new("stet").unwrap());
     add(&conn, &embedder, &hidden);
     add(
         &conn,
@@ -314,11 +329,16 @@ fn a_hidden_citer_does_not_count_toward_a_visible_rows_degree() {
     );
     for key in ["p1", "p2", "p3"] {
         let mut citer = memory(key, "see [[mine]]", &["t"], "pen:stet");
-        citer.asserted_by = Some("stet".into());
+        citer.asserted_by = Some(ellmephant::names::Pen::new("stet").unwrap());
         add(&conn, &embedder, &citer);
     }
 
-    let james = garbage::find_seen(&conn, &Reader::pen("james"), &Args::default()).unwrap();
+    let james = garbage::find_seen(
+        &conn,
+        &Reader::pen(&ellmephant::names::Pen::new("james").unwrap()),
+        &Args::default(),
+    )
+    .unwrap();
     let mine = find(&james, "mine");
     assert_eq!(
         mine.evidence.as_ref().unwrap().in_links,
@@ -339,7 +359,12 @@ fn a_hidden_citer_does_not_count_toward_a_visible_rows_degree() {
         include_protected: true,
         ..Args::default()
     };
-    let stet = garbage::find_seen(&conn, &Reader::pen("stet"), &args).unwrap();
+    let stet = garbage::find_seen(
+        &conn,
+        &Reader::pen(&ellmephant::names::Pen::new("stet").unwrap()),
+        &args,
+    )
+    .unwrap();
     assert_eq!(find(&stet, "mine").evidence.as_ref().unwrap().in_links, 3);
     assert_eq!(find(&stet, "citer").evidence.as_ref().unwrap().out_links, 1);
 }

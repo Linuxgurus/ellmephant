@@ -22,7 +22,7 @@ impl MemoryServer {
     ) -> std::result::Result<String, String> {
         let pen = caller_of(&ctx, self.declared.as_deref(), &self.paths)
             .proven()
-            .map(ToString::to_string);
+            .cloned();
         let caller = pen.clone();
         let out = self
             .with_read(
@@ -30,11 +30,11 @@ impl MemoryServer {
                 reader_of(&ctx, self.declared.as_deref(), &self.paths),
                 move |s| {
                     let channels = s.channels()?;
-                    let unread = match caller.as_deref() {
+                    let unread = match caller.as_ref() {
                         Some(p) => s.channel_unread(p)?,
                         None => Vec::new(),
                     };
-                    let breach = match caller.as_deref() {
+                    let breach = match caller.as_ref() {
                         Some(p) => s.channel_breach(p)?,
                         None => None,
                     };
@@ -74,7 +74,8 @@ impl MemoryServer {
             body,
             reply_to,
         } = p;
-        let (who, chan) = (pen.clone(), channel.clone());
+        let chan = crate::names::ChannelKey::new(&channel).map_err(|e| e.to_string())?;
+        let who = pen.clone();
         let msg = self
             .with_store("channel_send", move |s| {
                 s.channel_send(&who, &chan, &body, reply_to)
@@ -106,7 +107,8 @@ impl MemoryServer {
             since,
             limit,
         } = p;
-        let (chan, since, limit) = (channel.clone(), since.unwrap_or(0), limit.unwrap_or(50));
+        let chan = crate::names::ChannelKey::new(&channel).map_err(|e| e.to_string())?;
+        let (since, limit) = (since.unwrap_or(0), limit.unwrap_or(50));
         let rows = self
             .with_read(
                 "channel_history",
@@ -136,10 +138,15 @@ impl MemoryServer {
     ) -> std::result::Result<String, String> {
         let pen = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
         let ChannelFetchParams { channel, limit } = p;
-        let (who, chan, limit) = (pen.clone(), channel.clone(), limit.unwrap_or(50));
+        let chan = channel
+            .as_deref()
+            .map(crate::names::ChannelKey::new)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        let (who, limit) = (pen.clone(), limit.unwrap_or(50));
         let rows = self
             .with_store("channel_fetch", move |s| {
-                s.channel_fetch(&who, chan.as_deref(), limit)
+                s.channel_fetch(&who, chan.as_ref(), limit)
             })
             .await?;
         tracing::info!(tool = "channel_fetch", pen = %pen, fetched = rows.len(), "channel messages fetched");
@@ -196,11 +203,10 @@ impl MemoryServer {
     ) -> std::result::Result<String, String> {
         let pen = caller_of(&ctx, self.declared.as_deref(), &self.paths)
             .proven()
-            .map(ToString::to_string);
-        if pen.is_none() {
+            .cloned();
+        let Some(who) = pen else {
             return Ok(serde_json::json!({ "breach": null, "proven": false }).to_string());
-        }
-        let who = pen.clone().unwrap_or_default();
+        };
         let found = self
             .with_read(
                 "channel_breach",
@@ -230,7 +236,8 @@ impl MemoryServer {
     ) -> std::result::Result<String, String> {
         let pen = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
         let channel = p.channel;
-        let (who, chan) = (pen.clone(), channel.clone());
+        let chan = crate::names::ChannelKey::new(&channel).map_err(|e| e.to_string())?;
+        let who = pen.clone();
         self.with_store("channel_join", move |s| s.channel_join(&who, &chan))
             .await?;
         Ok(serde_json::json!({ "pen": pen, "channel": channel, "member": true }).to_string())
@@ -253,7 +260,9 @@ impl MemoryServer {
         Parameters(p): Parameters<ChannelInviteParams>,
     ) -> std::result::Result<String, String> {
         let actor = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        let (who, guest, chan) = (actor.clone(), p.pen.clone(), p.channel.clone());
+        let guest = crate::names::Pen::new(&p.pen).map_err(|e| e.to_string())?;
+        let chan = crate::names::ChannelKey::new(&p.channel).map_err(|e| e.to_string())?;
+        let who = actor.clone();
         self.with_store("channel_invite", move |s| {
             s.channel_invite(&who, &guest, &chan)
         })
@@ -282,7 +291,8 @@ impl MemoryServer {
     ) -> std::result::Result<String, String> {
         let pen = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
         let channel = p.channel;
-        let (who, chan) = (pen.clone(), channel.clone());
+        let chan = crate::names::ChannelKey::new(&channel).map_err(|e| e.to_string())?;
+        let who = pen.clone();
         self.with_store("channel_leave", move |s| s.channel_leave(&who, &chan))
             .await?;
         Ok(serde_json::json!({ "pen": pen, "channel": channel, "member": false }).to_string())
@@ -359,7 +369,7 @@ impl MemoryServer {
     ) -> std::result::Result<String, String> {
         pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
         let channel = p.channel;
-        let key = channel.clone();
+        let key = crate::names::ChannelKey::new(&channel).map_err(|e| e.to_string())?;
         let rows = self
             .with_read(
                 "channel_members",
@@ -388,7 +398,8 @@ impl MemoryServer {
         Parameters(p): Parameters<ChannelCreateParams>,
     ) -> std::result::Result<String, String> {
         let pen = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        let (who, key, title) = (pen.clone(), p.channel.clone(), p.title.clone());
+        let key = crate::names::ChannelKey::new(&p.channel).map_err(|e| e.to_string())?;
+        let (who, title) = (pen.clone(), p.title.clone());
         let members = p.members.unwrap_or_else(|| "open".to_string());
         let gate = p.gate.unwrap_or_else(|| "none".to_string());
         let made = self
@@ -417,7 +428,8 @@ impl MemoryServer {
         Parameters(p): Parameters<ChannelGateParams>,
     ) -> std::result::Result<String, String> {
         let pen = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        let (who, chan, gate) = (pen.clone(), p.channel.clone(), p.gate.clone());
+        let chan = crate::names::ChannelKey::new(&p.channel).map_err(|e| e.to_string())?;
+        let (who, gate) = (pen.clone(), p.gate.clone());
         let row = self
             .with_store("channel_set_gate", move |s| {
                 s.channel_set_gate(&who, &chan, &gate)
@@ -445,7 +457,7 @@ impl MemoryServer {
     ) -> std::result::Result<String, String> {
         pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
         let channel = p.channel;
-        let key = channel.clone();
+        let key = crate::names::ChannelKey::new(&channel).map_err(|e| e.to_string())?;
         let rows = self
             .with_read(
                 "channel_events",
@@ -474,7 +486,8 @@ impl MemoryServer {
         Parameters(p): Parameters<ChannelRetentionParams>,
     ) -> std::result::Result<String, String> {
         let pen = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        let (who, chan, keep) = (pen.clone(), p.channel.clone(), p.keep_secs);
+        let chan = crate::names::ChannelKey::new(&p.channel).map_err(|e| e.to_string())?;
+        let (who, keep) = (pen.clone(), p.keep_secs);
         let row = self
             .with_store("channel_set_retention", move |s| {
                 s.channel_set_retention(&who, &chan, keep)
@@ -500,12 +513,16 @@ impl MemoryServer {
         ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<ChannelPruneParams>,
     ) -> std::result::Result<String, String> {
-        let who = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        let pen = crate::names::Pen::new(&who).map_err(|e| e.to_string())?;
-        let only = p.channel;
+        let pen = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
+        let only = p
+            .channel
+            .as_deref()
+            .map(crate::names::ChannelKey::new)
+            .transpose()
+            .map_err(|e| e.to_string())?;
         let rows = self
             .with_store("channel_prune", move |s| {
-                crate::ops::channel_prune(s, &pen, only.as_deref())
+                crate::ops::channel_prune(s, &pen, only.as_ref())
             })
             .await?;
         let total: usize = rows.iter().map(|r| r.emptied).sum();

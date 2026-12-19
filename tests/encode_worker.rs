@@ -1,4 +1,5 @@
 #![cfg(feature = "encoder")]
+use ellmephant::names::Key;
 
 mod common;
 
@@ -61,7 +62,7 @@ impl Embedder for Gate {
 fn patch(key: &str, body: &str) -> Patch {
     Patch {
         keep_until: None,
-        key: Some(key.to_string()),
+        key: Some(TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap()),
         title: Some(key.to_string()),
         body: Some(body.to_string()),
         ..Default::default()
@@ -70,7 +71,7 @@ fn patch(key: &str, body: &str) -> Patch {
 
 fn memory(key: &str, body: &str) -> ellmephant::store::Memory {
     ellmephant::store::Memory {
-        key: key.to_string(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
         title: key.to_string(),
         body: body.to_string(),
         ..Default::default()
@@ -480,7 +481,7 @@ fn a_deleted_key_leaves_no_queue_entry() {
     ellmephant::store::add(&conn, &memory("kept", "still owed a vector")).expect("write");
     assert_eq!(queued(&conn), ["memory:gone", "memory:kept"]);
 
-    assert!(ellmephant::store::delete(&conn, "gone", None).expect("delete"));
+    assert!(ellmephant::store::delete(&conn, &Key::new("gone").unwrap(), None).expect("delete"));
     assert_eq!(
         queued(&conn),
         ["memory:kept"],
@@ -491,7 +492,13 @@ fn a_deleted_key_leaves_no_queue_entry() {
     ellmephant::store::add(&conn, &memory("new", "survivor, now carrying: deleted"))
         .expect("write");
     assert_eq!(queued(&conn), ["memory:kept", "memory:new", "memory:old"]);
-    ellmephant::store::links::merge_into(&conn, "old", "new", None).expect("merge");
+    ellmephant::store::links::merge_into(
+        &conn,
+        &Key::new("old").unwrap(),
+        &Key::new("new").unwrap(),
+        None,
+    )
+    .expect("merge");
     assert_eq!(
         queued(&conn),
         ["memory:kept", "memory:new"],

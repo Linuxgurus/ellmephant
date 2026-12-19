@@ -9,7 +9,7 @@ const DIM: usize = 8;
 
 fn memory(key: &str, body: &str) -> Memory {
     Memory {
-        key: key.into(),
+        key: TryInto::<ellmephant::names::Key>::try_into(key).unwrap(),
         title: format!("Title {key}"),
         body: body.into(),
         ..Default::default()

@@ -215,8 +215,10 @@ pub async fn config_define(
     };
     let key = body_str(&doc, "key", json)?;
     let value = body_str(&doc, "value", json)?;
-    let set_audience = body_str(&doc, "set_audience", json)?;
-    let read_audience = body_str(&doc, "read_audience", json)?;
+    let set_audience = crate::names::Audience::new(&body_str(&doc, "set_audience", json)?)
+        .map_err(|e| ApiError::bad(json, e.to_string()))?;
+    let read_audience = crate::names::Audience::new(&body_str(&doc, "read_audience", json)?)
+        .map_err(|e| ApiError::bad(json, e.to_string()))?;
     let source = body_str(&doc, "source", json)?;
     let log_key = key.clone();
     match server

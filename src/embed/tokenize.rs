@@ -16,7 +16,7 @@ impl Default for BatchConfig {
     fn default() -> Self {
         Self {
             padding: PaddingSide::Left,
-            max_len: 8192,
+            max_len: 512,
         }
     }
 }

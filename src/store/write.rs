@@ -67,7 +67,7 @@ pub fn add(conn: &Connection, mem: &Memory) -> Result<(i64, Key)> {
     Ok((id, key))
 }
 
-pub const MAX_BODY_CHARS: usize = 16_384;
+pub const MAX_BODY_CHARS: usize = 4_000;
 
 fn check_body(body: &str) -> Result<()> {
     let len = body.chars().count();

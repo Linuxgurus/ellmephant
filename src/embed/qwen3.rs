@@ -26,6 +26,24 @@ impl<'a> Options<'a> {
 #[cfg(feature = "encoder")]
 pub use real::Qwen3Embedder;
 
+fn chunk_ranges(len: usize, window: usize, overlap: usize) -> Vec<(usize, usize)> {
+    if window == 0 || len <= window {
+        return vec![(0, len)];
+    }
+    let stride = window.saturating_sub(overlap).max(1);
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    loop {
+        let end = (start + window).min(len);
+        ranges.push((start, end));
+        if end == len {
+            break;
+        }
+        start += stride;
+    }
+    ranges
+}
+
 #[cfg(not(feature = "encoder"))]
 pub use stub::Qwen3Embedder;
 #[cfg(feature = "encoder")]
@@ -38,7 +56,7 @@ mod real {
     use candle_nn::var_builder::SimpleBackend;
     use candle_nn::{Init, VarBuilder};
     use candle_transformers::models::qwen3;
-    use tokenizers::{Tokenizer, TruncationDirection, TruncationParams, TruncationStrategy};
+    use tokenizers::Tokenizer;
 
     use super::Options;
     use crate::config::DEFAULT_INSTRUCTION;
@@ -130,7 +148,10 @@ mod real {
         model_id: String,
         instruction: String,
         dim: usize,
+        max_len: usize,
     }
+
+    const CHUNK_OVERLAP: usize = 64;
 
     impl Qwen3Embedder {
         pub fn load(dir: &Path, opts: &Options<'_>) -> Result<Self> {
@@ -171,16 +192,8 @@ mod real {
             let model = qwen3::Model::new(&config, vb).map_err(|e| candle(e, "build qwen3"))?;
 
             let tokenizer_path = dir.join("tokenizer.json");
-            let mut tokenizer = Tokenizer::from_file(&tokenizer_path)
+            let tokenizer = Tokenizer::from_file(&tokenizer_path)
                 .map_err(|e| Error::Model(format!("load {}: {e}", tokenizer_path.display())))?;
-            tokenizer
-                .with_truncation(Some(TruncationParams {
-                    max_length: opts.max_len,
-                    strategy: TruncationStrategy::LongestFirst,
-                    stride: 0,
-                    direction: TruncationDirection::Right,
-                }))
-                .map_err(|e| Error::Model(format!("configure truncation: {e}")))?;
 
             let instruction = if opts.instruction.trim().is_empty() {
                 DEFAULT_INSTRUCTION.to_string()
@@ -195,16 +208,16 @@ mod real {
                 model_id: opts.model_id.to_string(),
                 instruction,
                 dim: opts.dim,
+                max_len: opts.max_len,
             })
         }
 
-        fn forward_one(&self, text: &str) -> Result<Vec<f32>> {
-            let ids = tokenize::encode(&self.tokenizer, text)?;
+        fn forward_ids(&self, ids: &[u32]) -> Result<Vec<f32>> {
             let len = ids.len();
             if len == 0 {
                 return Err(Error::Config("empty tokenization".into()));
             }
-            let input = Tensor::from_vec(ids, (1, len), &self.device)
+            let input = Tensor::from_vec(ids.to_vec(), (1, len), &self.device)
                 .map_err(|e| candle(e, "input tensor"))?;
 
             let mut model = self.model.clone();
@@ -230,6 +243,34 @@ mod real {
             Ok(vector)
         }
 
+        fn embed_text(&self, text: &str) -> Result<Vec<f32>> {
+            let ids = tokenize::encode(&self.tokenizer, text)?;
+            if ids.is_empty() {
+                return Err(Error::Config("empty tokenization".into()));
+            }
+            let ranges = super::chunk_ranges(ids.len(), self.max_len, CHUNK_OVERLAP);
+            if ranges.len() == 1 {
+                return self.forward_ids(&ids);
+            }
+            let mut sum = vec![0.0f32; self.dim];
+            let mut weight_total = 0.0f32;
+            for (start, end) in ranges {
+                let vector = self.forward_ids(&ids[start..end])?;
+                let weight = (end - start) as f32;
+                for (acc, value) in sum.iter_mut().zip(vector) {
+                    *acc += value * weight;
+                }
+                weight_total += weight;
+            }
+            if weight_total > 0.0 {
+                for value in &mut sum {
+                    *value /= weight_total;
+                }
+            }
+            l2_normalize(&mut sum);
+            Ok(sum)
+        }
+
         pub fn instruction(&self) -> &str {
             &self.instruction
         }
@@ -245,7 +286,7 @@ mod real {
         }
 
         fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-            texts.iter().map(|t| self.forward_one(t)).collect()
+            texts.iter().map(|t| self.embed_text(t)).collect()
         }
 
         fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
@@ -254,7 +295,7 @@ mod real {
             } else {
                 format!("Instruct: {}\nQuery: {text}", self.instruction)
             };
-            self.forward_one(&prefixed)
+            self.embed_text(&prefixed)
         }
     }
 }
@@ -298,5 +339,27 @@ mod stub {
                 "built without the `encoder` feature (rebuild with `--features encoder`)",
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::chunk_ranges;
+
+    #[test]
+    fn short_documents_are_one_chunk() {
+        assert_eq!(chunk_ranges(10, 512, 64), vec![(0, 10)]);
+        assert_eq!(chunk_ranges(512, 512, 64), vec![(0, 512)]);
+    }
+
+    #[test]
+    fn long_documents_cover_the_tail_with_overlap() {
+        let ranges = chunk_ranges(1200, 512, 64);
+        assert_eq!(ranges, vec![(0, 512), (448, 960), (896, 1200)]);
+    }
+
+    #[test]
+    fn a_window_overlapped_fully_still_advances() {
+        assert_eq!(chunk_ranges(3, 2, 2), vec![(0, 2), (1, 3)]);
     }
 }

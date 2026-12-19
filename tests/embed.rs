@@ -2,13 +2,13 @@ use ellmephant::embed::qwen3::Options;
 use ellmephant::embed::{Embedder, HashEmbedder};
 
 #[test]
-fn options_default_to_the_documented_model_and_length() {
+fn options_default_to_the_documented_model_and_chunk_length() {
     let opts = Options::new(1024, "cpu", "bf16", "");
     assert_eq!(opts.model_id, ellmephant::embed::qwen3::MODEL_ID);
     assert_eq!(opts.dim, 1024);
     assert_eq!(opts.device, "cpu");
     assert_eq!(opts.precision, "bf16");
-    assert_eq!(opts.max_len, 8192);
+    assert_eq!(opts.max_len, 512);
 }
 
 #[test]

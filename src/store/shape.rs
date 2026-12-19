@@ -17,6 +17,7 @@ fn stamps() -> &'static [Regex] {
         vec![
             Regex::new(r"\b\d{2}:\d{2}(?::\d{2})?Z\b").expect("stamp regex"),
             Regex::new(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}").expect("iso regex"),
+            Regex::new(r"\b\d{1,2}-\d{1,2}[ T]\d{2}:\d{2}\b").expect("short date regex"),
         ]
     })
 }
@@ -38,7 +39,11 @@ pub fn record_hint(body: &str, key: &str) -> Option<RecordHint> {
         last_end = last_end.max(b);
     }
     let markers = MARKERS.iter().filter(|m| body.contains(*m)).count();
-    if stamps < 3 && !(stamps >= 1 && markers >= 2) {
+    let log_key = {
+        let k = key.to_ascii_lowercase();
+        k.contains("run-log") || k.ends_with("-log") || k.contains("-log-")
+    };
+    if !log_key && stamps < 3 && !(stamps >= 1 && markers >= 2) {
         return None;
     }
     let summary: String = body
@@ -128,7 +133,7 @@ pub fn refusal(hint: &RecordHint, key: &str) -> String {
         "this body is a RUN RECORD, not a memory: it carries {} timestamp(s) and {} run marker(s), \
 which is the shape of a play-by-play (`{}`). A memory is a claim — true until superseded, found by \
 meaning; an occurrence is found by time and source, and it belongs on the shelf the brain keeps for \
-it. Write it there:\n\
+it. A log or receipt is never a memory; write it there, or in the instrument's own log:\n\
 \n    record_append(source=\"{}\", kind=\"{}\", level=\"{}\", summary=\"{}\")\n\
 \nand keep `detail` for the play-by-play. If it also carries a claim, write that claim here as one \
 sentence. If this really is a memory, pass `force: true` and it will be written unchanged.\n\
@@ -211,6 +216,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(h.kind, "run", "`pass` is inside `password`");
+    }
+
+    #[test]
+    fn a_dated_run_log_table_is_refused() {
+        let body = "| when | open |\n| 12-14 09:53 | 1 |\n| 12-15 21:53 | 2 |\n| 12-17 03:55 | 3 |";
+        let h = record_hint(body, "some-notes").expect("a log table");
+        assert_eq!(h.stamps, 3);
+    }
+
+    #[test]
+    fn a_run_log_key_is_refused_even_before_it_grows() {
+        let h = record_hint("| when | open |\n| 12-14 | 1 |", "pr-watch-run-log-2026-12")
+            .expect("a run-log key");
+        assert!(h.stamps < 3);
+    }
+
+    #[test]
+    fn a_log_key_does_not_catch_ordinary_words() {
+        assert!(record_hint("a claim about dialog", "dialog-notes").is_none());
+        assert!(record_hint("a claim about logging", "logging-lessons").is_none());
     }
 
     #[test]

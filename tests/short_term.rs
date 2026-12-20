@@ -60,7 +60,7 @@ fn an_item_is_searchable_the_moment_it_lands() {
 
     conn.execute(
         "UPDATE short_term SET information = ?1 WHERE id = ?2",
-        ["the write door now refuses a page", id],
+        rusqlite::params!["the write door now refuses a page", id],
     )
     .expect("update");
     assert!(matches(&conn, "gateway").is_empty());
@@ -95,9 +95,10 @@ fn status_is_a_closed_set_and_defaults_to_pending() {
 #[test]
 fn an_empty_information_row_is_refused() {
     let conn = store();
-    assert!(conn
-        .execute("INSERT INTO short_term (information) VALUES ('')", [])
-        .is_err());
+    assert!(
+        conn.execute("INSERT INTO short_term (information) VALUES ('')", [])
+            .is_err()
+    );
 }
 
 #[test]

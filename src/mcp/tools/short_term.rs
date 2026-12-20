@@ -1,0 +1,138 @@
+use crate::mcp::context::{pen_name, reader_of};
+use crate::mcp::*;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::{tool, tool_router};
+
+#[tool_router(router = short_term_tool_router, vis = "pub(crate)")]
+impl MemoryServer {
+    #[tool(
+        name = "short_term_claim",
+        description = SHORT_TERM_CLAIM_DESCRIPTION,
+        annotations(
+            title = "Claim one short-term item",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn short_term_claim(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(_): Parameters<ShortTermClaimsParams>,
+    ) -> std::result::Result<String, String> {
+        let pen = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
+        let item = self
+            .with_store("short_term_claim", move |s| s.short_term_claim(&pen))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(json_ok(serde_json::json!({ "item": item })))
+    }
+
+    #[tool(
+        name = "short_term_neighbours",
+        description = SHORT_TERM_NEIGHBOURS_DESCRIPTION,
+        annotations(
+            title = "Long-term neighbours for a short-term item",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn short_term_neighbours(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<ShortTermNeighboursParams>,
+    ) -> std::result::Result<String, String> {
+        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
+        let limit = p
+            .limit
+            .unwrap_or(store::consolidator::DEFAULT_NEIGHBOURS)
+            .clamp(1, store::consolidator::MAX_NEIGHBOURS);
+        let neighbours = self
+            .with_read("short_term_neighbours", reader, move |s| {
+                s.short_term_neighbours(p.id, limit)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(json_ok(
+            serde_json::to_value(&neighbours).map_err(|e| e.to_string())?,
+        ))
+    }
+
+    #[tool(
+        name = "short_term_receipt",
+        description = SHORT_TERM_RECEIPT_DESCRIPTION,
+        annotations(
+            title = "Record a short-term receipt",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn short_term_receipt(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<ShortTermReceiptParams>,
+    ) -> std::result::Result<String, String> {
+        let pen = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
+        let outcome = p.outcome;
+        let filed_key = p.filed_key;
+        let reason = p.reason;
+        let receipt = p.receipt;
+        let id = p.id;
+        let out = self
+            .with_store("short_term_receipt", move |s| {
+                s.short_term_receipt(
+                    &pen,
+                    &store::consolidator::ReceiptInput {
+                        id,
+                        outcome: &outcome,
+                        filed_key: filed_key.as_deref(),
+                        reason: reason.as_deref(),
+                        receipt: receipt.as_deref(),
+                    },
+                )
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(json_ok(
+            serde_json::to_value(&out).map_err(|e| e.to_string())?,
+        ))
+    }
+
+    #[tool(
+        name = "short_term_list",
+        description = SHORT_TERM_LIST_DESCRIPTION,
+        annotations(
+            title = "List short-term queue",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn short_term_list(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<ShortTermListParams>,
+    ) -> std::result::Result<String, String> {
+        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
+        let limit = p
+            .limit
+            .unwrap_or(store::consolidator::DEFAULT_LIST_LIMIT)
+            .clamp(1, store::consolidator::MAX_LIST_LIMIT);
+        let items = self
+            .with_read("short_term_list", reader, move |s| {
+                s.short_term_list(p.status.as_deref(), limit)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(json_ok(serde_json::json!({
+            "count": items.len(),
+            "items": items,
+        })))
+    }
+}

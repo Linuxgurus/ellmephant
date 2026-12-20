@@ -270,6 +270,19 @@ fn routes(
         .route("/mail/{seq}", axum::routing::get(surface::mail_get))
         .route("/reembed", axum::routing::post(surface::reembed))
         .route("/reparse", axum::routing::post(surface::reparse))
+        .route("/short-term", axum::routing::get(surface::short_term_list))
+        .route(
+            "/short-term/claim",
+            axum::routing::post(surface::short_term_claim),
+        )
+        .route(
+            "/short-term/neighbours",
+            axum::routing::get(surface::short_term_neighbours),
+        )
+        .route(
+            "/short-term/receipt",
+            axum::routing::post(surface::short_term_receipt),
+        )
         .fallback(surface::not_found)
         .method_not_allowed_fallback(surface::method_not_allowed)
         .nest_service("/mcp", service)

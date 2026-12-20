@@ -44,6 +44,7 @@ wrappers over the same `Session`. This adds a door; it does not move one.
 | `POST /memory/{key}/upvote`, `POST /project` | writes | **implemented** |
 | `POST /reembed` | QUEUES a re-embed (`{queued: N}`) and returns; the worker does the work | **implemented** |
 | `GET /api`, `GET /api/{group}` | the surface map for clients that cannot carry every schema | **implemented** |
+| `GET /short-term`, `POST /short-term/claim`, `GET /short-term/neighbours`, `POST /short-term/receipt` | consolidator v1 store verbs (claim / neighbours / receipt / list) | **implemented** |
 
 ## Two MCP doors, one store
 
@@ -199,6 +200,10 @@ becomes a compatibility shim for clients that speak it rather than a dependency 
 | `mail_get` | `GET /mail/{seq}` | **implemented** |
 | `mail_search` | `GET /mail/search` | **implemented** |
 | `mail_prune` | `POST /mail/prune` | **implemented** |
+| `short_term_claim` | `POST /short-term/claim` | **implemented** |
+| `short_term_neighbours` | `GET /short-term/neighbours` | **implemented** |
+| `short_term_receipt` | `POST /short-term/receipt` | **implemented** |
+| `short_term_list` | `GET /short-term` | **implemented** |
 | — | `GET /health` | **implemented** |
 | — | `GET /bootstrap` | **implemented** |
 
@@ -334,6 +339,8 @@ Reads — no auth, `?format=json` everywhere; pure except the `visits` counter:
 | GET | `/style` | `memory_style` | `?limit=` |
 | GET | `/projects` | `project_list` | `?status=&pattern=&mode=&tag=` |
 | GET | `/project/{key}` | `project_get` | `?hydrate=none\|snippet\|full` |
+| GET | `/short-term` | `short_term_list` | `?status=pending\|grouped\|filed&limit=` |
+| GET | `/short-term/neighbours` | `short_term_neighbours` | `?id=<short-term id>&limit=` |
 
 Writes — **auth-gated by design and OPEN today** (invariant 3; set `ELLMEPHANT_WRITE_TOKEN` to close them):
 
@@ -346,6 +353,10 @@ Writes — **auth-gated by design and OPEN today** (invariant 3; set `ELLMEPHANT
 | DELETE | `/memory/{key}` | `memory_delete` | — |
 | POST | `/project` | `project_upsert` | JSON — a project patch is structured (owner / preload / tags) and front-matter has no grammar for it |
 | POST | `/reembed` | `memory_reembed` | — **last**: heaviest lock holder, and `/health` watches it |
+| POST | `/short-term/claim` | `short_term_claim` | — proven pen claimed; oldest-first atomic claim |
+| POST | `/short-term/receipt` | `short_term_receipt` | JSON `{"id","outcome":"create\|rewrite\|discard","filed_key","reason","receipt"}` |
+
+**Consolidator v1 store verbs (#395).** `short_term_claim` / `short_term_neighbours` / `short_term_receipt` / `short_term_list` are queue verbs and state only: the LLM worker, key, prompt and schedule live in soma/brain (#390 §1). Worker order: claim → neighbours → write the memory row through the existing path (`memory_upsert`/`memory_fold`, with `origin = "short_term:<id>"` on a row created from an item) → receipt. Claim is atomic and oldest-first, sets `status=grouped`, `claimed_by` = proven pen; expired pending items move to `short_term_discard` with reason `expired`; a grouped claim with no `filed_key` older than `CLAIM_HOLD_SECS` (3600s) returns to `pending`. Neighbours reuses `memory_search`'s semantic + lexical path and Reader visibility with no visits/audit writes; expired rows are refused by id. Receipt `create`/`rewrite` validates `filed_key` against a live, existing readable memory row and sets `status=filed`; a claimed item past expiration moves to `short_term_discard` with reason `expired`; `discard` requires `reason` and moves the row to `short_term_discard` in one transaction (both FTS indexes keep their words). Only the claiming pen or an ancestor may receipt, and non-visible callers get a uniform not-found; unclaimed, already-filed or stale claims are refused. List is read-only, visible-scoped, oldest-first.
 
 **Body formats, by Content-Type.** A memory body is *prose*, so `text/plain` front-matter wins there —
 that is the format that removes JSON-escaping of multi-line bodies, which is where a hand-written call

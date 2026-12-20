@@ -7,6 +7,7 @@ pub mod claim;
 pub mod clock;
 pub mod codec;
 pub mod config;
+pub mod consolidator;
 pub mod credential;
 mod delete;
 pub mod dupes;

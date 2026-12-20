@@ -170,6 +170,7 @@ pub fn recover_stale(conn: &Connection, now: &str) -> Result<usize> {
         "UPDATE short_term
             SET status = 'pending', claimed_at = NULL, claimed_by = NULL
           WHERE status = 'grouped'
+            AND kind = 'remember'
             AND filed_key IS NULL
             AND claimed_at IS NOT NULL
             AND claimed_at <= datetime(?1, ?2)",
@@ -290,6 +291,13 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
             input.id
         )));
     };
+    let reader = Reader::pen(caller).in_tree(&tx).with_borrowed(&tx);
+    if !audience_visible(&reader, &item.pen, item.audience.as_deref()) {
+        return Err(Error::Invalid(format!(
+            "no such short-term item: {}",
+            input.id
+        )));
+    }
     if item.status == "filed" {
         return Err(Error::Invalid(format!(
             "short-term item {} is already filed at `{}`; a receipt is recorded once",
@@ -317,6 +325,43 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
              holds the claim or an ancestor may receipt it",
             item.id
         )));
+    }
+    if item
+        .expiration
+        .as_deref()
+        .is_some_and(|at| at <= now.as_str())
+    {
+        tx.execute(
+            "INSERT INTO short_term_discard
+                (information, pen, kind, target_key, audience, expiration, created,
+                 discarded_at, reason, group_id, receipt)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'expired', ?9, ?10)",
+            params![
+                item.information,
+                item.pen,
+                item.kind,
+                item.target_key.as_deref(),
+                item.audience.as_deref(),
+                item.expiration.as_deref(),
+                item.created,
+                now,
+                item.group_id.as_deref(),
+                receipt_text.as_deref(),
+            ],
+        )?;
+        let discard_id = tx.last_insert_rowid();
+        tx.execute("DELETE FROM short_term WHERE id = ?1", params![item.id])?;
+        tx.commit()?;
+        return Ok(Receipt {
+            item_id: item.id,
+            outcome: "expired".to_string(),
+            status: "discarded".to_string(),
+            filed_key: None,
+            reason: Some("expired".to_string()),
+            receipt: receipt_text,
+            resolved_at: now,
+            discard_id: Some(discard_id),
+        });
     }
     let threshold: String = tx.query_row(
         "SELECT datetime(?1, ?2)",
@@ -347,6 +392,12 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
                     ))
                 })?;
             let key = Key::new(filed_raw)?;
+            if crate::store::get(&tx, key.as_str())?.is_none() {
+                return Err(Error::Invalid(format!(
+                    "filed_key `{key}` does not name a live memory row; a receipt for a missing \
+                     row is a lie"
+                )));
+            }
             let reader = Reader::pen(caller).in_tree(&tx).with_borrowed(&tx);
             let resolver = AudienceResolver::new(&reader);
             if !resolver.allows_at(&tx, key.as_str(), &now)? {
@@ -480,6 +531,15 @@ pub fn neighbours(
     };
     if !audience_visible(reader, &item.pen, item.audience.as_deref()) {
         return Err(Error::Invalid(format!("no such short-term item: {id}")));
+    }
+    if item
+        .expiration
+        .as_deref()
+        .is_some_and(|at| at <= now.as_str())
+    {
+        return Err(Error::Invalid(format!(
+            "short-term item {id} has expired; an expired item is not a neighbour source"
+        )));
     }
     item.age_s = age_of(conn, &now, &item.created)?;
     let limit = limit.clamp(1, MAX_NEIGHBOURS);

@@ -470,7 +470,8 @@ fn receipt_requires_a_live_claim_by_the_holder_or_an_ancestor() {
     .expect_err("unclaimed refused");
     assert!(err.to_string().contains("not claimed"), "{err}");
 
-    // Wrong pen is refused; an ancestor of the claiming pen is allowed.
+    // A sibling cannot even see `stet`'s private item: the reply is the uniform not-found,
+    // the same sentence a missing id gets, so an id probe learns nothing.
     consolidator::claim(&conn, &pen("stet")).expect("claim");
     let wrong = consolidator::receipt(
         &conn,
@@ -484,7 +485,10 @@ fn receipt_requires_a_live_claim_by_the_holder_or_an_ancestor() {
         },
     )
     .expect_err("sibling refused");
-    assert!(wrong.to_string().contains("claimed by"), "{wrong}");
+    assert!(
+        wrong.to_string().contains("no such short-term item"),
+        "{wrong}"
+    );
 
     // Stale claim (past the hold) is refused.
     conn.execute(
@@ -629,6 +633,119 @@ fn list_filters_status_limit_and_omits_expired_rows() {
         0,
         "list is read-only"
     );
+}
+
+
+#[test]
+fn a_deleted_memory_key_is_not_a_valid_filed_key() {
+    let (_dir, conn) = store();
+    let embedder = HashEmbedder::new(64);
+    add_memory(
+        &conn,
+        &embedder,
+        "gone-note",
+        "Gone",
+        "the row will be deleted",
+        "public",
+    );
+    let id = enqueue(&conn, "fact about a row that will be deleted", "stet", None);
+    consolidator::claim(&conn, &pen("stet")).expect("claim");
+    let key = Key::new("gone-note").expect("key");
+    store::delete(&conn, &key, Some(&pen("stet"))).expect("delete");
+    let err = consolidator::receipt(
+        &conn,
+        &pen("stet"),
+        &ReceiptInput {
+            id,
+            outcome: "create",
+            filed_key: Some("gone-note"),
+            reason: None,
+            receipt: None,
+        },
+    )
+    .expect_err("deleted filed_key refused");
+    assert!(err.to_string().contains("filed_key"), "{err}");
+    assert!(
+        err.to_string().contains("live memory row"),
+        "the refusal says the row must be LIVE, not a version snapshot: {err}"
+    );
+    let status: String = conn
+        .query_row("SELECT status FROM short_term WHERE id = ?1", [id], |r| r.get(0))
+        .expect("row");
+    assert_eq!(status, "grouped", "the item stays claimed, not filed");
+}
+
+#[test]
+fn receipt_on_an_item_expired_after_the_claim_moves_it_to_discard_as_expired() {
+    let (_dir, conn) = store();
+    let embedder = HashEmbedder::new(64);
+    add_memory(
+        &conn,
+        &embedder,
+        "filed-note",
+        "Filed",
+        "row target",
+        "public",
+    );
+    let id = enqueue(&conn, "expiring after claim", "stet", None);
+    consolidator::claim(&conn, &pen("stet")).expect("claim");
+    conn.execute(
+        "UPDATE short_term SET expiration = datetime('now', '-1 minute') WHERE id = ?1",
+        [id],
+    )
+    .expect("expire after claim");
+    let out = consolidator::receipt(
+        &conn,
+        &pen("stet"),
+        &ReceiptInput {
+            id,
+            outcome: "create",
+            filed_key: Some("filed-note"),
+            reason: None,
+            receipt: Some("filed late"),
+        },
+    )
+    .expect("expired receipt");
+    assert_eq!(out.status, "discarded");
+    assert_eq!(out.reason.as_deref(), Some("expired"));
+    let discard_id = out.discard_id.expect("discard id");
+    let left: i64 = conn
+        .query_row("SELECT count(*) FROM short_term WHERE id = ?1", [id], |r| r.get(0))
+        .expect("count");
+    assert_eq!(left, 0, "an expired item never becomes filed");
+    let reason: String = conn
+        .query_row(
+            "SELECT reason FROM short_term_discard WHERE id = ?1",
+            [discard_id],
+            |r| r.get(0),
+        )
+        .expect("discard row");
+    assert_eq!(reason, "expired");
+    assert!(discard_matches(&conn, "expiring").contains(&discard_id));
+    assert!(queue_matches(&conn, "expiring").is_empty());
+}
+
+#[test]
+fn neighbours_rejects_an_expired_item() {
+    let (_dir, conn) = store();
+    let embedder = HashEmbedder::new(64);
+    add_memory(
+        &conn,
+        &embedder,
+        "gateway-public",
+        "Gateway is a pod",
+        "the gateway is a pod not a vip",
+        "public",
+    );
+    let id = enqueue(&conn, "the gateway is a pod", "stet", None);
+    conn.execute(
+        "UPDATE short_term SET expiration = datetime('now', '-1 minute') WHERE id = ?1",
+        [id],
+    )
+    .expect("expire");
+    let err = consolidator::neighbours(&conn, Some(&embedder), &reader(&conn, "stet"), id, 8, None)
+        .expect_err("expired item must not resolve");
+    assert!(err.to_string().contains("expired"), "{err}");
 }
 
 mod doors {

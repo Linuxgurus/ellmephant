@@ -481,7 +481,6 @@ fn a_hidden_referrer_does_not_make_a_visible_target_linked() {
     assert_eq!(estate.linked, 2);
 }
 
-
 #[test]
 fn linked_minus_woven_is_rows_whose_only_edges_are_not_visible() {
     let (_dir, paths) = temp_store();
@@ -512,7 +511,12 @@ fn linked_minus_woven_is_rows_whose_only_edges_are_not_visible() {
     let mut expired = memory("expired-t", "an expired target", &[]);
     expired.keep_until = Some("2020-01-01 00:00:00".to_string());
     common::add_now(&conn, &embedder, &expired).expect("expired");
-    common::add_now(&conn, &embedder, &memory("f", "links to [[expired-t]]", &[])).expect("f");
+    common::add_now(
+        &conn,
+        &embedder,
+        &memory("f", "links to [[expired-t]]", &[]),
+    )
+    .expect("f");
 
     let reader = Reader::anonymous();
     let s = stats::compute(&conn, &reader).expect("stats");

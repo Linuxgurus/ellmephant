@@ -37,7 +37,6 @@ pub fn woven_count(conn: &Connection, reader: &Reader) -> Result<i64> {
     reader.scope().count(conn, "memory m", WOVEN_PREDICATE)
 }
 
-
 pub const COLD30_DEFINITION: &str = "cold30 is the percentage of VISIBLE rows older than 30 days with `visits = 0` (never read); cold30_population is the number of visible rows older than 30 days. `visits` is the store's only read signal, so cold means never read, not 'not read in the last 30 days'.";
 
 const LOG_SHARE_SUPPRESSED: &str =

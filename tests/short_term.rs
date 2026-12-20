@@ -141,9 +141,11 @@ fn an_item_found_is_still_findable_after_it_is_discarded() {
 
     // The discard is a MOVE: delete from the queue, insert into the discard table with a reason.
     let information: String = conn
-        .query_row("SELECT information FROM short_term WHERE id = ?1", [id], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT information FROM short_term WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
         .expect("read item");
     conn.execute("DELETE FROM short_term WHERE id = ?1", [id])
         .expect("delete from queue");

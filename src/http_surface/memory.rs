@@ -222,6 +222,67 @@ pub async fn search(
     }
 }
 
+pub async fn reminisce(
+    server: Server,
+    caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+) -> ApiResult<Response> {
+    let reader = reader_from(&caller);
+    let params = Params::parse(raw.as_deref());
+    let json = params.json();
+    let limit = match params.parse_as::<usize>("limit") {
+        Ok(v) => v,
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    let k = match params.parse_as::<usize>("k") {
+        Ok(v) => v,
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    let query = params
+        .maybe("query")
+        .or_else(|| params.maybe("q"))
+        .unwrap_or("")
+        .to_string();
+    let p = ReminisceParams { query, limit, k };
+    match server.run_reminisce(p, reader).await {
+        Ok(reply) => present(
+            StatusCode::OK,
+            json,
+            &report(
+                reply,
+                |r| serde_json::to_string(r).unwrap_or_default(),
+                |r| {
+                    let mut out = String::from("short_term (provisional/unfiled)\n");
+                    match &r.short_term.error {
+                        Some(error) => out.push_str(&format!("  error: {error}\n")),
+                        None if r.short_term.items.is_empty() => out.push_str("  no match\n"),
+                        None => {
+                            for item in &r.short_term.items {
+                                out.push_str(&format!(
+                                    "  #{} [{}] pen={} provisional=true {}\n",
+                                    item.id, item.status, item.pen, item.information
+                                ));
+                            }
+                        }
+                    }
+                    out.push_str("long_term\n");
+                    match &r.long_term.error {
+                        Some(error) => out.push_str(&format!("  error: {error}\n")),
+                        None if r.long_term.hits.is_empty() => out.push_str("  no match\n"),
+                        None => {
+                            for hit in &r.long_term.hits {
+                                out.push_str(&format!("  {} via={}\n", hit.key, hit.via.name()));
+                            }
+                        }
+                    }
+                    out
+                },
+            ),
+        ),
+        Err(e) => Err(ApiError::store(json, e)),
+    }
+}
+
 pub async fn semantic_search(
     server: Server,
     caller: crate::identity::Caller,

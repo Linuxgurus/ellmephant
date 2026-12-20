@@ -41,6 +41,7 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("memory_fold", "hygiene", false),
     ToolSpec::new("memory_adopt", "hygiene", false),
     ToolSpec::new("memory_search", "core", true),
+    ToolSpec::new("reminisce", "core", true),
     ToolSpec::new("semantic_search", "hygiene", false),
     ToolSpec::new("memory_get", "core", true),
     ToolSpec::new("memory_history", "core", true),

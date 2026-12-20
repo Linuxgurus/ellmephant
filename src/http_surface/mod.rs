@@ -7,8 +7,8 @@ use crate::config::Paths;
 use crate::db;
 use crate::http::HttpState;
 use crate::mcp::{
-    DUPES_LIMIT, GET_NUDGE, HISTORY_LIMIT, MatchModeParam, MemoryServer, SERVER_NAME, SearchParams,
-    SemanticSearchParams, instructions, json_ok, tool_catalog,
+    DUPES_LIMIT, GET_NUDGE, HISTORY_LIMIT, MatchModeParam, MemoryServer, ReminisceParams,
+    SERVER_NAME, SearchParams, SemanticSearchParams, instructions, json_ok, tool_catalog,
 };
 use crate::store::{self, encode, project, tags};
 use crate::wire::links::{backlinks_to_wire_json, dangling_to_wire_json};

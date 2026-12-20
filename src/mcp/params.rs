@@ -321,6 +321,27 @@ pub struct SemanticSearchParams {
     pub fields: Vec<Field>,
 }
 
+pub(super) const REMINISCE_DESCRIPTION: &str = "\
+Return unfiled short-term items FIRST, each marked `provisional: true`: an unfiled item is not a \
+claim, it may be merged or discarded by the consolidator. Then closely matching long-term memories \
+from the existing search path. Each section reports its own `error`, so a failed lookup is never \
+an empty list. Read-only: counts no visits and writes no audit.";
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReminisceParams {
+    #[schemars(
+        description = "Words to search for. Matched as an FTS5 expression over the short-term queue, then by the memory search."
+    )]
+    pub query: String,
+    #[serde(default)]
+    #[schemars(description = "Most short-term items to return (default 10).")]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    #[schemars(description = "Most long-term memory hits (default = configured k).")]
+    pub k: Option<usize>,
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchParams {

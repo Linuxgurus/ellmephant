@@ -131,12 +131,13 @@ fn identity_kind_and_claim_state_are_columns() {
     assert_eq!(kind, "remember");
 
     // kind is a closed set: only remember or forget.
-    assert!(conn
-        .execute(
+    assert!(
+        conn.execute(
             "INSERT INTO short_term (information, pen, kind) VALUES ('x', 'stet', 'note')",
             []
         )
-        .is_err());
+        .is_err()
+    );
 
     // a forget carries its resolved target key; claim state is writable.
     conn.execute(
@@ -151,9 +152,10 @@ fn identity_kind_and_claim_state_are_columns() {
     .expect("claim");
 
     // pen is required: an item without an author is refused.
-    assert!(conn
-        .execute("INSERT INTO short_term (information) VALUES ('no pen')", [])
-        .is_err());
+    assert!(
+        conn.execute("INSERT INTO short_term (information) VALUES ('no pen')", [])
+            .is_err()
+    );
 }
 
 #[test]

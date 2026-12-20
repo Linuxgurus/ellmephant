@@ -292,7 +292,12 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
         )));
     };
     let reader = Reader::pen(caller).in_tree(&tx).with_borrowed(&tx);
-    if !audience_visible(&reader, &item.pen, item.audience.as_deref()) {
+    let visible = audience_visible(&reader, &item.pen, item.audience.as_deref());
+    let holder_ok = match item.claimed_by.as_deref() {
+        Some(claimed_by) => holder_allowed(&tx, caller, claimed_by)?,
+        None => false,
+    };
+    if !visible && !holder_ok {
         return Err(Error::Invalid(format!(
             "no such short-term item: {}",
             input.id
@@ -319,7 +324,7 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
         )));
     }
     let claimed_by = item.claimed_by.clone().unwrap_or_default();
-    if !holder_allowed(&tx, caller, &claimed_by)? {
+    if !holder_ok {
         return Err(Error::Forbidden(format!(
             "short-term item {} is claimed by `{claimed_by}`, not `{caller}`; only the pen that \
              holds the claim or an ancestor may receipt it",
@@ -538,7 +543,7 @@ pub fn neighbours(
         .is_some_and(|at| at <= now.as_str())
     {
         return Err(Error::Invalid(format!(
-            "short-term item {id} has expired; an expired item is not a neighbour source"
+            "no such short-term item: {id} (expired)"
         )));
     }
     item.age_s = age_of(conn, &now, &item.created)?;

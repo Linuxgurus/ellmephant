@@ -751,6 +751,298 @@ fn neighbours_rejects_an_expired_item() {
     assert!(err.to_string().contains("expired"), "{err}");
 }
 
+#[test]
+fn receipt_returns_uniform_not_found_to_a_non_visible_pen() {
+    let (_dir, conn) = store();
+    let embedder = HashEmbedder::new(64);
+    add_memory(
+        &conn,
+        &embedder,
+        "stet-filed-target",
+        "Stet filed target",
+        "the private item was filed here",
+        "public",
+    );
+
+    let unclaimed = enqueue(&conn, "stet private unclaimed", "stet", None);
+    let expected = format!("no such short-term item: {unclaimed}");
+    let err = consolidator::receipt(
+        &conn,
+        &pen("cline"),
+        &ReceiptInput {
+            id: unclaimed,
+            outcome: "discard",
+            filed_key: None,
+            reason: Some("probe"),
+            receipt: None,
+        },
+    )
+    .expect_err("non-visible unclaimed item is hidden");
+    assert_eq!(err.to_string(), expected, "unclaimed state does not leak");
+
+    let claimed = consolidator::claim(&conn, &pen("stet"))
+        .expect("claim")
+        .expect("item");
+    assert_eq!(claimed.id, unclaimed);
+    let err = consolidator::receipt(
+        &conn,
+        &pen("cline"),
+        &ReceiptInput {
+            id: unclaimed,
+            outcome: "discard",
+            filed_key: None,
+            reason: Some("probe"),
+            receipt: None,
+        },
+    )
+    .expect_err("non-visible claimed item is hidden");
+    assert_eq!(err.to_string(), expected, "claim state does not leak");
+
+    consolidator::receipt(
+        &conn,
+        &pen("stet"),
+        &ReceiptInput {
+            id: unclaimed,
+            outcome: "create",
+            filed_key: Some("stet-filed-target"),
+            reason: None,
+            receipt: None,
+        },
+    )
+    .expect("file item");
+    let err = consolidator::receipt(
+        &conn,
+        &pen("cline"),
+        &ReceiptInput {
+            id: unclaimed,
+            outcome: "create",
+            filed_key: Some("stet-filed-target"),
+            reason: None,
+            receipt: None,
+        },
+    )
+    .expect_err("non-visible filed item is hidden");
+    let text = err.to_string();
+    assert_eq!(text, expected);
+    assert!(!text.contains("stet-filed-target"), "{text}");
+    assert!(!text.contains("already filed"), "{text}");
+}
+
+#[test]
+fn receipt_discard_by_a_wrong_pen_is_refused() {
+    let (_dir, conn) = store();
+    let id = enqueue(&conn, "public discard quail note", "stet", Some("public"));
+    consolidator::claim(&conn, &pen("stet")).expect("claim");
+    let err = consolidator::receipt(
+        &conn,
+        &pen("cline"),
+        &ReceiptInput {
+            id,
+            outcome: "discard",
+            filed_key: None,
+            reason: Some("sibling should not drop this"),
+            receipt: None,
+        },
+    )
+    .expect_err("wrong pen cannot discard");
+    assert!(err.to_string().contains("claimed by"), "{err}");
+    let status: String = conn
+        .query_row("SELECT status FROM short_term WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .expect("status");
+    assert_eq!(status, "grouped", "the claimed item was not discarded");
+    let discarded: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM short_term_discard WHERE information LIKE '%quail%'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("discard count");
+    assert_eq!(discarded, 0);
+}
+
+#[test]
+fn claim_drives_stale_and_expired_sweeps() {
+    let (_dir, conn) = store();
+    let expired = enqueue(&conn, "expired grouped tapir note", "stet", None);
+    let first = consolidator::claim(&conn, &pen("stet"))
+        .expect("claim")
+        .expect("item");
+    assert_eq!(first.id, expired);
+    conn.execute(
+        "UPDATE short_term SET expiration = datetime('now', '-1 hour') WHERE id = ?1",
+        [expired],
+    )
+    .expect("expire claimed item");
+
+    let stale = enqueue(&conn, "stale grouped tapir note", "stet", None);
+    let second = consolidator::claim(&conn, &pen("stet"))
+        .expect("claim")
+        .expect("next item");
+    assert_eq!(second.id, stale, "expired claim swept before claiming");
+    conn.execute(
+        "UPDATE short_term SET claimed_at = datetime('now', ?1) WHERE id = ?2",
+        rusqlite::params![format!("-{} seconds", CLAIM_HOLD_SECS + 60), stale],
+    )
+    .expect("age claim");
+    let aged: String = conn
+        .query_row(
+            "SELECT claimed_at FROM short_term WHERE id = ?1",
+            [stale],
+            |r| r.get(0),
+        )
+        .expect("aged claim");
+    let fresh = enqueue(&conn, "fresh tapir note", "stet", None);
+
+    let recovered = consolidator::claim(&conn, &pen("stet"))
+        .expect("claim")
+        .expect("recovered item");
+    assert_eq!(
+        recovered.id, stale,
+        "stale claim is recovered then reclaimed"
+    );
+    assert_eq!(recovered.status, "grouped");
+    assert_ne!(recovered.claimed_at.as_deref(), Some(aged.as_str()));
+    let claimed = consolidator::claim(&conn, &pen("stet"))
+        .expect("claim")
+        .expect("fresh item");
+    assert_eq!(claimed.id, fresh);
+
+    let gone: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM short_term WHERE id = ?1",
+            [expired],
+            |r| r.get(0),
+        )
+        .expect("expired count");
+    assert_eq!(gone, 0);
+    let reason: String = conn
+        .query_row(
+            "SELECT reason FROM short_term_discard WHERE information LIKE '%expired grouped tapir%'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("expired discard");
+    assert_eq!(reason, "expired");
+}
+
+#[test]
+fn forget_rows_are_excluded_from_claim_and_recovery() {
+    let (_dir, conn) = store();
+    let forget_pending = {
+        conn.execute(
+            "INSERT INTO short_term (information, pen, kind, target_key, status)
+             VALUES ('forget pending row', 'stet', 'forget', 'some-key', 'pending')",
+            [],
+        )
+        .expect("forget pending");
+        conn.last_insert_rowid()
+    };
+    let forget_stale = {
+        conn.execute(
+            "INSERT INTO short_term
+                (information, pen, kind, target_key, status, claimed_at, claimed_by)
+             VALUES ('forget stale grouped row', 'stet', 'forget', 'some-key', 'grouped',
+                     datetime('now', '-2 hours'), 'stet')",
+            [],
+        )
+        .expect("forget stale");
+        conn.last_insert_rowid()
+    };
+    let remember = enqueue(&conn, "remember row after forget", "stet", None);
+    let claimed = consolidator::claim(&conn, &pen("stet"))
+        .expect("claim")
+        .expect("only remember is eligible");
+    assert_eq!(claimed.id, remember, "older forget row is skipped");
+    assert!(
+        consolidator::claim(&conn, &pen("stet"))
+            .expect("claim")
+            .is_none()
+    );
+
+    let now = ellmephant::store::clock::now(&conn).expect("now");
+    assert_eq!(
+        consolidator::recover_stale(&conn, &now).expect("recover"),
+        0,
+        "recover_stale ignores forget rows"
+    );
+    let (status, claimed_by): (String, Option<String>) = conn
+        .query_row(
+            "SELECT status, claimed_by FROM short_term WHERE id = ?1",
+            [forget_stale],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("forget stale row");
+    assert_eq!(status, "grouped");
+    assert_eq!(claimed_by.as_deref(), Some("stet"));
+    let pending_status: String = conn
+        .query_row(
+            "SELECT status FROM short_term WHERE id = ?1",
+            [forget_pending],
+            |r| r.get(0),
+        )
+        .expect("forget pending row");
+    assert_eq!(pending_status, "pending");
+}
+
+#[test]
+fn claim_and_list_respect_subtree_audiences() {
+    let (_dir, conn) = store();
+    let branch = enqueue(
+        &conn,
+        "james branch shared fact",
+        "stet",
+        Some("subtree:james"),
+    );
+    let stet_only = enqueue(&conn, "stet branch only fact", "stet", Some("subtree:stet"));
+
+    let james_ids: Vec<i64> = consolidator::list(&conn, &reader(&conn, "james"), None, 50)
+        .expect("james list")
+        .iter()
+        .map(|i| i.id)
+        .collect();
+    assert!(james_ids.contains(&branch));
+    assert!(!james_ids.contains(&stet_only));
+
+    let cline_ids: Vec<i64> = consolidator::list(&conn, &reader(&conn, "cline"), None, 50)
+        .expect("cline list")
+        .iter()
+        .map(|i| i.id)
+        .collect();
+    assert!(cline_ids.contains(&branch));
+    assert!(!cline_ids.contains(&stet_only));
+
+    let stet_ids: Vec<i64> = consolidator::list(&conn, &reader(&conn, "stet"), None, 50)
+        .expect("stet list")
+        .iter()
+        .map(|i| i.id)
+        .collect();
+    assert!(stet_ids.contains(&branch));
+    assert!(stet_ids.contains(&stet_only));
+
+    let estate_rows =
+        consolidator::list(&conn, &reader(&conn, "estate"), None, 50).expect("estate list");
+    assert!(
+        estate_rows.is_empty(),
+        "an ancestor is outside the subtree share"
+    );
+
+    assert!(
+        consolidator::claim(&conn, &pen("estate"))
+            .expect("estate claim")
+            .is_none()
+    );
+    let claimed = consolidator::claim(&conn, &pen("cline"))
+        .expect("cline claim")
+        .expect("branch item");
+    assert_eq!(claimed.id, branch);
+    let claimed = consolidator::claim(&conn, &pen("stet"))
+        .expect("stet claim")
+        .expect("stet item");
+    assert_eq!(claimed.id, stet_only);
+}
+
 mod doors {
     use super::*;
     use std::sync::{Arc, Mutex};

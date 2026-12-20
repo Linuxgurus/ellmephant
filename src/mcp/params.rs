@@ -1601,7 +1601,7 @@ Advisory long-term context for one short-term item id: the nearest LONG-TERM mem
 lexical search over the item's information (reuses `memory_search`'s path and Reader visibility; no \
 visits/audit bump, no writes). Returns `{item, neighbours}` with each neighbour's `key`, `title`, \
 `snippet`, `via` (semantic/lexical/both), `distance`/`score` — enough to decide create/rewrite/discard, \
-not a verdict. Queue neighbours (other short_term rows) are #396, not built here. Order: claim → \
+not a verdict. Expired rows are refused by id. Queue neighbours (other short_term rows) are #396, not built here. Order: claim → \
 neighbours → write the memory row via `memory_upsert`/`memory_fold` (a created row sets \
 `origin = \"short_term:<id>\"`) → receipt. Store verb only: no model/key/prompt.";
 
@@ -1612,9 +1612,10 @@ memory row FIRST through the existing store path (`memory_upsert`/`memory_fold`)
 rows. `create`/`rewrite` require `filed_key` naming an existing memory row the caller can read (a \
 receipt for a missing row is refused) and set `status = filed`, `filed_key`, `receipt`, `resolved_at`. \
 `discard` requires `reason` and MOVES the item to `short_term_discard` (kept searchable by its words \
-via FTS). Guard: only the proven pen holding the claim (`claimed_by`) or an ancestor may receipt; an \
-unclaimed, already-filed, or stale claim (older than the hold) is refused with a named reason. One item \
-at a time. Order: claim → neighbours → write → receipt.";
+via FTS). A claimed item past its expiration is moved to `short_term_discard` with reason `expired`. \
+Guard: only the proven pen holding the claim (`claimed_by`) or an ancestor may receipt; an \
+unclaimed, already-filed, or stale claim (older than the hold) is refused with a named reason. Non-visible \
+callers get a uniform not-found. One item at a time. Order: claim → neighbours → write → receipt.";
 
 pub(super) const SHORT_TERM_LIST_DESCRIPTION: &str = "\
 List short-term queue rows visible to the caller, oldest first (`id ASC`), with id, information, pen, \

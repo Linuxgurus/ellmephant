@@ -2,8 +2,16 @@
 --
 -- remember() enqueues one small fact or belief here. An LLM consolidator later files it:
 -- it either creates a memory row, rewrites one that already holds the same place, or moves
--- the item to short_term_discard with a reason. No vector and no memory edge is created
--- by this migration; encoding and the consolidator are separate children.
+-- the item to short_term_discard with a reason.
+--
+-- ★ A DISCARDED ITEM STAYS SEARCHABLE (#391 review, cline 2026-12-20): a discard must be
+-- findable by the same search that found it — the weekly read and the relearning counter
+-- (#398: a later remember() matching a discarded item) both read short_term_discard by its
+-- words. So it gets its own word index, or the deleted row vanishes from the only index.
+--
+-- ★ ENCODE STATE: `encoded_at` is the pending/done mark (NULL = not yet encoded). The VECTOR
+-- has no column here on purpose — its home is #394 (fast encode + the vector table), the same
+-- way the memory vector table is not in 0001_init.sql.
 
 CREATE TABLE IF NOT EXISTS short_term (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -26,7 +34,7 @@ CREATE INDEX IF NOT EXISTS short_term_group ON short_term(group_id);
 -- relearning counter (a later remember() that matches a discarded item) both read this table.
 CREATE TABLE IF NOT EXISTS short_term_discard (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    information   TEXT NOT NULL,
+    information   TEXT NOT NULL CHECK (length(information) > 0),
     expiration    TEXT,
     created       TEXT NOT NULL,
     discarded_at  TEXT NOT NULL DEFAULT (datetime('now')),
@@ -53,4 +61,19 @@ END;
 CREATE TRIGGER IF NOT EXISTS short_term_fts_au AFTER UPDATE OF information ON short_term BEGIN
     DELETE FROM short_term_fts WHERE rowid = old.id;
     INSERT INTO short_term_fts (rowid, information) VALUES (new.id, new.information);
+END;
+
+-- ★ THE DISCARD TABLE IS SEARCHABLE TOO — same words, same query. A discard is a move, not
+-- a disappearing act: the item that was found must still be findable after it is dropped.
+CREATE VIRTUAL TABLE IF NOT EXISTS short_term_discard_fts USING fts5(
+    information,
+    tokenize='unicode61'
+);
+
+CREATE TRIGGER IF NOT EXISTS short_term_discard_fts_ai AFTER INSERT ON short_term_discard BEGIN
+    INSERT INTO short_term_discard_fts (rowid, information) VALUES (new.id, new.information);
+END;
+
+CREATE TRIGGER IF NOT EXISTS short_term_discard_fts_ad AFTER DELETE ON short_term_discard BEGIN
+    DELETE FROM short_term_discard_fts WHERE rowid = old.id;
 END;

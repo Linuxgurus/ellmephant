@@ -1,4 +1,4 @@
-//! #391 — the short-term memory queue schema: short_term, short_term_discard, and the word index.
+//! #391 — the short-term memory queue schema: short_term, short_term_discard, and their word indexes.
 //! remember() writes here; the consolidator (#395) reads it. No behaviour lives in this schema.
 
 use ellmephant::config::Paths;
@@ -16,6 +16,18 @@ fn store() -> Connection {
 fn matches(conn: &Connection, term: &str) -> Vec<i64> {
     let mut stmt = conn
         .prepare("SELECT rowid FROM short_term_fts WHERE short_term_fts MATCH ?1 ORDER BY rowid")
+        .expect("prepare");
+    stmt.query_map([term], |r| r.get(0))
+        .expect("query")
+        .map(|r| r.expect("row"))
+        .collect()
+}
+
+fn discard_matches(conn: &Connection, term: &str) -> Vec<i64> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT rowid FROM short_term_discard_fts WHERE short_term_discard_fts MATCH ?1 ORDER BY rowid",
+        )
         .expect("prepare");
     stmt.query_map([term], |r| r.get(0))
         .expect("query")
@@ -119,4 +131,68 @@ fn a_discarded_item_is_kept_with_its_reason() {
         .expect("read discard");
     assert_eq!(info, "a fact glanced at twice");
     assert_eq!(reason, "duplicate of an existing row");
+}
+
+#[test]
+fn an_item_found_is_still_findable_after_it_is_discarded() {
+    let conn = store();
+    let id = enqueue(&conn, "the gateway is a pod, not a VIP; reach it by name");
+    assert_eq!(matches(&conn, "gateway"), vec![id]);
+
+    // The discard is a MOVE: delete from the queue, insert into the discard table with a reason.
+    let information: String = conn
+        .query_row("SELECT information FROM short_term WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .expect("read item");
+    conn.execute("DELETE FROM short_term WHERE id = ?1", [id])
+        .expect("delete from queue");
+    conn.execute(
+        "INSERT INTO short_term_discard (information, created, reason) \
+         VALUES (?1, '2026-12-20 05:00:00', 'not a place on the map')",
+        [&information],
+    )
+    .expect("insert discard");
+    let did = conn.last_insert_rowid();
+
+    // Found by the same words that found it in the queue — the discard did not vanish from search.
+    assert!(matches(&conn, "gateway").is_empty());
+    assert_eq!(discard_matches(&conn, "gateway"), vec![did]);
+}
+
+#[test]
+fn a_discarded_row_refuses_empty_information() {
+    let conn = store();
+    assert!(conn
+        .execute(
+            "INSERT INTO short_term_discard (information, created, reason) VALUES ('', '2026-12-20 05:00:00', 'x')",
+            [],
+        )
+        .is_err());
+}
+
+#[test]
+fn the_queue_survives_a_reopen() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = Paths::from_root(dir.path());
+    let id = {
+        let conn = db::open(&paths).expect("open store");
+        let id = enqueue(&conn, "the write door now refuses a page");
+        conn.execute(
+            "INSERT INTO short_term_discard (information, created, reason) VALUES (?1, '2026-12-20 05:00:00', 'dup')",
+            ["a fact glanced at twice"],
+        )
+        .expect("discard");
+        id
+    };
+
+    let conn = db::open(&paths).expect("reopen store");
+    let status: String = conn
+        .query_row("SELECT status FROM short_term WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .expect("row survived the reopen");
+    assert_eq!(status, "pending");
+    assert_eq!(matches(&conn, "refuses"), vec![id]);
+    assert_eq!(discard_matches(&conn, "glanced").len(), 1);
 }

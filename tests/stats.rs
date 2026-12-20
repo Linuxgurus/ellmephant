@@ -524,7 +524,10 @@ fn linked_minus_woven_is_rows_whose_only_edges_are_not_visible() {
     let woven_count = ellmephant::store::health::woven_count(&conn, &reader).expect("woven_count");
 
     assert_eq!(woven_count, 2, "a and b are the both-ends-visible edge");
-    assert_eq!(h.woven, Some(woven_count as f64 / s.memories as f64 * 100.0));
+    assert!(
+        (h.woven.expect("woven") - 100.0 * woven_count as f64 / s.memories as f64).abs() < 1e-9,
+        "health's percentage is the same woven count over the same visible rows"
+    );
     assert_eq!(
         s.orphans, 3,
         "c has no edge; e and f point at a hidden or expired target the reader cannot follow"

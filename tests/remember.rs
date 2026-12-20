@@ -151,6 +151,30 @@ fn exact_boundary_250_is_accepted_and_251_refuses_with_sentence_and_refusal_row(
 }
 
 #[test]
+fn multibyte_boundary_counts_characters_not_bytes() {
+    let conn = store();
+    enable(&conn, "stet");
+    let ok = "é".repeat(250);
+    assert!(ok.len() > 250);
+    let id =
+        short_term::remember(&conn, &ok, &pen("stet"), None).expect("250 multibyte chars accepted");
+    assert!(id > 0);
+
+    let too_long = "é".repeat(251);
+    let err = short_term::remember(&conn, &too_long, &pen("stet"), None)
+        .expect_err("251 multibyte chars refused");
+    assert_eq!(format!("{err}"), OVER_CAP_REFUSAL);
+    assert_eq!(count(&conn, "short_term"), 1);
+    let (refusal_pen, size): (String, i64) = conn
+        .query_row("SELECT pen, size_chars FROM short_term_refusal", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .expect("refusal row");
+    assert_eq!((refusal_pen.as_str(), size), ("stet", 251));
+    assert_eq!(count(&conn, "short_term_refusal"), 1);
+}
+
+#[test]
 fn whitespace_only_and_empty_are_refused_and_counted() {
     let conn = store();
     enable(&conn, "stet");
@@ -281,6 +305,17 @@ async fn remember_over_mcp_uses_the_identity_pen_and_refuses_an_extra_pen_argume
     )
     .await;
     assert!(forged.is_error.unwrap_or(false), "{}", text(&forged));
+    assert_eq!(count(&conn, "short_term_refusal"), 0);
+
+    let too_long = call(
+        &client,
+        "remember",
+        serde_json::json!({ "information": "x".repeat(251) }),
+    )
+    .await;
+    assert!(too_long.is_error.unwrap_or(false), "{}", text(&too_long));
+    assert_eq!(count(&conn, "short_term"), 1);
+    assert_eq!(count(&conn, "short_term_refusal"), 1);
 
     handle.abort();
 }
@@ -347,4 +382,97 @@ async fn remember_over_http_returns_pending_and_uses_the_proven_pen() {
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let body = String::from_utf8_lossy(&bytes);
     assert!(body.contains(OVER_CAP_REFUSAL), "{body}");
+    let conn = db::open(&Paths::from_root(dir.path())).expect("open");
+    assert_eq!(count(&conn, "short_term"), 1);
+    assert_eq!(count(&conn, "short_term_refusal"), 1);
+}
+
+fn http_remember_app(dir: &std::path::Path, enabled: Option<&str>) -> axum::Router {
+    let session = session(dir);
+    if let Some(pens) = enabled {
+        enable_in_dir(dir, pens);
+    }
+    seed_http_identity(dir, "stet", "secret");
+    let watch = Arc::new(LockWatch::new());
+    let state = HttpState::new(
+        Paths::from_root(dir),
+        Config::default(),
+        Arc::clone(&watch),
+        Instant::now(),
+    )
+    .with_write_token(Some("tok".to_string()));
+    let session = Arc::new(Mutex::new(session));
+    let server = MemoryServer::with_watch(session, watch);
+    http_router(server, "127.0.0.1", state)
+}
+
+fn http_remember_request(body: serde_json::Value) -> Request<Body> {
+    Request::builder()
+        .method(Method::POST)
+        .uri("/remember?format=json")
+        .header(header::AUTHORIZATION, "Bearer tok")
+        .header("X-Stet-From", "stet")
+        .header("X-Stet-Auth", "secret")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn remember_over_http_refuses_unknown_fields_and_non_string_expiration() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = http_remember_app(dir.path(), Some("stet"));
+
+    for body in [
+        serde_json::json!({ "information": "a fact", "pen": "estate" }),
+        serde_json::json!({ "information": "a fact", "extra": true }),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(http_remember_request(body))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = String::from_utf8_lossy(&bytes);
+        assert!(body.contains("unknown field"), "{body}");
+    }
+
+    for expiration in [serde_json::json!(123), serde_json::json!(true)] {
+        let response = app
+            .clone()
+            .oneshot(http_remember_request(serde_json::json!({
+                "information": "a fact",
+                "expiration": expiration,
+            })))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = String::from_utf8_lossy(&bytes);
+        assert!(body.contains("invalid type"), "{body}");
+    }
+
+    let conn = db::open(&Paths::from_root(dir.path())).expect("open");
+    assert_eq!(count(&conn, "short_term"), 0);
+    assert_eq!(count(&conn, "short_term_refusal"), 0);
+}
+
+#[tokio::test]
+async fn remember_over_http_refuses_when_flag_is_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = http_remember_app(dir.path(), None);
+    let response = app
+        .oneshot(http_remember_request(serde_json::json!({
+            "information": "a fact",
+        })))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let body = String::from_utf8_lossy(&bytes);
+    assert!(body.contains(FLAG_REFUSAL), "{body}");
+    let conn = db::open(&Paths::from_root(dir.path())).expect("open");
+    assert_eq!(count(&conn, "short_term"), 0);
+    assert_eq!(count(&conn, "short_term_refusal"), 0);
 }

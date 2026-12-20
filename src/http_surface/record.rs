@@ -95,11 +95,12 @@ pub async fn remember(
         Ok(None) => return Err(not_object(json, "remember")),
         Err(e) => return Err(ApiError::bad(json, e)),
     };
-    let information = match str_field(&doc, "information") {
-        Some(v) => v.to_string(),
-        None => return Err(ApiError::bad(json, "missing `information`")),
+    let params = match serde_json::from_value::<crate::mcp::RememberParams>(doc) {
+        Ok(params) => params,
+        Err(e) => return Err(ApiError::bad(json, e)),
     };
-    let expiration = str_field(&doc, "expiration").map(str::to_string);
+    let information = params.information;
+    let expiration = params.expiration;
     let id = server
         .with_store("remember", move |s| {
             s.remember(&information, &pen, expiration.as_deref())

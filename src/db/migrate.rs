@@ -268,6 +268,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0053_pen_name_ascii.sql"),
         "pen names are ASCII-only: non-ASCII letters are refused because case folding is ASCII-only (#198)",
     ),
+    (
+        54,
+        include_str!("../../migrations/0054_short_term.sql"),
+        "the short-term memory queue: short_term, short_term_discard and its word index (#390, #391)",
+    ),
 ];
 
 /// The SQL a new store will run is checked in twice: once as the file `include_str!` reads, and

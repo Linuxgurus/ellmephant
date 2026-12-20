@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use ellmephant::config::Paths;
 use ellmephant::db;
 use ellmephant::embed::{Embedder, HashEmbedder};
@@ -271,6 +273,105 @@ fn counts_reports_the_backlog_and_oldest_age_and_ignores_expired_rows() {
     let s = stats::compute(&conn, &reader).unwrap();
     assert_eq!(s.short_term_pending, 0);
     assert_eq!(s.short_term_oldest_unencoded_age_s, None);
+}
+
+#[test]
+fn filed_rows_are_not_pending_and_do_not_count_as_backlog() {
+    let (_dir, conn) = store();
+    let filed = insert(&conn, "already filed", "stet", None, None, None);
+    conn.execute(
+        "UPDATE short_term SET status = 'filed', created = datetime('now', '-100 seconds') \
+          WHERE id = ?1",
+        [filed],
+    )
+    .unwrap();
+    let pending = insert(&conn, "still waiting", "stet", None, None, None);
+    conn.execute(
+        "UPDATE short_term SET created = datetime('now', '-5 seconds') WHERE id = ?1",
+        [pending],
+    )
+    .unwrap();
+
+    let skip = HashSet::new();
+    assert_eq!(
+        short_term_vec::next_pending(&conn, &skip)
+            .unwrap()
+            .expect("a pending row")
+            .id,
+        pending,
+        "the older filed row is not drained"
+    );
+    assert!(short_term_vec::claim(&conn, filed).unwrap().is_none());
+    let counts = short_term_vec::counts(&conn).unwrap();
+    assert_eq!(counts.pending, 1);
+    assert!(
+        counts.oldest_s.is_some_and(|age| (3..90).contains(&age)),
+        "the filed row's older created stamp is not the oldest owed"
+    );
+
+    conn.execute(
+        "UPDATE short_term SET status = 'filed' WHERE id = ?1",
+        [pending],
+    )
+    .unwrap();
+    assert!(
+        short_term_vec::next_pending(&conn, &skip)
+            .unwrap()
+            .is_none()
+    );
+    let counts = short_term_vec::counts(&conn).unwrap();
+    assert_eq!(counts.pending, 0);
+    assert_eq!(counts.oldest_s, None);
+}
+
+#[test]
+fn semantic_finds_a_candidate_past_4096_vectors() {
+    let (_dir, conn) = store();
+    short_term_vec::ensure(&conn, DIM).unwrap();
+    let filler = [1.0_f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let needle = [0.0_f32, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let tx = conn.unchecked_transaction().unwrap();
+    for _ in 0..4096 {
+        let id = insert(
+            &tx,
+            "filed filler closer than the needle",
+            "stet",
+            Some("public"),
+            None,
+            None,
+        );
+        tx.execute("UPDATE short_term SET status = 'filed' WHERE id = ?1", [id])
+            .unwrap();
+        short_term_vec::upsert(&tx, id, &filler).unwrap();
+    }
+    let target = insert(
+        &tx,
+        "the visible needle",
+        "stet",
+        Some("public"),
+        None,
+        None,
+    );
+    short_term_vec::upsert(&tx, target, &needle).unwrap();
+    tx.commit().unwrap();
+
+    assert_eq!(short_term_vec::count(&conn).unwrap(), 4097);
+    let query = filler;
+    let all = short_term_vec::knn(&conn, &query, 5000).unwrap();
+    assert_eq!(
+        all.len(),
+        4097,
+        "an unbounded k pages through <=4096 candidate batches"
+    );
+    assert!(all.iter().any(|(id, _)| *id == target));
+
+    let reader = Reader::pen(&Pen::new("stet").unwrap());
+    let items =
+        short_term_vec::short_term_semantic_with_vector(&conn, &query, DEFAULT_LIMIT, &reader)
+            .unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, target);
+    assert!(items[0].provisional);
 }
 
 #[test]

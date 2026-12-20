@@ -34,6 +34,9 @@ pub struct StatsScope {
     pub sees_all: bool,
 }
 
+pub const LINKED_DEFINITION: &str = "linked is `rows - orphans`: VISIBLE rows with at least one `memory_link` edge in EITHER direction, counted from the EDGE TABLE ALONE — an edge counts even when its other end is not visible (missing, expired, or outside your audience). `memory_health.woven` counts the narrower set (an edge counts only when BOTH ends are visible), so linked >= woven always and `linked_not_woven` is the difference: rows whose only edges point at a non-visible or missing target.";
+pub const ORPHANS_DEFINITION: &str = "orphans is the count of VISIBLE rows with NO `memory_link` edge in either direction, counted from the edge table alone (an edge to an invisible or missing target still counts as an edge here). `memory_search(orphans:true).total` uses the same predicate.";
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Stats {
     pub scope: StatsScope,
@@ -95,6 +98,13 @@ pub struct Stats {
     pub orphans: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub orphans_total: Option<i64>,
+    pub linked_not_woven: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linked_not_woven_total: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_not_woven_keys: Vec<String>,
+    pub linked_definition: &'static str,
+    pub orphans_definition: &'static str,
     pub dangling: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dangling_total: Option<i64>,
@@ -179,6 +189,17 @@ fn diff(visible: i64, total: i64) -> Option<i64> {
     (visible != total).then_some(total)
 }
 
+pub fn linked_not_woven_keys(conn: &Connection, reader: &Reader) -> Result<Vec<String>> {
+    let clause = format!(
+        "SELECT m.key FROM memory m WHERE ({{pred}}) \
+         AND (m.id IN (SELECT l.from_id FROM memory_link l WHERE l.to_type = 'memory') \
+           OR m.key IN (SELECT l.to_key FROM memory_link l WHERE l.to_type = 'memory')) \
+         AND NOT ({}) ORDER BY m.key",
+        crate::store::health::WOVEN_PREDICATE
+    );
+    reader.scope().rows(conn, &clause, |r| r.get(0))
+}
+
 pub fn vocabulary(
     conn: &Connection,
     reader: &crate::store::audience::Reader,
@@ -199,6 +220,14 @@ pub fn compute_with(conn: &Connection, reader: &Reader, with_tags: bool) -> Resu
     let tag_info = tag_summary(conn, &sides, with_tags)?;
     let rows = row_index(conn, &sides)?;
     let links = link_summary(conn, &sides, &rows)?;
+    let woven = crate::store::health::woven_count(conn, reader)?;
+    let woven_total = crate::store::audience::Scope::all_live().count(
+        conn,
+        "memory m",
+        crate::store::health::WOVEN_PREDICATE,
+    )?;
+    let linked_not_woven = (t.memories - links.orphans) - woven;
+    let gap_keys = linked_not_woven_keys(conn, reader)?;
     let citations = citation_summary(conn, &sides, &rows)?;
     let rankings = useful_rankings(conn, &sides)?;
     let queue = encode::counts(conn)?;
@@ -262,6 +291,14 @@ pub fn compute_with(conn: &Connection, reader: &Reader, with_tags: bool) -> Resu
             t.memories - links.orphans,
             total.memories - links.orphans_total,
         ),
+        linked_not_woven,
+        linked_not_woven_total: diff(
+            linked_not_woven,
+            (total.memories - links.orphans_total) - woven_total,
+        ),
+        linked_not_woven_keys: gap_keys,
+        linked_definition: LINKED_DEFINITION,
+        orphans_definition: ORPHANS_DEFINITION,
         orphans: links.orphans,
         orphans_total: diff(links.orphans, links.orphans_total),
         dangling: links.dangling,
@@ -359,6 +396,11 @@ mod tests {
             edges_total: None,
             linked: 0,
             linked_total: None,
+            linked_not_woven: 0,
+            linked_not_woven_total: None,
+            linked_not_woven_keys: Vec::new(),
+            linked_definition: LINKED_DEFINITION,
+            orphans_definition: ORPHANS_DEFINITION,
             orphans: 0,
             orphans_total: None,
             dangling: 0,

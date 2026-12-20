@@ -480,3 +480,71 @@ fn a_hidden_referrer_does_not_make_a_visible_target_linked() {
     assert_eq!(estate.orphans, 0);
     assert_eq!(estate.linked, 2);
 }
+
+
+#[test]
+fn linked_minus_woven_is_rows_whose_only_edges_are_not_visible() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    conn.execute(
+        "INSERT INTO pen (name, kind, parent_id) VALUES ('stet', 'self', (SELECT id FROM pen WHERE name = 'estate'))",
+        [],
+    )
+    .expect("pen");
+
+    common::add_now(&conn, &embedder, &memory("a", "links to [[b]]", &[])).expect("a");
+    common::add_now(&conn, &embedder, &memory("b", "plain body", &[])).expect("b");
+    common::add_now(&conn, &embedder, &memory("c", "orphan body", &[])).expect("c");
+    common::add_now(
+        &conn,
+        &embedder,
+        &memory("d", "links only to [[nowhere]]", &[]),
+    )
+    .expect("d");
+
+    let mut hidden = memory("hidden-t", "a private target", &[]);
+    hidden.audience = ellmephant::names::Audience::new("pen:stet").unwrap();
+    hidden.asserted_by = Some(ellmephant::names::Pen::new("stet").unwrap());
+    common::add_now(&conn, &embedder, &hidden).expect("hidden");
+    common::add_now(&conn, &embedder, &memory("e", "links to [[hidden-t]]", &[])).expect("e");
+
+    let mut expired = memory("expired-t", "an expired target", &[]);
+    expired.keep_until = Some("2020-01-01 00:00:00".to_string());
+    common::add_now(&conn, &embedder, &expired).expect("expired");
+    common::add_now(&conn, &embedder, &memory("f", "links to [[expired-t]]", &[])).expect("f");
+
+    let reader = Reader::anonymous();
+    let s = stats::compute(&conn, &reader).expect("stats");
+    let h = ellmephant::store::health::compute_seen(&conn, &reader).expect("health");
+    let woven_count = ellmephant::store::health::woven_count(&conn, &reader).expect("woven_count");
+
+    assert_eq!(woven_count, 2, "a and b are the both-ends-visible edge");
+    assert_eq!(s.linked, 5, "a, b, d, e, f each have an edge row; c does not");
+    assert_eq!(s.linked, s.memories - s.orphans);
+    assert_eq!(s.linked_not_woven, s.linked - woven_count);
+    assert_eq!(
+        s.linked_not_woven, 3,
+        "d (missing), e (hidden target), f (expired target)"
+    );
+    assert_eq!(
+        s.linked_not_woven_keys,
+        vec![
+            "d".to_string(),
+            "e".to_string(),
+            "f".to_string()
+        ],
+        "the finder names exactly the rows the count counts"
+    );
+    assert_eq!(
+        s.linked_not_woven_total, None,
+        "anonymous sees everything visible here, so no total differs"
+    );
+    assert!(
+        s.linked_definition.contains("EDGE TABLE ALONE"),
+        "stats says which question linked answers"
+    );
+    assert!(s.linked_definition.contains("memory_health.woven"));
+    assert!(s.orphans_definition.contains("memory_search(orphans:true)"));
+    let _ = h;
+}

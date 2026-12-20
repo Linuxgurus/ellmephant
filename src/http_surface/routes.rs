@@ -410,4 +410,24 @@ pub const ROUTES: &[Route] = &[
         path: "/record/prune",
         tool: "record_prune",
     },
+    Route {
+        method: "GET",
+        path: "/short-term",
+        tool: "short_term_list",
+    },
+    Route {
+        method: "POST",
+        path: "/short-term/claim",
+        tool: "short_term_claim",
+    },
+    Route {
+        method: "GET",
+        path: "/short-term/neighbours",
+        tool: "short_term_neighbours",
+    },
+    Route {
+        method: "POST",
+        path: "/short-term/receipt",
+        tool: "short_term_receipt",
+    },
 ];

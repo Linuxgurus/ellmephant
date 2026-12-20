@@ -1583,3 +1583,83 @@ pub struct RecordPruneParams {
     #[schemars(description = "Actually delete (default false = dry run).")]
     pub apply: Option<bool>,
 }
+
+pub(super) const SHORT_TERM_CLAIM_DESCRIPTION: &str = "\
+Claim ONE pending short-term item for consolidation. Store verb ONLY: no model, no key, no prompt, \
+no schedule — the brain owns the worker and calls this order: `short_term_claim` → \
+`short_term_neighbours` → write the memory row via `memory_upsert`/`memory_fold` → \
+`short_term_receipt`. A row CREATED from an item MUST carry `origin = \"short_term:<id>\"` (#390 §4). \
+Claim is atomic and oldest-first (`id ASC`), sets `status = grouped`, `claimed_at`, and \
+`claimed_by = <proven pen>`; the calling reader's visibility applies (NULL audience = private to its \
+author `pen:<pen>`). Only `kind = remember` is eligible — `forget` rows belong to #400. Expired pending \
+items are moved to `short_term_discard` with reason `expired`, never silently skipped. A grouped claim \
+with no `filed_key` older than the hold returns to `pending` (crash recovery). Returns `{item}` (or \
+`{item: null}` when nothing is claimable).";
+
+pub(super) const SHORT_TERM_NEIGHBOURS_DESCRIPTION: &str = "\
+Advisory long-term context for one short-term item id: the nearest LONG-TERM memories by semantic + \
+lexical search over the item's information (reuses `memory_search`'s path and Reader visibility; no \
+visits/audit bump, no writes). Returns `{item, neighbours}` with each neighbour's `key`, `title`, \
+`snippet`, `via` (semantic/lexical/both), `distance`/`score` — enough to decide create/rewrite/discard, \
+not a verdict. Queue neighbours (other short_term rows) are #396, not built here. Order: claim → \
+neighbours → write the memory row via `memory_upsert`/`memory_fold` (a created row sets \
+`origin = \"short_term:<id>\"`) → receipt. Store verb only: no model/key/prompt.";
+
+pub(super) const SHORT_TERM_RECEIPT_DESCRIPTION: &str = "\
+Record what ONE claimed short-term item became: `outcome` is `create` | `rewrite` | `discard`. Write the \
+memory row FIRST through the existing store path (`memory_upsert`/`memory_fold`), and set \
+`origin = \"short_term:<id>\"` on a row created from the item (#390 §4); this verb never writes memory \
+rows. `create`/`rewrite` require `filed_key` naming an existing memory row the caller can read (a \
+receipt for a missing row is refused) and set `status = filed`, `filed_key`, `receipt`, `resolved_at`. \
+`discard` requires `reason` and MOVES the item to `short_term_discard` (kept searchable by its words \
+via FTS). Guard: only the proven pen holding the claim (`claimed_by`) or an ancestor may receipt; an \
+unclaimed, already-filed, or stale claim (older than the hold) is refused with a named reason. One item \
+at a time. Order: claim → neighbours → write → receipt.";
+
+pub(super) const SHORT_TERM_LIST_DESCRIPTION: &str = "\
+List short-term queue rows visible to the caller, oldest first (`id ASC`), with id, information, pen, \
+kind, audience, expiration, created, status, claimed_at, claimed_by, encoded_at and age_s. Filter \
+`status` = `pending` (default) | `grouped` | `filed`, and `limit` (default 50, max 500). Expired rows \
+are omitted; this read is READ-ONLY (no writes, no visits/audit) — claim runs the expired/stale sweep. \
+Other pens' private rows are not returned (NULL audience = private to author `pen:<pen>`). Worker order: \
+claim → neighbours → write memory via `memory_upsert`/`memory_fold` with `origin = \"short_term:<id>\"` \
+on a created row → receipt.";
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShortTermClaimsParams {}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShortTermNeighboursParams {
+    #[schemars(description = "The short-term item id (the `id` short_term_claim returned).")]
+    pub id: i64,
+    #[schemars(description = "How many long-term neighbours to bring back (default 8, max 50).")]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShortTermReceiptParams {
+    #[schemars(description = "The claimed short-term item id.")]
+    pub id: i64,
+    #[schemars(description = "create | rewrite | discard")]
+    pub outcome: String,
+    #[schemars(
+        description = "Required for create/rewrite: the existing memory key this item became; must be a row the caller can read."
+    )]
+    pub filed_key: Option<String>,
+    #[schemars(description = "Required for discard: why the item was dropped.")]
+    pub reason: Option<String>,
+    #[schemars(description = "Optional receipt text recorded on the row.")]
+    pub receipt: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShortTermListParams {
+    #[schemars(description = "pending (default) | grouped | filed")]
+    pub status: Option<String>,
+    #[schemars(description = "Rows to return (default 50, max 500).")]
+    pub limit: Option<usize>,
+}

@@ -102,6 +102,10 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("mail_surrogate_grant", "mail", false),
     ToolSpec::new("mail_surrogate_revoke", "mail", false),
     ToolSpec::new("mail_surrogate_list", "mail", false),
+    ToolSpec::new("short_term_claim", "core", true),
+    ToolSpec::new("short_term_neighbours", "core", true),
+    ToolSpec::new("short_term_receipt", "core", true),
+    ToolSpec::new("short_term_list", "core", true),
 ];
 
 pub fn spec(name: &str) -> Option<&'static ToolSpec> {

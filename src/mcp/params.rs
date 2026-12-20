@@ -1725,3 +1725,19 @@ pub struct ShortTermListParams {
     #[schemars(description = "Rows to return (default 50, max 500).")]
     pub limit: Option<usize>,
 }
+
+pub(super) const REMEMBER_DESCRIPTION: &str = "\
+Remember ONE fact or belief up to 250 characters. Enqueues a pending short-term item for later \
+filing; creates no memory row. Over the cap it refuses instead of truncating: split into facts \
+and send them one at a time.";
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RememberParams {
+    #[schemars(
+        description = "ONE fact or belief, up to 250 characters. The pen is the proven caller, not an argument."
+    )]
+    pub information: String,
+    #[schemars(description = "Optional UTC expiry for the short-term item (YYYY-MM-DD HH:MM:SS).")]
+    pub expiration: Option<String>,
+}

@@ -445,4 +445,9 @@ pub const ROUTES: &[Route] = &[
         path: "/short-term/receipt",
         tool: "short_term_receipt",
     },
+    Route {
+        method: "POST",
+        path: "/remember",
+        tool: "remember",
+    },
 ];

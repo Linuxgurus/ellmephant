@@ -283,6 +283,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0056_short_term_vec.sql"),
         "short-term vector index support: encoded_at drain/age index; short_term_vec is ensured at runtime (#394)",
     ),
+    (
+        57,
+        include_str!("../../migrations/0057_short_term_refusal.sql"),
+        "short_term_refusal: one row per refused remember, so the cap's refusal rate is a query (#392)",
+    ),
 ];
 
 /// The SQL a new store will run is checked in twice: once as the file `include_str!` reads, and

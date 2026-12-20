@@ -2,7 +2,9 @@ use std::collections::HashSet;
 
 use super::Session;
 use crate::error::Result;
+use crate::names::Pen;
 use crate::store;
+use crate::store::short_term;
 
 impl Session {
     pub fn claim_short_term(&self, id: i64) -> Result<Option<store::short_term_vec::Pending>> {
@@ -47,5 +49,11 @@ impl Session {
             }
         }
         Ok(items)
+    }
+}
+
+impl Session {
+    pub fn remember(&self, information: &str, pen: &Pen, expiration: Option<&str>) -> Result<i64> {
+        short_term::remember(&self.conn, information, pen, expiration)
     }
 }

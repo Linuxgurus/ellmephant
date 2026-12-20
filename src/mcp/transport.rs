@@ -195,6 +195,7 @@ fn routes(
             axum::routing::post(surface::record_digest),
         )
         .route("/record/prune", axum::routing::post(surface::record_prune))
+        .route("/remember", axum::routing::post(surface::remember))
         .route(
             "/mail",
             axum::routing::get(surface::mail_index).post(surface::mail_send),

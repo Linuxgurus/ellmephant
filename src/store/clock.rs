@@ -22,8 +22,11 @@ pub fn now(conn: &Connection) -> Result<String> {
 pub fn canonical(conn: &Connection, raw: &str) -> Result<String> {
     let stamp = raw.trim();
     let normal: Option<String> = conn
-        .query_row("SELECT datetime(?1)", params![stamp], |r| r.get(0))
-        .optional()?;
+        .query_row("SELECT datetime(?1)", params![stamp], |r| {
+            r.get::<_, Option<String>>(0)
+        })
+        .optional()?
+        .flatten();
     match normal {
         Some(normal) if normal == stamp => Ok(normal),
         _ => Err(Error::Invalid(format!(

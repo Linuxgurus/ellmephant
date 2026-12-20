@@ -51,6 +51,35 @@ impl MemoryServer {
     }
 
     #[tool(
+        name = "remember",
+        description = REMEMBER_DESCRIPTION,
+        annotations(
+            title = "Remember a short-term fact",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn remember(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<RememberParams>,
+    ) -> std::result::Result<String, String> {
+        let pen = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
+        let id = self
+            .with_store("remember", move |s| {
+                s.remember(&p.information, &pen, p.expiration.as_deref())
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(json_ok(serde_json::json!({
+            "id": id,
+            "status": "pending",
+        })))
+    }
+
+    #[tool(
         name = "record_observe",
         description = RECORD_OBSERVE_DESCRIPTION,
         annotations(

@@ -39,6 +39,7 @@ wrappers over the same `Session`. This adds a door; it does not move one.
 | `GET /stats`, `GET /dupes`, `GET /projects` | the read surfaces | **implemented** |
 | `GET /memory/{key}`, `GET /memory/{key}/backlinks` | one memory, body included | **implemented** |
 | `GET /search?q=&k=&tag=` | the query surface | **implemented** |
+| `GET /reminisce?query=&limit=&k=` | short-term first, marked provisional | **implemented** |
 | `POST /memory`, `DELETE /memory/{key}`, `POST /memory/{key}/merge` | writes | **implemented** |
 | `POST /memory/{key}/upvote`, `POST /project` | writes | **implemented** |
 | `POST /reembed` | QUEUES a re-embed (`{queued: N}`) and returns; the worker does the work | **implemented** |
@@ -168,6 +169,7 @@ becomes a compatibility shim for clients that speak it rather than a dependency 
 | `memory_merge` | `POST /memory/{key}/merge` | **implemented** |
 | `memory_fold` | `POST /memory/{key}/fold` | **implemented** |
 | `memory_search` | `GET /search` | **implemented** |
+| `reminisce` | `GET /reminisce` | **implemented** |
 | `semantic_search` | `GET /semantic` | **implemented** |
 | `memory_get` | `GET /memory/{key}` | **implemented** |
 | `memory_history` | `GET /history` | **implemented** |
@@ -326,6 +328,7 @@ Reads — no auth, `?format=json` everywhere; pure except the `visits` counter:
 | GET | `/memory/{key}` | `memory_get` | counts a `visits` read unless `?audit=true` |
 | GET | `/memory/{key}/backlinks` | `memory_backlinks` | — |
 | GET | `/search` | `memory_search` | `?q=&k=&max_distance=&expand=&min_chars=&max_chars=&orphans=true&untagged=true&fields=a,b&tag=x&tag=y` |
+| GET | `/reminisce` | `reminisce` | `?query=&limit=&k=` |
 | GET | `/dupes` | `memory_dupes` | `?max_distance=&limit=` |
 | GET | `/garbage` | `memory_garbage` | `?limit=` |
 | GET | `/style` | `memory_style` | `?limit=` |

@@ -233,10 +233,12 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
                 "reminisce needs a `query`".into(),
             ));
         }
-        let limit = p
-            .limit
-            .unwrap_or(crate::store::reminisce::DEFAULT_LIMIT)
-            .max(1);
+        let limit = p.limit.unwrap_or(crate::store::reminisce::DEFAULT_LIMIT);
+        if limit == 0 {
+            return Err(crate::error::Error::Invalid(
+                "reminisce `limit` must be at least 1".into(),
+            ));
+        }
         let k = p.k;
         self.with_read("reminisce", reader, move |s| {
             Ok(s.reminisce(&query, limit, k))

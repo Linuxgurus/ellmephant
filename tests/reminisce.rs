@@ -11,7 +11,7 @@ use ellmephant::embed::HashEmbedder;
 use ellmephant::http::{HttpState, LockWatch};
 use ellmephant::mcp::{MemoryServer, http_router};
 use ellmephant::model::Spec;
-use ellmephant::names::{Key, Pen};
+use ellmephant::names::{Audience, Key, Pen};
 use ellmephant::store::Memory;
 use ellmephant::store::audience::Reader;
 use ellmephant::store::reminisce::{DEFAULT_LIMIT, Reply};
@@ -81,6 +81,40 @@ fn seed_memory(paths: &Paths, key: &str, title: &str, body: &str) {
         },
     )
     .expect("add memory");
+}
+
+fn seed_memory_with_audience(
+    paths: &Paths,
+    key: &str,
+    title: &str,
+    body: &str,
+    author: &str,
+    audience: &str,
+) {
+    let conn = db::open(paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    common::add_now(
+        &conn,
+        &embedder,
+        &Memory {
+            key: Key::new(key).expect("key"),
+            title: title.to_string(),
+            body: body.to_string(),
+            asserted_by: Some(Pen::new(author).expect("pen")),
+            audience: Audience::new(audience).expect("audience"),
+            ..Default::default()
+        },
+    )
+    .expect("add memory");
+}
+
+fn seed_pen(conn: &Connection, name: &str, parent: Option<&str>) {
+    conn.execute(
+        "INSERT OR IGNORE INTO pen (name, kind, parent_id)
+         VALUES (?1, 'self', (SELECT id FROM pen WHERE name = ?2))",
+        rusqlite::params![name, parent],
+    )
+    .expect("seed pen");
 }
 
 #[test]
@@ -174,6 +208,65 @@ fn null_audience_is_private_to_its_author_pen() {
 }
 
 #[test]
+fn explicit_pen_and_subtree_audiences_are_enforced() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = Paths::from_root(dir.path());
+    let conn = db::open(&paths).expect("open");
+    seed_pen(&conn, "james", Some("estate"));
+    seed_pen(&conn, "stet", Some("james"));
+    seed_pen(&conn, "cline", Some("james"));
+    let pen_only = enqueue(
+        &conn,
+        "audienceprobe pen only",
+        "james",
+        Some("pen:james"),
+        "pending",
+        None,
+    );
+    let stet_subtree = enqueue(
+        &conn,
+        "audienceprobe stet subtree",
+        "stet",
+        Some("subtree:stet"),
+        "pending",
+        None,
+    );
+    let james_subtree = enqueue(
+        &conn,
+        "audienceprobe james subtree",
+        "james",
+        Some("subtree:james"),
+        "pending",
+        None,
+    );
+
+    let seen = |pen: &str| {
+        read_session(&paths, Some(pen))
+            .reminisce("audienceprobe", DEFAULT_LIMIT, None)
+            .short_term
+            .items
+            .into_iter()
+            .map(|item| item.id)
+            .collect::<Vec<_>>()
+    };
+
+    let james = seen("james");
+    assert!(james.contains(&pen_only));
+    assert!(james.contains(&james_subtree));
+    assert!(!james.contains(&stet_subtree));
+
+    let stet = seen("stet");
+    assert!(!stet.contains(&pen_only));
+    assert!(stet.contains(&stet_subtree));
+    assert!(stet.contains(&james_subtree));
+
+    let cline = seen("cline");
+    assert!(!cline.contains(&pen_only));
+    assert!(!cline.contains(&stet_subtree));
+    assert!(cline.contains(&james_subtree));
+}
+
+#[test]
 fn long_term_memory_appears_after_short_term_section() {
     let dir = tempfile::tempdir().expect("tempdir");
     let paths = Paths::from_root(dir.path());
@@ -207,6 +300,49 @@ fn long_term_memory_appears_after_short_term_section() {
     let short_pos = wire.find("\"short_term\"").expect("short_term field");
     let long_pos = wire.find("\"long_term\"").expect("long_term field");
     assert!(short_pos < long_pos, "{wire}");
+}
+
+#[test]
+fn hidden_long_term_hits_are_omitted() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = Paths::from_root(dir.path());
+    let conn = db::open(&paths).expect("open");
+    seed_pen(&conn, "james", Some("estate"));
+    seed_memory(
+        &paths,
+        "visible-probe",
+        "Hiddenprobe visible",
+        "hiddenprobe visible to stet",
+    );
+    seed_memory_with_audience(
+        &paths,
+        "hidden-probe",
+        "Hiddenprobe secret",
+        "hiddenprobe only for james",
+        "james",
+        "pen:james",
+    );
+
+    let reply = read_session(&paths, Some("stet")).reminisce("hiddenprobe", DEFAULT_LIMIT, None);
+    assert!(reply.long_term.error.is_none());
+    assert!(
+        reply
+            .long_term
+            .hits
+            .iter()
+            .any(|hit| hit.key == "visible-probe"),
+        "{:?}",
+        reply.long_term.hits
+    );
+    assert!(
+        !reply
+            .long_term
+            .hits
+            .iter()
+            .any(|hit| hit.key == "hidden-probe"),
+        "{:?}",
+        reply.long_term.hits
+    );
 }
 
 #[test]
@@ -363,6 +499,48 @@ async fn http_reminisce_returns_sections_with_provisional_items() {
     );
     assert!(value["long_term"]["error"].is_null());
     assert!(value["long_term"]["hits"].is_array());
+}
+
+#[tokio::test]
+async fn http_reminisce_rejects_zero_limit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = Paths::from_root(dir.path());
+    paths.ensure().expect("paths");
+    let conn = db::open(&paths).expect("open");
+    enqueue(
+        &conn,
+        "gateway public pending",
+        "stet",
+        Some("public"),
+        "pending",
+        None,
+    );
+
+    let watch = Arc::new(LockWatch::new());
+    let state = HttpState::new(paths.clone(), config(), Arc::clone(&watch), Instant::now());
+    let server = MemoryServer::with_watch(Arc::new(Mutex::new(open_session(&paths))), watch);
+    let app = http_router(server, "127.0.0.1", state);
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/reminisce?query=gateway&limit=0&format=json")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+    assert!(
+        value["error"]
+            .as_str()
+            .is_some_and(|message| message.contains("limit")),
+        "{value}"
+    );
 }
 
 #[tokio::test]

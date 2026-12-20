@@ -513,13 +513,7 @@ impl Session {
             max_distance: self.default_max_distance(),
             ..Query::default()
         };
-        let bundle = if q.text.is_some() {
-            self.encoder
-                .with(|e| search::run(&self.conn, Some(e), &self.reader, &q))?
-        } else {
-            search::run(&self.conn, None, &self.reader, &q)?
-        };
-        Ok(bundle.hits)
+        Ok(self.search(&q)?.hits)
     }
 
     fn audit(&self, key: Option<&Key>, why: store::audit::Why, detail: Option<&str>) {

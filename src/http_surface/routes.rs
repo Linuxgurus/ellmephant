@@ -426,6 +426,16 @@ pub const ROUTES: &[Route] = &[
         tool: "short_term_claim",
     },
     Route {
+        method: "POST",
+        path: "/short-term/group/pull",
+        tool: "short_term_group_pull",
+    },
+    Route {
+        method: "GET",
+        path: "/short-term/group",
+        tool: "short_term_group",
+    },
+    Route {
         method: "GET",
         path: "/short-term/neighbours",
         tool: "short_term_neighbours",

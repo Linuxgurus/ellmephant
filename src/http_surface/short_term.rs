@@ -31,6 +31,102 @@ pub async fn short_term_claim(
     )
 }
 
+pub async fn short_term_group_pull(
+    State(state): State<HttpState>,
+    server: Server,
+    caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    let params = Params::parse(raw.as_deref());
+    let json = params.json();
+    let _ = authorize(&state, &headers, json)?;
+    let pen = proven_pen(&caller, json)?;
+    let limit = params
+        .parse_as::<usize>("limit")
+        .map_err(|msg| ApiError::bad(json, msg))?
+        .unwrap_or(store::consolidator::DEFAULT_GROUP_LIMIT)
+        .clamp(1, store::consolidator::MAX_GROUP_LIMIT);
+    let out = server
+        .with_store("short_term_group_pull", move |s| {
+            s.short_term_group_pull(&pen, limit)
+        })
+        .await
+        .map_err(|e| ApiError::store(json, e))?;
+    present(
+        StatusCode::OK,
+        json,
+        &report(
+            out,
+            |out| json_ok(serde_json::to_value(out).unwrap_or_default()),
+            |out| {
+                let label = out.group_id.as_deref().unwrap_or("(empty)");
+                let mut text = format!("short-term group {label} — {} item(s)\n", out.items.len());
+                for item in &out.items {
+                    let via = item.via.as_deref().unwrap_or("seed");
+                    text.push_str(&format!(
+                        "  #{} [{}] {}  {}\n",
+                        item.id, via, item.pen, item.information
+                    ));
+                }
+                if let Some(err) = &out.lexical_error {
+                    text.push_str(&format!("  lexical_error: {err}\n"));
+                }
+                if let Some(err) = &out.semantic_error {
+                    text.push_str(&format!("  semantic_error: {err}\n"));
+                }
+                text
+            },
+        ),
+    )
+}
+
+pub async fn short_term_group(
+    server: Server,
+    caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+) -> ApiResult<Response> {
+    let params = Params::parse(raw.as_deref());
+    let json = params.json();
+    let group_id = match params.maybe("group_id") {
+        Some(id) => id.to_string(),
+        None => return Err(ApiError::bad(json, "`group_id` is required")),
+    };
+    let reader = reader_from(&caller);
+    let lookup = group_id.clone();
+    let items = server
+        .with_read("short_term_group", reader, move |s| {
+            s.short_term_group(&lookup)
+        })
+        .await
+        .map_err(|e| ApiError::store(json, e))?;
+    let out = (group_id, items);
+    present(
+        StatusCode::OK,
+        json,
+        &report(
+            out,
+            |(group_id, items)| {
+                json_ok(serde_json::json!({
+                    "group_id": group_id,
+                    "count": items.len(),
+                    "items": items,
+                }))
+            },
+            |(group_id, items)| {
+                let mut text = format!("short-term group {group_id} — {} row(s)\n", items.len());
+                for item in items {
+                    text.push_str(&format!(
+                        "  #{} [{}] {}  {}\n",
+                        item.id, item.status, item.pen, item.information
+                    ));
+                }
+                text
+            },
+        ),
+    )
+}
+
 pub async fn short_term_neighbours(
     server: Server,
     caller: crate::identity::Caller,

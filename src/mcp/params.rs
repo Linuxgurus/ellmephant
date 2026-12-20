@@ -1607,9 +1607,10 @@ pub struct RecordPruneParams {
 
 pub(super) const SHORT_TERM_CLAIM_DESCRIPTION: &str = "\
 Claim ONE pending short-term item for consolidation. Store verb ONLY: no model, no key, no prompt, \
-no schedule — the brain owns the worker and calls this order: `short_term_claim` → \
-`short_term_neighbours` → write the memory row via `memory_upsert`/`memory_fold` → \
-`short_term_receipt`. A row CREATED from an item MUST carry `origin = \"short_term:<id>\"` (#390 §4). \
+no schedule — the brain owns the worker and calls this order: `short_term_claim` (or \
+`short_term_group_pull` for a group) → `short_term_neighbours` → write the memory row via \
+`memory_upsert`/`memory_fold` → `short_term_receipt`. A row CREATED from an item MUST carry \
+`origin = \"short_term:<id>\"` (#390 §4). \
 Claim is atomic and oldest-first (`id ASC`), sets `status = grouped`, `claimed_at`, and \
 `claimed_by = <proven pen>`; the calling reader's visibility applies (NULL audience = private to its \
 author `pen:<pen>`). Only `kind = remember` is eligible — `forget` rows belong to #400. Expired pending \
@@ -1622,9 +1623,31 @@ Advisory long-term context for one short-term item id: the nearest LONG-TERM mem
 lexical search over the item's information (reuses `memory_search`'s path and Reader visibility; no \
 visits/audit bump, no writes). Returns `{item, neighbours}` with each neighbour's `key`, `title`, \
 `snippet`, `via` (semantic/lexical/both), `distance`/`score` — enough to decide create/rewrite/discard, \
-not a verdict. Expired rows are refused by id. Queue neighbours (other short_term rows) are #396, not built here. Order: claim → \
-neighbours → write the memory row via `memory_upsert`/`memory_fold` (a created row sets \
-`origin = \"short_term:<id>\"`) → receipt. Store verb only: no model/key/prompt.";
+not a verdict. Expired rows are refused by id. Queue neighbours (other short_term rows) are pulled \
+by `short_term_group_pull`. Order: claim → neighbours or group_pull → write the memory row via \
+`memory_upsert`/`memory_fold` (a created row sets `origin = \"short_term:<id>\"`) → receipt. Store \
+verb only: no model/key/prompt.";
+
+pub(super) const SHORT_TERM_GROUP_PULL_DESCRIPTION: &str = "\
+Pull ONE consolidation group: pick the oldest visible pending `kind = remember` seed past the hold \
+(`short_term_hold_secs` config item, default 900s since `created`; an item inside the hold is not a \
+seed), pull its pending queue neighbours via lexical `short_term_fts` terms and, when the \
+`short_term_vec` table and an embedder are available, semantic cosine (each neighbour states \
+`via` = lexical | semantic | both plus score/distance). Then mark the seed and every neighbour \
+`status = grouped`, `group_id = stg-<seed id>-<UTC YYYYMMDDHHMMSS>`, `claimed_at = now`, \
+`claimed_by = <proven pen>` in ONE IMMEDIATE transaction. Already claimed/grouped, expired, hidden \
+and `kind = forget` rows are never pulled; the seed always joins alone if no neighbour matches. \
+Returns `{group_id, items, lexical_error, semantic_error}`; `lexical_error` and `semantic_error` \
+are separate fields so \"no neighbours\" and \"lookup failed\" are distinguishable. An empty group \
+(no eligible seed) is not an error. Order: `short_term_group_pull` → write memory via \
+`memory_upsert`/`memory_fold` with `origin = \"short_term:<id>\"` → `short_term_receipt` per item. \
+Store verb only: no model/key/prompt/schedule.";
+
+pub(super) const SHORT_TERM_GROUP_DESCRIPTION: &str = "\
+Read one short-term consolidation group by `group_id`, visible-scoped and oldest first (`id ASC`), \
+with the full queue row fields. Read-only: no writes, no visits/audit. Use after \
+`short_term_group_pull`, then write memory via `memory_upsert`/`memory_fold` with \
+`origin = \"short_term:<id>\"`, then `short_term_receipt` per item.";
 
 pub(super) const SHORT_TERM_RECEIPT_DESCRIPTION: &str = "\
 Record what ONE claimed short-term item became: `outcome` is `create` | `rewrite` | `discard`. Write the \
@@ -1636,7 +1659,7 @@ receipt for a missing row is refused) and set `status = filed`, `filed_key`, `re
 via FTS). A claimed item past its expiration is moved to `short_term_discard` with reason `expired`. \
 Guard: only the proven pen holding the claim (`claimed_by`) or an ancestor may receipt; an \
 unclaimed, already-filed, or stale claim (older than the hold) is refused with a named reason. Non-visible \
-callers get a uniform not-found. One item at a time. Order: claim → neighbours → write → receipt.";
+callers get a uniform not-found. One item at a time. Order: claim/group_pull → neighbours → write → receipt.";
 
 pub(super) const SHORT_TERM_LIST_DESCRIPTION: &str = "\
 List short-term queue rows visible to the caller, oldest first (`id ASC`), with id, information, pen, \
@@ -1644,12 +1667,28 @@ kind, audience, expiration, created, status, claimed_at, claimed_by, encoded_at 
 `status` = `pending` (default) | `grouped` | `filed`, and `limit` (default 50, max 500). Expired rows \
 are omitted; this read is READ-ONLY (no writes, no visits/audit) — claim runs the expired/stale sweep. \
 Other pens' private rows are not returned (NULL audience = private to author `pen:<pen>`). Worker order: \
-claim → neighbours → write memory via `memory_upsert`/`memory_fold` with `origin = \"short_term:<id>\"` \
-on a created row → receipt.";
+claim/group_pull → neighbours → write memory via `memory_upsert`/`memory_fold` with \
+`origin = \"short_term:<id>\"` on a created row → receipt.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ShortTermClaimsParams {}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShortTermGroupPullParams {
+    #[schemars(
+        description = "Maximum queue neighbours to pull beside the seed (default 8, max 50)."
+    )]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShortTermGroupParams {
+    #[schemars(description = "The group_id returned by short_term_group_pull.")]
+    pub group_id: String,
+}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]

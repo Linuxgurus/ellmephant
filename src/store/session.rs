@@ -34,9 +34,9 @@ impl Encoder {
         })
     }
 
-    pub fn with<T>(&self, f: impl FnOnce(&dyn Embedder) -> Result<T>) -> Result<T> {
+    fn embedder(&self) -> Result<&dyn Embedder> {
         if let Some(embedder) = self.inner.get() {
-            return f(embedder.as_ref());
+            return Ok(embedder.as_ref());
         }
         {
             let _loading = self.loading.lock().unwrap_or_else(|e| e.into_inner());
@@ -58,7 +58,21 @@ impl Encoder {
                 );
             }
         }
-        f(self.inner.get().expect("set just above").as_ref())
+        Ok(self.inner.get().expect("set just above").as_ref())
+    }
+
+    pub fn with<T>(&self, f: impl FnOnce(&dyn Embedder) -> Result<T>) -> Result<T> {
+        f(self.embedder()?)
+    }
+
+    pub fn with_optional<T>(
+        &self,
+        f: impl FnOnce(Option<&dyn Embedder>, Option<String>) -> Result<T>,
+    ) -> Result<T> {
+        match self.embedder() {
+            Ok(embedder) => f(Some(embedder), None),
+            Err(err) => f(None, Some(err.to_string())),
+        }
     }
 
     pub fn inject(&self, embedder: Box<dyn Embedder>) {

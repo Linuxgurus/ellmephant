@@ -22,6 +22,14 @@ use crate::store::audience::{self, Reader};
 use crate::store::visibility::AudienceResolver;
 use crate::store::{clock, pen as pens};
 
+mod group;
+
+pub(crate) use group::group_pull_with;
+pub use group::{
+    DEFAULT_GROUP_LIMIT, DEFAULT_HOLD_SECS, GroupItem, GroupPull, HOLD_CONFIG_KEY, MAX_GROUP_LIMIT,
+    group, group_pull,
+};
+
 /// How long a `grouped` claim may sit unfiled before it is recovered to `pending`.
 /// Named and public so the rule is testable and one number, not a scattered literal.
 pub const CLAIM_HOLD_SECS: i64 = 3600;

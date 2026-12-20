@@ -276,6 +276,14 @@ fn routes(
             axum::routing::post(surface::short_term_claim),
         )
         .route(
+            "/short-term/group/pull",
+            axum::routing::post(surface::short_term_group_pull),
+        )
+        .route(
+            "/short-term/group",
+            axum::routing::get(surface::short_term_group),
+        )
+        .route(
             "/short-term/neighbours",
             axum::routing::get(surface::short_term_neighbours),
         )

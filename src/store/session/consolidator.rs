@@ -1,11 +1,34 @@
 use super::Session;
 use crate::error::Result;
 use crate::names::Pen;
-use crate::store::consolidator::{self, Item, Neighbours, Receipt, ReceiptInput};
+use crate::store::audience::Reader;
+use crate::store::consolidator::{self, GroupPull, Item, Neighbours, Receipt, ReceiptInput};
 
 impl Session {
     pub fn short_term_claim(&self, caller: &Pen) -> Result<Option<Item>> {
         consolidator::claim(&self.conn, caller)
+    }
+
+    pub fn short_term_group_pull(&self, caller: &Pen, limit: usize) -> Result<GroupPull> {
+        let max_distance = self.default_max_distance();
+        let reader = Reader::pen(caller)
+            .in_tree(&self.conn)
+            .with_borrowed(&self.conn);
+        self.encoder.with_optional(|embedder, embedder_error| {
+            consolidator::group_pull_with(
+                &self.conn,
+                embedder,
+                embedder_error.as_deref(),
+                &reader,
+                caller,
+                limit,
+                max_distance,
+            )
+        })
+    }
+
+    pub fn short_term_group(&self, group_id: &str) -> Result<Vec<Item>> {
+        consolidator::group(&self.conn, &self.reader, group_id)
     }
 
     pub fn short_term_receipt(&self, caller: &Pen, input: &ReceiptInput<'_>) -> Result<Receipt> {

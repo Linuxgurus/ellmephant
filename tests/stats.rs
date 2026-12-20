@@ -480,3 +480,78 @@ fn a_hidden_referrer_does_not_make_a_visible_target_linked() {
     assert_eq!(estate.orphans, 0);
     assert_eq!(estate.linked, 2);
 }
+
+#[test]
+fn linked_minus_woven_is_rows_whose_only_edges_are_not_visible() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    conn.execute(
+        "INSERT INTO pen (name, kind, parent_id) VALUES ('stet', 'self', (SELECT id FROM pen WHERE name = 'estate'))",
+        [],
+    )
+    .expect("pen");
+
+    common::add_now(&conn, &embedder, &memory("a", "links to [[b]]", &[])).expect("a");
+    common::add_now(&conn, &embedder, &memory("b", "plain body", &[])).expect("b");
+    common::add_now(&conn, &embedder, &memory("c", "orphan body", &[])).expect("c");
+    common::add_now(
+        &conn,
+        &embedder,
+        &memory("d", "links only to [[nowhere]]", &[]),
+    )
+    .expect("d");
+
+    let mut hidden = memory("hidden-t", "a private target", &[]);
+    hidden.audience = ellmephant::names::Audience::new("pen:stet").unwrap();
+    hidden.asserted_by = Some(ellmephant::names::Pen::new("stet").unwrap());
+    common::add_now(&conn, &embedder, &hidden).expect("hidden");
+    common::add_now(&conn, &embedder, &memory("e", "links to [[hidden-t]]", &[])).expect("e");
+
+    let mut expired = memory("expired-t", "an expired target", &[]);
+    expired.keep_until = Some("2020-01-01 00:00:00".to_string());
+    common::add_now(&conn, &embedder, &expired).expect("expired");
+    common::add_now(
+        &conn,
+        &embedder,
+        &memory("f", "links to [[expired-t]]", &[]),
+    )
+    .expect("f");
+
+    let reader = Reader::anonymous();
+    let s = stats::compute(&conn, &reader).expect("stats");
+    let h = ellmephant::store::health::compute_seen(&conn, &reader).expect("health");
+    let woven_count = ellmephant::store::health::woven_count(&conn, &reader).expect("woven_count");
+
+    assert_eq!(woven_count, 2, "a and b are the both-ends-visible edge");
+    assert!(
+        (h.woven.expect("woven") - 100.0 * woven_count as f64 / s.memories as f64).abs() < 1e-9,
+        "health's percentage is the same woven count over the same visible rows"
+    );
+    assert_eq!(
+        s.orphans, 3,
+        "c has no edge; e and f point at a hidden or expired target the reader cannot follow"
+    );
+    assert_eq!(s.linked, 3, "a, b and d");
+    assert_eq!(s.linked, s.memories - s.orphans);
+    assert_eq!(s.linked_not_woven, s.linked - woven_count);
+    assert_eq!(
+        s.linked_not_woven, 1,
+        "d: its only edge points at [[nowhere]]"
+    );
+    assert_eq!(
+        s.linked_not_woven_keys,
+        vec!["d".to_string()],
+        "the finder names exactly the row the count counts"
+    );
+    assert!(
+        s.linked_not_woven_total.is_some(),
+        "the total differs: the hidden target row and its edge are rows anonymous cannot see"
+    );
+    assert!(
+        s.linked_definition.contains("MISSING from the store"),
+        "stats says what linked counts"
+    );
+    assert!(s.linked_definition.contains("memory_health.woven"));
+    assert!(s.orphans_definition.contains("memory_search(orphans:true)"));
+}

@@ -34,6 +34,9 @@ pub struct StatsScope {
     pub sees_all: bool,
 }
 
+pub const LINKED_DEFINITION: &str = "linked is `rows - orphans`: VISIBLE rows the stats scope counts as having an edge. `orphans` is the complement: a visible row with no edge to a visible target and no inbound edge from a visible referrer. An edge whose target is MISSING from the store still counts as an edge (the row is linked and the target is counted in `dangling`); an edge to a hidden or expired target does NOT (the row is an orphan). `memory_health.woven` counts the narrower set (an edge counts only when BOTH ends are visible, and only the memory link kind), so linked >= woven and `linked_not_woven` (keys in `linked_not_woven_keys`) is the difference: rows linked only through a missing target or a project link.";
+pub const ORPHANS_DEFINITION: &str = "orphans is the count of VISIBLE rows with no edge the reader can follow: no edge to a visible target and no inbound edge from a visible referrer. An edge to a missing key counts as an edge; an edge to a hidden or expired target does not. `orphans_total` is the ALL store count: rows with no `memory_link` edge row at all. `memory_search(orphans:true)` uses the store-wide predicate but its results are reader-scoped like every search.";
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Stats {
     pub scope: StatsScope,
@@ -95,6 +98,13 @@ pub struct Stats {
     pub orphans: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub orphans_total: Option<i64>,
+    pub linked_not_woven: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linked_not_woven_total: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_not_woven_keys: Vec<String>,
+    pub linked_definition: &'static str,
+    pub orphans_definition: &'static str,
     pub dangling: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dangling_total: Option<i64>,
@@ -179,6 +189,20 @@ fn diff(visible: i64, total: i64) -> Option<i64> {
     (visible != total).then_some(total)
 }
 
+pub fn linked_not_woven_keys(conn: &Connection, reader: &Reader) -> Result<Vec<String>> {
+    let orphaning = "NOT EXISTS (SELECT 1 FROM memory_link l WHERE l.from_id = m.id AND ( \
+             l.to_type <> 'memory' \
+             OR l.to_key NOT IN (SELECT key FROM memory) \
+             OR l.to_key IN (SELECT key FROM memory WHERE {pred}))) \
+         AND NOT EXISTS (SELECT 1 FROM memory_link l JOIN memory r ON r.id = l.from_id \
+             WHERE l.to_type = 'memory' AND l.to_key = m.key AND ({pred}))";
+    let clause = format!(
+        "SELECT m.key FROM memory m WHERE ({{pred}}) AND NOT ({orphaning}) AND NOT ({}) ORDER BY m.key",
+        crate::store::health::WOVEN_PREDICATE
+    );
+    reader.scope().rows(conn, &clause, |r| r.get(0))
+}
+
 pub fn vocabulary(
     conn: &Connection,
     reader: &crate::store::audience::Reader,
@@ -199,6 +223,14 @@ pub fn compute_with(conn: &Connection, reader: &Reader, with_tags: bool) -> Resu
     let tag_info = tag_summary(conn, &sides, with_tags)?;
     let rows = row_index(conn, &sides)?;
     let links = link_summary(conn, &sides, &rows)?;
+    let woven = crate::store::health::woven_count(conn, reader)?;
+    let woven_total = crate::store::audience::Scope::all_live().count(
+        conn,
+        "memory m",
+        crate::store::health::WOVEN_PREDICATE,
+    )?;
+    let linked_not_woven = (t.memories - links.orphans) - woven;
+    let gap_keys = linked_not_woven_keys(conn, reader)?;
     let citations = citation_summary(conn, &sides, &rows)?;
     let rankings = useful_rankings(conn, &sides)?;
     let queue = encode::counts(conn)?;
@@ -262,6 +294,14 @@ pub fn compute_with(conn: &Connection, reader: &Reader, with_tags: bool) -> Resu
             t.memories - links.orphans,
             total.memories - links.orphans_total,
         ),
+        linked_not_woven,
+        linked_not_woven_total: diff(
+            linked_not_woven,
+            (total.memories - links.orphans_total) - woven_total,
+        ),
+        linked_not_woven_keys: gap_keys,
+        linked_definition: LINKED_DEFINITION,
+        orphans_definition: ORPHANS_DEFINITION,
         orphans: links.orphans,
         orphans_total: diff(links.orphans, links.orphans_total),
         dangling: links.dangling,
@@ -359,6 +399,11 @@ mod tests {
             edges_total: None,
             linked: 0,
             linked_total: None,
+            linked_not_woven: 0,
+            linked_not_woven_total: None,
+            linked_not_woven_keys: Vec::new(),
+            linked_definition: LINKED_DEFINITION,
+            orphans_definition: ORPHANS_DEFINITION,
             orphans: 0,
             orphans_total: None,
             dangling: 0,

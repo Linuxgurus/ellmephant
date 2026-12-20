@@ -535,15 +535,18 @@ fn linked_minus_woven_is_rows_whose_only_edges_are_not_visible() {
     assert_eq!(s.linked, 3, "a, b and d");
     assert_eq!(s.linked, s.memories - s.orphans);
     assert_eq!(s.linked_not_woven, s.linked - woven_count);
-    assert_eq!(s.linked_not_woven, 1, "d: its only edge points at [[nowhere]]");
+    assert_eq!(
+        s.linked_not_woven, 1,
+        "d: its only edge points at [[nowhere]]"
+    );
     assert_eq!(
         s.linked_not_woven_keys,
         vec!["d".to_string()],
         "the finder names exactly the row the count counts"
     );
-    assert_eq!(
-        s.linked_not_woven_total, None,
-        "anonymous sees every visible row here, so no total differs"
+    assert!(
+        s.linked_not_woven_total.is_some(),
+        "the total differs: the hidden target row and its edge are rows anonymous cannot see"
     );
     assert!(
         s.linked_definition.contains("MISSING from the store"),

@@ -30,6 +30,70 @@ impl MemoryServer {
     }
 
     #[tool(
+        name = "short_term_group_pull",
+        description = SHORT_TERM_GROUP_PULL_DESCRIPTION,
+        annotations(
+            title = "Pull one short-term consolidation group",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn short_term_group_pull(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<ShortTermGroupPullParams>,
+    ) -> std::result::Result<String, String> {
+        let pen = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
+        let limit = p
+            .limit
+            .unwrap_or(store::consolidator::DEFAULT_GROUP_LIMIT)
+            .clamp(1, store::consolidator::MAX_GROUP_LIMIT);
+        let out = self
+            .with_store("short_term_group_pull", move |s| {
+                s.short_term_group_pull(&pen, limit)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(json_ok(
+            serde_json::to_value(&out).map_err(|e| e.to_string())?,
+        ))
+    }
+
+    #[tool(
+        name = "short_term_group",
+        description = SHORT_TERM_GROUP_DESCRIPTION,
+        annotations(
+            title = "Read one short-term group",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn short_term_group(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<ShortTermGroupParams>,
+    ) -> std::result::Result<String, String> {
+        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
+        let group_id = p.group_id;
+        let label = group_id.clone();
+        let items = self
+            .with_read("short_term_group", reader, move |s| {
+                s.short_term_group(&group_id)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(json_ok(serde_json::json!({
+            "group_id": label,
+            "count": items.len(),
+            "items": items,
+        })))
+    }
+
+    #[tool(
         name = "short_term_neighbours",
         description = SHORT_TERM_NEIGHBOURS_DESCRIPTION,
         annotations(

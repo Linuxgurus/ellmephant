@@ -273,6 +273,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0054_short_term.sql"),
         "the short-term memory queue: short_term, short_term_discard and its word index (#390, #391)",
     ),
+    (
+        55,
+        include_str!("../../migrations/0055_short_term_discard_fts_update.sql"),
+        "short_term_discard_fts: the missing UPDATE OF information trigger (#402 review nit)",
+    ),
 ];
 
 /// The SQL a new store will run is checked in twice: once as the file `include_str!` reads, and

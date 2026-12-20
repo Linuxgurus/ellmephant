@@ -243,3 +243,23 @@ fn the_queue_survives_a_reopen() {
     assert_eq!(matches(&conn, "refuses"), vec![id]);
     assert_eq!(discard_matches(&conn, "glanced").len(), 1);
 }
+
+#[test]
+fn a_discard_text_update_reindexes() {
+    let conn = store();
+    conn.execute(
+        "INSERT INTO short_term_discard (information, pen, created, reason) VALUES ('a discarded fact', 'stet', '2026-12-20 05:00:00', 'dup')",
+        [],
+    )
+    .expect("discard");
+    let did = conn.last_insert_rowid();
+    assert_eq!(discard_matches(&conn, "discarded"), vec![did]);
+
+    conn.execute(
+        "UPDATE short_term_discard SET information = 'a corrected discard' WHERE id = ?1",
+        [did],
+    )
+    .expect("update");
+    assert!(discard_matches(&conn, "discarded").is_empty());
+    assert_eq!(discard_matches(&conn, "corrected"), vec![did]);
+}

@@ -127,6 +127,8 @@ async fn health_json_carries_the_fields() {
         "encode_pending",
         "encode_failed",
         "encode_oldest_s",
+        "short_term_pending",
+        "short_term_oldest_unencoded_age_s",
     ] {
         assert!(value.get(key).is_some(), "missing {key}: {body}");
     }

@@ -292,6 +292,9 @@ healthy store, not a fault to 503 on or to fix with `reembed`. Read it as load, 
 - `encode_oldest_s` — how long the oldest pending document has waited, in seconds (`null` when the
   queue is empty). If it only grows, the worker is not running or not keeping up; nothing else in the
   store would say so.
+- `short_term_pending` — unencoded short-term rows (`encoded_at IS NULL`) that are not expired.
+- `short_term_oldest_unencoded_age_s` — now minus the oldest such row's `created` time, in seconds
+  (`null` when none are pending). Expired rows are not owed and are excluded.
 
 `?format=json` returns the same fields as an object, with `"ready": false` and `"reason"`.
 

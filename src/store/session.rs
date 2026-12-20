@@ -661,6 +661,28 @@ impl Session {
             .with(|e| encode::encode_one(&self.conn, e, &keyslug))
     }
 
+    pub fn claim_short_term(&self, id: i64) -> Result<Option<store::short_term_vec::Pending>> {
+        store::short_term_vec::claim(&self.conn, id)
+    }
+
+    pub fn settle_short_term(
+        &self,
+        pending: &store::short_term_vec::Pending,
+        vector: &[f32],
+    ) -> Result<bool> {
+        store::short_term_vec::settle(&self.conn, pending, vector)
+    }
+
+    pub fn short_term_semantic(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<store::short_term_vec::ShortTermItem>> {
+        self.encoder.with(|e| {
+            store::short_term_vec::short_term_semantic(&self.conn, e, query, limit, &self.reader)
+        })
+    }
+
     pub fn backlinks(&self, key: &Key) -> Result<Vec<links::Backlink>> {
         let mem = self.show(key)?;
         links::backlinks(&self.conn, &mem.key, &self.reader)

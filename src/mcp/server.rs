@@ -187,11 +187,13 @@ fn pass(
     encoder: &super::store::session::Encoder,
     idle: &rusqlite::Connection,
     skipped: &mut std::collections::HashMap<String, std::time::Instant>,
+    skipped_short: &mut std::collections::HashMap<i64, std::time::Instant>,
 ) -> crate::error::Result<bool> {
     skipped.retain(|_, at| at.elapsed().as_secs() < SKIP_SECS);
+    skipped_short.retain(|_, at| at.elapsed().as_secs() < SKIP_SECS);
     let skip_now: std::collections::HashSet<String> = skipped.keys().cloned().collect();
     let entry = match crate::store::encode::next(idle, &skip_now)? {
-        Some(entry) => entry,
+        Some(entry) => Some(entry),
         None => {
             let skip: std::collections::HashSet<String> = skipped.keys().cloned().collect();
             let queued = {
@@ -205,48 +207,89 @@ fn pass(
                     "encode worker: refilled the queue from what has no vector"
                 );
             }
-            match crate::store::encode::next(idle, &skip_now)? {
-                Some(entry) => entry,
-                None => return Ok(false),
-            }
+            crate::store::encode::next(idle, &skip_now)?
         }
     };
-    let started = std::time::Instant::now();
-    let claim = {
-        let _held = watch.held("memory_encode");
-        let session = lock(session)?;
-        session.claim_encode(&entry.keyslug)?
-    };
-    let Some(claim) = claim else {
+    if let Some(entry) = entry {
+        let started = std::time::Instant::now();
+        let claim = {
+            let _held = watch.held("memory_encode");
+            let session = lock(session)?;
+            session.claim_encode(&entry.keyslug)?
+        };
+        let Some(claim) = claim else {
+            return Ok(false);
+        };
+        let captured = claim.doc().to_string();
+        let vector = match encoder.with(|e| e.embed_one(&captured)) {
+            Ok(vector) => vector,
+            Err(err) => {
+                skipped.insert(entry.keyslug.clone(), std::time::Instant::now());
+                tracing::warn!(
+                    keyslug = %entry.keyslug,
+                    error = %err,
+                    skip_secs = SKIP_SECS,
+                    "encode worker: embed failed — entry dropped, retried after the skip window"
+                );
+                return Ok(true);
+            }
+        };
+        let counts = {
+            let _held = watch.held("memory_encode_write");
+            let session = lock(session)?;
+            session.settle_encode(&claim, &vector)?;
+            session.encode_counts()?
+        };
+        skipped.remove(&entry.keyslug);
+        tracing::info!(
+            keyslug = %entry.keyslug,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            pending = counts.pending,
+            "encode worker: encoded"
+        );
+        return Ok(true);
+    }
+
+    let skip_short: std::collections::HashSet<i64> = skipped_short.keys().copied().collect();
+    let Some(candidate) = crate::store::short_term_vec::next_pending(idle, &skip_short)? else {
         return Ok(false);
     };
-    let captured = claim.doc().to_string();
-    let vector = match encoder.with(|e| e.embed_one(&captured)) {
+    let started = std::time::Instant::now();
+    let pending = {
+        let _held = watch.held("short_term_encode");
+        let session = lock(session)?;
+        session.claim_short_term(candidate.id)?
+    };
+    let Some(pending) = pending else {
+        return Ok(false);
+    };
+    let information = pending.information.clone();
+    let vector = match encoder.with(|e| e.embed_one(&information)) {
         Ok(vector) => vector,
         Err(err) => {
-            skipped.insert(entry.keyslug.clone(), std::time::Instant::now());
+            skipped_short.insert(pending.id, std::time::Instant::now());
             tracing::warn!(
-                keyslug = %entry.keyslug,
+                short_term_id = pending.id,
                 error = %err,
                 skip_secs = SKIP_SECS,
-                "encode worker: embed failed — entry dropped, retried after the skip window"
+                "encode worker: short-term embed failed — row left unencoded, retried after the skip window"
             );
             return Ok(true);
         }
     };
-    let counts = {
-        let _held = watch.held("memory_encode_write");
+    let settled = {
+        let _held = watch.held("short_term_encode_write");
         let session = lock(session)?;
-        session.settle_encode(&claim, &vector)?;
-        session.encode_counts()?
+        session.settle_short_term(&pending, &vector)?
     };
-    skipped.remove(&entry.keyslug);
-    tracing::info!(
-        keyslug = %entry.keyslug,
-        elapsed_ms = started.elapsed().as_millis() as u64,
-        pending = counts.pending,
-        "encode worker: encoded"
-    );
+    if settled {
+        skipped_short.remove(&pending.id);
+        tracing::info!(
+            short_term_id = pending.id,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "encode worker: encoded short-term"
+        );
+    }
     Ok(true)
 }
 
@@ -302,6 +345,8 @@ impl MemoryServer {
                 );
                 let mut skipped: std::collections::HashMap<String, std::time::Instant> =
                     std::collections::HashMap::new();
+                let mut skipped_short: std::collections::HashMap<i64, std::time::Instant> =
+                    std::collections::HashMap::new();
                 let mut held_stale = false;
                 while !flag.load(Ordering::SeqCst) {
                     let stale = crate::index::vec::projection_stale(&idle).unwrap_or(false);
@@ -317,7 +362,14 @@ impl MemoryServer {
                         continue;
                     }
                     held_stale = false;
-                    match pass(&session, &watch, &encoder, &idle, &mut skipped) {
+                    match pass(
+                        &session,
+                        &watch,
+                        &encoder,
+                        &idle,
+                        &mut skipped,
+                        &mut skipped_short,
+                    ) {
                         Ok(true) => {
                             if crate::store::encode::pending(&idle).unwrap_or(0) == 0 {
                                 let outcome = {

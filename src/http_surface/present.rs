@@ -285,6 +285,13 @@ pub(super) fn stats_text(s: &store::stats::Stats) -> String {
                 None => format!("{} pending, {} failed", s.encode_pending, s.encode_failed),
             },
         ),
+        (
+            "short-term".to_string(),
+            match s.short_term_oldest_unencoded_age_s {
+                Some(age) => format!("{} pending (oldest {}s)", s.short_term_pending, age),
+                None => format!("{} pending", s.short_term_pending),
+            },
+        ),
     ];
     for (label, value) in rows {
         out.push_str(&format!("  {label:<14}{value}\n"));

@@ -190,14 +190,12 @@ fn diff(visible: i64, total: i64) -> Option<i64> {
 }
 
 pub fn linked_not_woven_keys(conn: &Connection, reader: &Reader) -> Result<Vec<String>> {
-    let orphaning = format!(
-        "NOT EXISTS (SELECT 1 FROM memory_link l WHERE l.from_id = m.id AND ( \
+    let orphaning = "NOT EXISTS (SELECT 1 FROM memory_link l WHERE l.from_id = m.id AND ( \
              l.to_type <> 'memory' \
              OR l.to_key NOT IN (SELECT key FROM memory) \
-             OR l.to_key IN (SELECT key FROM memory WHERE {{pred}}))) \
+             OR l.to_key IN (SELECT key FROM memory WHERE {pred}))) \
          AND NOT EXISTS (SELECT 1 FROM memory_link l JOIN memory r ON r.id = l.from_id \
-             WHERE l.to_type = 'memory' AND l.to_key = m.key AND ({{pred}}))"
-    );
+             WHERE l.to_type = 'memory' AND l.to_key = m.key AND ({pred}))";
     let clause = format!(
         "SELECT m.key FROM memory m WHERE ({{pred}}) AND NOT ({orphaning}) AND NOT ({}) ORDER BY m.key",
         crate::store::health::WOVEN_PREDICATE

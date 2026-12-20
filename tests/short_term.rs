@@ -1,5 +1,5 @@
 //! #391 — the short-term memory queue schema: short_term, short_term_discard, and their word indexes.
-//! remember() writes here; the consolidator (#395) reads it. No behaviour lives in this schema.
+//! remember() writes here; the consolidator (soma/brain) reads it. No behaviour lives in this schema.
 
 use ellmephant::config::Paths;
 use ellmephant::db;
@@ -37,7 +37,7 @@ fn discard_matches(conn: &Connection, term: &str) -> Vec<i64> {
 
 fn enqueue(conn: &Connection, information: &str) -> i64 {
     conn.execute(
-        "INSERT INTO short_term (information) VALUES (?1)",
+        "INSERT INTO short_term (information, pen) VALUES (?1, 'stet')",
         [information],
     )
     .expect("insert");
@@ -108,17 +108,60 @@ fn status_is_a_closed_set_and_defaults_to_pending() {
 fn an_empty_information_row_is_refused() {
     let conn = store();
     assert!(
-        conn.execute("INSERT INTO short_term (information) VALUES ('')", [])
-            .is_err()
+        conn.execute(
+            "INSERT INTO short_term (information, pen) VALUES ('', 'stet')",
+            []
+        )
+        .is_err()
     );
+}
+
+#[test]
+fn identity_kind_and_claim_state_are_columns() {
+    let conn = store();
+    let id = enqueue(&conn, "a fact");
+    let (pen, kind): (String, String) = conn
+        .query_row(
+            "SELECT pen, kind FROM short_term WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("identity");
+    assert_eq!(pen, "stet");
+    assert_eq!(kind, "remember");
+
+    // kind is a closed set: only remember or forget.
+    assert!(conn
+        .execute(
+            "INSERT INTO short_term (information, pen, kind) VALUES ('x', 'stet', 'note')",
+            []
+        )
+        .is_err());
+
+    // a forget carries its resolved target key; claim state is writable.
+    conn.execute(
+        "INSERT INTO short_term (information, pen, kind, target_key) VALUES ('forget this', 'stet', 'forget', 'some-key')",
+        [],
+    )
+    .expect("forget item");
+    conn.execute(
+        "UPDATE short_term SET status = 'grouped', claimed_at = '2026-12-20 06:00:00', claimed_by = 'consolidator' WHERE id = ?1",
+        [id],
+    )
+    .expect("claim");
+
+    // pen is required: an item without an author is refused.
+    assert!(conn
+        .execute("INSERT INTO short_term (information) VALUES ('no pen')", [])
+        .is_err());
 }
 
 #[test]
 fn a_discarded_item_is_kept_with_its_reason() {
     let conn = store();
     conn.execute(
-        "INSERT INTO short_term_discard (information, created, reason) \
-         VALUES ('a fact glanced at twice', '2026-12-20 05:00:00', 'duplicate of an existing row')",
+        "INSERT INTO short_term_discard (information, pen, created, reason) \
+         VALUES ('a fact glanced at twice', 'stet', '2026-12-20 05:00:00', 'duplicate of an existing row')",
         [],
     )
     .expect("insert discard");
@@ -150,8 +193,8 @@ fn an_item_found_is_still_findable_after_it_is_discarded() {
     conn.execute("DELETE FROM short_term WHERE id = ?1", [id])
         .expect("delete from queue");
     conn.execute(
-        "INSERT INTO short_term_discard (information, created, reason) \
-         VALUES (?1, '2026-12-20 05:00:00', 'not a place on the map')",
+        "INSERT INTO short_term_discard (information, pen, created, reason) \
+         VALUES (?1, 'stet', '2026-12-20 05:00:00', 'not a place on the map')",
         [&information],
     )
     .expect("insert discard");
@@ -167,7 +210,7 @@ fn a_discarded_row_refuses_empty_information() {
     let conn = store();
     assert!(conn
         .execute(
-            "INSERT INTO short_term_discard (information, created, reason) VALUES ('', '2026-12-20 05:00:00', 'x')",
+            "INSERT INTO short_term_discard (information, pen, created, reason) VALUES ('', 'stet', '2026-12-20 05:00:00', 'x')",
             [],
         )
         .is_err());
@@ -181,7 +224,7 @@ fn the_queue_survives_a_reopen() {
         let conn = db::open(&paths).expect("open store");
         let id = enqueue(&conn, "the write door now refuses a page");
         conn.execute(
-            "INSERT INTO short_term_discard (information, created, reason) VALUES (?1, '2026-12-20 05:00:00', 'dup')",
+            "INSERT INTO short_term_discard (information, pen, created, reason) VALUES (?1, 'stet', '2026-12-20 05:00:00', 'dup')",
             ["a fact glanced at twice"],
         )
         .expect("discard");

@@ -35,7 +35,7 @@ pub struct StatsScope {
 }
 
 pub const LINKED_DEFINITION: &str = "linked is `rows - orphans`: VISIBLE rows the stats scope counts as having an edge. `orphans` is the complement: a visible row with no edge to a visible target and no inbound edge from a visible referrer. An edge whose target is MISSING from the store still counts as an edge (the row is linked and the target is counted in `dangling`); an edge to a hidden or expired target does NOT (the row is an orphan). `memory_health.woven` counts the narrower set (an edge counts only when BOTH ends are visible, and only the memory link kind), so linked >= woven and `linked_not_woven` (keys in `linked_not_woven_keys`) is the difference: rows linked only through a missing target or a project link.";
-pub const ORPHANS_DEFINITION: &str = "orphans is the count of VISIBLE rows with no edge the reader can follow: no edge to a visible target and no inbound edge from a visible referrer. An edge to a missing key counts as an edge; an edge to a hidden or expired target does not. `orphans_total` (and `memory_search(orphans:true)`) is the ALL store count: rows with no `memory_link` edge row at all.";
+pub const ORPHANS_DEFINITION: &str = "orphans is the count of VISIBLE rows with no edge the reader can follow: no edge to a visible target and no inbound edge from a visible referrer. An edge to a missing key counts as an edge; an edge to a hidden or expired target does not. `orphans_total` is the ALL store count: rows with no `memory_link` edge row at all. `memory_search(orphans:true)` uses the store-wide predicate but its results are reader-scoped like every search.";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Stats {

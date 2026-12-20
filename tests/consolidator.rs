@@ -635,7 +635,6 @@ fn list_filters_status_limit_and_omits_expired_rows() {
     );
 }
 
-
 #[test]
 fn a_deleted_memory_key_is_not_a_valid_filed_key() {
     let (_dir, conn) = store();
@@ -670,7 +669,9 @@ fn a_deleted_memory_key_is_not_a_valid_filed_key() {
         "the refusal says the row must be LIVE, not a version snapshot: {err}"
     );
     let status: String = conn
-        .query_row("SELECT status FROM short_term WHERE id = ?1", [id], |r| r.get(0))
+        .query_row("SELECT status FROM short_term WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
         .expect("row");
     assert_eq!(status, "grouped", "the item stays claimed, not filed");
 }
@@ -710,7 +711,9 @@ fn receipt_on_an_item_expired_after_the_claim_moves_it_to_discard_as_expired() {
     assert_eq!(out.reason.as_deref(), Some("expired"));
     let discard_id = out.discard_id.expect("discard id");
     let left: i64 = conn
-        .query_row("SELECT count(*) FROM short_term WHERE id = ?1", [id], |r| r.get(0))
+        .query_row("SELECT count(*) FROM short_term WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
         .expect("count");
     assert_eq!(left, 0, "an expired item never becomes filed");
     let reason: String = conn

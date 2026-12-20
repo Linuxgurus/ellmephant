@@ -520,31 +520,28 @@ fn linked_minus_woven_is_rows_whose_only_edges_are_not_visible() {
     let woven_count = ellmephant::store::health::woven_count(&conn, &reader).expect("woven_count");
 
     assert_eq!(woven_count, 2, "a and b are the both-ends-visible edge");
-    assert_eq!(s.linked, 5, "a, b, d, e, f each have an edge row; c does not");
+    assert_eq!(h.woven, Some(woven_count as f64 / s.memories as f64 * 100.0));
+    assert_eq!(
+        s.orphans, 3,
+        "c has no edge; e and f point at a hidden or expired target the reader cannot follow"
+    );
+    assert_eq!(s.linked, 3, "a, b and d");
     assert_eq!(s.linked, s.memories - s.orphans);
     assert_eq!(s.linked_not_woven, s.linked - woven_count);
-    assert_eq!(
-        s.linked_not_woven, 3,
-        "d (missing), e (hidden target), f (expired target)"
-    );
+    assert_eq!(s.linked_not_woven, 1, "d: its only edge points at [[nowhere]]");
     assert_eq!(
         s.linked_not_woven_keys,
-        vec![
-            "d".to_string(),
-            "e".to_string(),
-            "f".to_string()
-        ],
-        "the finder names exactly the rows the count counts"
+        vec!["d".to_string()],
+        "the finder names exactly the row the count counts"
     );
     assert_eq!(
         s.linked_not_woven_total, None,
-        "anonymous sees everything visible here, so no total differs"
+        "anonymous sees every visible row here, so no total differs"
     );
     assert!(
-        s.linked_definition.contains("EDGE TABLE ALONE"),
-        "stats says which question linked answers"
+        s.linked_definition.contains("MISSING from the store"),
+        "stats says what linked counts"
     );
     assert!(s.linked_definition.contains("memory_health.woven"));
     assert!(s.orphans_definition.contains("memory_search(orphans:true)"));
-    let _ = h;
 }

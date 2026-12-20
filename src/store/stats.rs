@@ -34,8 +34,8 @@ pub struct StatsScope {
     pub sees_all: bool,
 }
 
-pub const LINKED_DEFINITION: &str = "linked is `rows - orphans`: VISIBLE rows with at least one `memory_link` edge in EITHER direction, counted from the EDGE TABLE ALONE — an edge counts even when its other end is not visible (missing, expired, or outside your audience). `memory_health.woven` counts the narrower set (an edge counts only when BOTH ends are visible), so linked >= woven always and `linked_not_woven` is the difference: rows whose only edges point at a non-visible or missing target.";
-pub const ORPHANS_DEFINITION: &str = "orphans is the count of VISIBLE rows with NO `memory_link` edge in either direction, counted from the edge table alone (an edge to an invisible or missing target still counts as an edge here). `memory_search(orphans:true).total` uses the same predicate.";
+pub const LINKED_DEFINITION: &str = "linked is `rows - orphans`: VISIBLE rows the stats scope counts as having an edge. `orphans` is the complement: a visible row with no edge to a visible target and no inbound edge from a visible referrer. An edge whose target is MISSING from the store still counts as an edge (the row is linked and the target is counted in `dangling`); an edge to a hidden or expired target does NOT (the row is an orphan). `memory_health.woven` counts the narrower set (an edge counts only when BOTH ends are visible, and only the memory link kind), so linked >= woven and `linked_not_woven` (keys in `linked_not_woven_keys`) is the difference: rows linked only through a missing target or a project link.";
+pub const ORPHANS_DEFINITION: &str = "orphans is the count of VISIBLE rows with no edge the reader can follow: no edge to a visible target and no inbound edge from a visible referrer. An edge to a missing key counts as an edge; an edge to a hidden or expired target does not. `orphans_total` (and `memory_search(orphans:true)`) is the ALL store count: rows with no `memory_link` edge row at all.";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Stats {
@@ -190,11 +190,16 @@ fn diff(visible: i64, total: i64) -> Option<i64> {
 }
 
 pub fn linked_not_woven_keys(conn: &Connection, reader: &Reader) -> Result<Vec<String>> {
+    let orphaning = format!(
+        "NOT EXISTS (SELECT 1 FROM memory_link l WHERE l.from_id = m.id AND ( \
+             l.to_type <> 'memory' \
+             OR l.to_key NOT IN (SELECT key FROM memory) \
+             OR l.to_key IN (SELECT key FROM memory WHERE {{pred}}))) \
+         AND NOT EXISTS (SELECT 1 FROM memory_link l JOIN memory r ON r.id = l.from_id \
+             WHERE l.to_type = 'memory' AND l.to_key = m.key AND ({{pred}}))"
+    );
     let clause = format!(
-        "SELECT m.key FROM memory m WHERE ({{pred}}) \
-         AND (m.id IN (SELECT l.from_id FROM memory_link l WHERE l.to_type = 'memory') \
-           OR m.key IN (SELECT l.to_key FROM memory_link l WHERE l.to_type = 'memory')) \
-         AND NOT ({}) ORDER BY m.key",
+        "SELECT m.key FROM memory m WHERE ({{pred}}) AND NOT ({orphaning}) AND NOT ({}) ORDER BY m.key",
         crate::store::health::WOVEN_PREDICATE
     );
     reader.scope().rows(conn, &clause, |r| r.get(0))

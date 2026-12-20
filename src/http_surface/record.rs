@@ -79,6 +79,45 @@ pub async fn record_append(
     )
 }
 
+pub async fn remember(
+    State(state): State<HttpState>,
+    server: Server,
+    caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Response> {
+    let json = Params::parse(raw.as_deref()).json();
+    let _ = authorize(&state, &headers, json)?;
+    let pen = proven_pen(&caller, json)?;
+    let doc = match json_body(&headers, body).await {
+        Ok(Some(v)) => v,
+        Ok(None) => return Err(not_object(json, "remember")),
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    let params = match serde_json::from_value::<crate::mcp::RememberParams>(doc) {
+        Ok(params) => params,
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    let information = params.information;
+    let expiration = params.expiration;
+    let id = server
+        .with_store("remember", move |s| {
+            s.remember(&information, &pen, expiration.as_deref())
+        })
+        .await
+        .map_err(|e| ApiError::store(json, e))?;
+    present(
+        StatusCode::OK,
+        json,
+        &report(
+            id,
+            |id| json_ok(serde_json::json!({ "id": id, "status": "pending" })),
+            |id| format!("remembered #{id} (pending)\n"),
+        ),
+    )
+}
+
 pub async fn record_observe(
     State(state): State<HttpState>,
     server: Server,

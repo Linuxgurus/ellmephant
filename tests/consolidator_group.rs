@@ -252,6 +252,107 @@ fn semantic_leg_marks_both_and_semantic_neighbours() {
 }
 
 #[test]
+fn semantic_candidates_rank_by_distance_and_truncate_by_limit() {
+    let (_dir, conn) = store();
+    let seed = enqueue(&conn, "seedalpha", "stet", None);
+    age(&conn, seed, "-20 minutes");
+    let far = enqueue(&conn, "farbeta", "stet", None);
+    let near = enqueue(&conn, "neargamma", "stet", None);
+    let middle = enqueue(&conn, "middledelta", "stet", None);
+    create_vec_table(&conn);
+    put_vec(&conn, far, &[0.0, 1.0, 0.0, 0.0]);
+    put_vec(&conn, near, &[1.0, 0.0, 0.0, 0.0]);
+    put_vec(&conn, middle, &[0.6, 0.8, 0.0, 0.0]);
+    let embedder = FixedEmbedder {
+        vector: vec![1.0, 0.0, 0.0, 0.0],
+    };
+
+    let out = pull(&conn, Some(&embedder), "stet", 2);
+    assert!(out.semantic_error.is_none(), "{:?}", out.semantic_error);
+    let ids: Vec<i64> = out.items.iter().map(|i| i.id).collect();
+    assert_eq!(ids, vec![seed, near, middle]);
+    assert!(
+        !ids.contains(&far),
+        "limit truncates the farthest candidate"
+    );
+    let near_distance = out.items[1].distance.expect("near distance");
+    let middle_distance = out.items[2].distance.expect("middle distance");
+    assert!(near_distance <= middle_distance);
+}
+
+#[test]
+fn semantic_max_distance_filters_candidates() {
+    let (_dir, conn) = store();
+    let seed = enqueue(&conn, "alphaseed", "stet", None);
+    age(&conn, seed, "-20 minutes");
+    let far = enqueue(&conn, "omegafar", "stet", None);
+    let near = enqueue(&conn, "betanear", "stet", None);
+    create_vec_table(&conn);
+    put_vec(&conn, far, &[0.0, 1.0, 0.0, 0.0]);
+    put_vec(&conn, near, &[0.9, 0.1, 0.0, 0.0]);
+    let embedder = FixedEmbedder {
+        vector: vec![1.0, 0.0, 0.0, 0.0],
+    };
+
+    let out = consolidator::group_pull(
+        &conn,
+        Some(&embedder),
+        &reader(&conn, "stet"),
+        &pen("stet"),
+        8,
+        Some(0.5),
+    )
+    .expect("group_pull");
+    assert!(out.semantic_error.is_none(), "{:?}", out.semantic_error);
+    let ids: Vec<i64> = out.items.iter().map(|i| i.id).collect();
+    assert_eq!(ids, vec![seed, near]);
+    assert!(!ids.contains(&far));
+}
+
+#[test]
+fn semantic_knn_batches_above_the_sqlite_vec_k_cap() {
+    let (_dir, conn) = store();
+    let seed = enqueue(&conn, "seedepsilon", "stet", None);
+    age(&conn, seed, "-20 minutes");
+    let near = enqueue(&conn, "nearzeta", "stet", None);
+    let far = enqueue(&conn, "fareta", "stet", None);
+    create_vec_table(&conn);
+    {
+        let tx = conn.unchecked_transaction().expect("tx");
+        let mut stmt = tx
+            .prepare("INSERT INTO short_term_vec(vector_id, embedding) VALUES (?1, ?2)")
+            .expect("prepare");
+        let decoy = index::vec::to_blob(&[0.0, 1.0, 0.0, 0.0]);
+        for id in -4095..=-1 {
+            stmt.execute(rusqlite::params![id, decoy])
+                .expect("insert decoy");
+        }
+        drop(stmt);
+        tx.commit().expect("commit");
+    }
+    put_vec(&conn, near, &[1.0, 0.0, 0.0, 0.0]);
+    put_vec(&conn, far, &[0.0, 1.0, 0.0, 0.0]);
+    let total: i64 = conn
+        .query_row("SELECT count(*) FROM short_term_vec", [], |r| r.get(0))
+        .expect("count");
+    assert!(
+        total > 4096,
+        "test needs more than sqlite-vec's k cap: {total}"
+    );
+    let embedder = FixedEmbedder {
+        vector: vec![1.0, 0.0, 0.0, 0.0],
+    };
+
+    let out = pull(&conn, Some(&embedder), "stet", 8);
+    assert!(out.semantic_error.is_none(), "{:?}", out.semantic_error);
+    let ids: Vec<i64> = out.items.iter().map(|i| i.id).collect();
+    assert_eq!(ids, vec![seed, near, far]);
+    let near_item = out.items.iter().find(|i| i.id == near).expect("near");
+    assert_eq!(near_item.via.as_deref(), Some("semantic"));
+    assert!(near_item.distance.expect("near distance") < 0.01);
+}
+
+#[test]
 fn no_neighbours_and_lookup_failed_are_distinguishable() {
     let (_dir, conn) = store();
     let seed = enqueue(&conn, "quiet meadow fact", "stet", None);

@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -16,6 +17,90 @@ pub const DEFAULT_GROUP_LIMIT: usize = 8;
 pub const MAX_GROUP_LIMIT: usize = 50;
 pub const DEFAULT_HOLD_SECS: i64 = 900;
 pub const HOLD_CONFIG_KEY: &str = "short_term_hold_secs";
+
+/// sqlite-vec 0.1.9 caps `k` on vec0 KNN queries at `SQLITE_VEC_VEC0_K_MAX`.
+/// Larger searches iterate over candidate id sets in batches of this size.
+const K_MAX: usize = 4096;
+
+fn knn_query(
+    conn: &Connection,
+    query: &[u8],
+    k: usize,
+    candidates: Option<&[i64]>,
+) -> Result<Vec<(i64, f32)>> {
+    debug_assert!(k <= K_MAX);
+    let k = i64::try_from(k).map_err(|_| Error::Config("k too large".into()))?;
+    let mut out = Vec::new();
+    if let Some(ids) = candidates {
+        if ids.is_empty() {
+            return Ok(out);
+        }
+        debug_assert!(ids.len() <= K_MAX);
+        if ids.len() == 1 {
+            // SQLite folds a one-element `IN (?)` into an equality that vec0
+            // post-filters instead of pushing into the KNN scan, so read the
+            // single candidate directly and compute its distance.
+            let mut stmt = conn.prepare(
+                "SELECT vector_id, vec_distance_cosine(embedding, ?1) FROM short_term_vec
+                  WHERE vector_id = ?2",
+            )?;
+            let mut rows = stmt.query(params![query, ids[0]])?;
+            while let Some(row) = rows.next()? {
+                out.push((row.get(0)?, row.get(1)?));
+            }
+            return Ok(out);
+        }
+        let placeholders = std::iter::repeat_n("?", ids.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "SELECT vector_id, distance FROM short_term_vec
+              WHERE embedding MATCH ? AND k = ? AND vector_id IN ({placeholders})
+              ORDER BY distance"
+        );
+        let mut values: Vec<rusqlite::types::Value> = Vec::with_capacity(ids.len() + 2);
+        values.push(rusqlite::types::Value::from(query.to_vec()));
+        values.push(rusqlite::types::Value::from(k));
+        values.extend(ids.iter().copied().map(rusqlite::types::Value::from));
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(values))?;
+        while let Some(row) = rows.next()? {
+            out.push((row.get(0)?, row.get(1)?));
+        }
+    } else {
+        let mut stmt = conn.prepare(
+            "SELECT vector_id, distance FROM short_term_vec
+              WHERE embedding MATCH ?1 AND k = ?2 ORDER BY distance",
+        )?;
+        let mut rows = stmt.query(params![query, k])?;
+        while let Some(row) = rows.next()? {
+            out.push((row.get(0)?, row.get(1)?));
+        }
+    }
+    Ok(out)
+}
+
+fn semantic_knn(conn: &Connection, query: &[f32], total: usize) -> Result<Vec<(i64, f32)>> {
+    if query.is_empty() {
+        return Err(Error::Config("empty query vector".into()));
+    }
+    if total == 0 {
+        return Ok(Vec::new());
+    }
+    let blob = index::vec::to_blob(query);
+    if total <= K_MAX {
+        return knn_query(conn, &blob, total, None);
+    }
+    let mut stmt = conn.prepare("SELECT vector_id FROM short_term_vec ORDER BY vector_id")?;
+    let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
+    let ids = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut hits = Vec::with_capacity(ids.len());
+    for batch in ids.chunks(K_MAX) {
+        hits.extend(knn_query(conn, &blob, batch.len(), Some(batch))?);
+    }
+    hits.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    Ok(hits)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroupItem {
@@ -161,13 +246,11 @@ pub(crate) fn group_pull_with(
     }
     let mut semantic_error = None;
     let mut sem_hits: HashMap<i64, f32> = HashMap::new();
-    let table_exists: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'short_term_vec')",
-            [],
-            |r| Ok(r.get::<_, i64>(0)? != 0),
-        )
-        .unwrap_or(false);
+    let table_exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'short_term_vec')",
+        [],
+        |r| Ok(r.get::<_, i64>(0)? != 0),
+    )?;
     let mut sem_reasons = Vec::new();
     if !table_exists {
         sem_reasons.push("short_term_vec table is absent".to_string());
@@ -200,33 +283,24 @@ pub(crate) fn group_pull_with(
         match vector {
             Err(err) => semantic_error = Some(format!("semantic leg failed: {err}")),
             Ok(vector) => {
-                let total: i64 = tx
-                    .query_row("SELECT count(*) FROM short_term_vec", [], |r| r.get(0))
-                    .unwrap_or(0);
-                if total > 0 {
-                    let result = (|| -> Result<Vec<(i64, f32)>> {
-                        let mut stmt = tx.prepare(
-                            "SELECT vector_id, distance FROM short_term_vec
-                              WHERE embedding MATCH ?1 AND k = ?2 ORDER BY distance",
-                        )?;
-                        let rows = stmt
-                            .query_map(params![index::vec::to_blob(&vector), total], |r| {
-                                Ok((r.get(0)?, r.get(1)?))
-                            })?;
-                        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-                    })();
-                    match result {
-                        Ok(rows) => {
-                            for (id, distance) in rows {
-                                if eligible.contains_key(&id)
-                                    && max_distance.is_none_or(|max| distance <= max)
-                                {
-                                    sem_hits.insert(id, distance);
-                                }
+                let result = (|| -> Result<Vec<(i64, f32)>> {
+                    let total: i64 =
+                        tx.query_row("SELECT count(*) FROM short_term_vec", [], |r| r.get(0))?;
+                    let total = usize::try_from(total)
+                        .map_err(|_| Error::Config("short_term_vec count overflow".into()))?;
+                    semantic_knn(&tx, &vector, total)
+                })();
+                match result {
+                    Ok(rows) => {
+                        for (id, distance) in rows {
+                            if eligible.contains_key(&id)
+                                && max_distance.is_none_or(|max| distance <= max)
+                            {
+                                sem_hits.insert(id, distance);
                             }
                         }
-                        Err(err) => semantic_error = Some(format!("semantic leg failed: {err}")),
                     }
+                    Err(err) => semantic_error = Some(format!("semantic leg failed: {err}")),
                 }
             }
         }
@@ -234,6 +308,17 @@ pub(crate) fn group_pull_with(
     let mut ids = BTreeSet::new();
     ids.extend(lex_hits.keys().copied());
     ids.extend(sem_hits.keys().copied());
+    let mut ranked: Vec<i64> = ids.into_iter().collect();
+    ranked.sort_by(|a, b| match (sem_hits.get(a), sem_hits.get(b)) {
+        (Some(da), Some(db)) => da.total_cmp(db).then_with(|| a.cmp(b)),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => {
+            let sa = lex_hits.get(a).copied().unwrap_or(f64::INFINITY);
+            let sb = lex_hits.get(b).copied().unwrap_or(f64::INFINITY);
+            sa.total_cmp(&sb).then_with(|| a.cmp(b))
+        }
+    });
     let mut items = vec![GroupItem {
         id: seed.id,
         information: seed.information.clone(),
@@ -244,7 +329,7 @@ pub(crate) fn group_pull_with(
         distance: None,
         score: None,
     }];
-    for id in ids.into_iter().take(limit) {
+    for id in ranked.into_iter().take(limit) {
         let Some(item) = eligible.get(&id) else {
             continue;
         };

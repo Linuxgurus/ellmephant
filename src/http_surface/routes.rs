@@ -107,6 +107,11 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/reminisce",
+        tool: "reminisce",
+    },
+    Route {
+        method: "GET",
         path: "/semantic",
         tool: "semantic_search",
     },

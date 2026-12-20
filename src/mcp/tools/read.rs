@@ -199,6 +199,52 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
     }
 
     #[tool(
+        name = "reminisce",
+        description = REMINISCE_DESCRIPTION,
+        annotations(
+            title = "Reminisce (short-term first)",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn reminisce(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<ReminisceParams>,
+    ) -> std::result::Result<String, String> {
+        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
+        let reply = self
+            .run_reminisce(p, reader)
+            .await
+            .map_err(|e| e.to_string())?;
+        serde_json::to_string(&reply).map_err(|e| e.to_string())
+    }
+
+    pub(crate) async fn run_reminisce(
+        &self,
+        p: ReminisceParams,
+        reader: crate::store::audience::Reader,
+    ) -> crate::error::Result<crate::store::reminisce::Reply> {
+        let query = p.query.trim().to_string();
+        if query.is_empty() {
+            return Err(crate::error::Error::Invalid(
+                "reminisce needs a `query`".into(),
+            ));
+        }
+        let limit = p
+            .limit
+            .unwrap_or(crate::store::reminisce::DEFAULT_LIMIT)
+            .max(1);
+        let k = p.k;
+        self.with_read("reminisce", reader, move |s| {
+            Ok(s.reminisce(&query, limit, k))
+        })
+        .await
+    }
+
+    #[tool(
         name = "memory_get",
         description = "Pull one memory whole by `key` — the only read that returns a body. Set `audit: true` to return the body without counting a `visit` (default false): hygiene must not make a memory look used. If it shaped your task, `memory_upvote` it. ★ A MISS IS A CLAIM ABOUT THIS READER IN THIS STORE, NOT ABOUT THE KEY, and the reply says which: it names the store, how many rows you can see, the schema version, and whether the writer connection agrees you cannot see it — and if versions exist for the key it says so, so `no such memory` never means `it was never written`. Do not re-write a memory a miss says is absent until you have read that sentence and the one in `memory_history`.",
         annotations(

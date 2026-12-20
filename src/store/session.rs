@@ -478,6 +478,50 @@ impl Session {
         Ok(bundle)
     }
 
+    pub fn reminisce(
+        &self,
+        query: &str,
+        limit: usize,
+        k: Option<usize>,
+    ) -> store::reminisce::Reply {
+        let short_term = match store::reminisce::short_term(&self.conn, &self.reader, query, limit)
+        {
+            Ok(items) => store::reminisce::ShortTermLeg { items, error: None },
+            Err(error) => store::reminisce::ShortTermLeg {
+                items: Vec::new(),
+                error: Some(format!("short-term lookup failed: {error}")),
+            },
+        };
+        let long_term = match self.reminisce_long_term(query, k) {
+            Ok(hits) => store::reminisce::LongTermLeg { hits, error: None },
+            Err(error) => store::reminisce::LongTermLeg {
+                hits: Vec::new(),
+                error: Some(format!("long-term lookup failed: {error}")),
+            },
+        };
+        store::reminisce::Reply {
+            short_term,
+            long_term,
+        }
+    }
+
+    fn reminisce_long_term(&self, query: &str, k: Option<usize>) -> Result<Vec<search::Hit>> {
+        let text = query.trim();
+        let q = Query {
+            text: (!text.is_empty()).then(|| text.to_string()),
+            k: k.unwrap_or_else(|| self.default_k()),
+            max_distance: self.default_max_distance(),
+            ..Query::default()
+        };
+        let bundle = if q.text.is_some() {
+            self.encoder
+                .with(|e| search::run(&self.conn, Some(e), &self.reader, &q))?
+        } else {
+            search::run(&self.conn, None, &self.reader, &q)?
+        };
+        Ok(bundle.hits)
+    }
+
     fn audit(&self, key: Option<&Key>, why: store::audit::Why, detail: Option<&str>) {
         let Some(pen) = self.reader.pen_name().and_then(|name| Pen::new(name).ok()) else {
             return;

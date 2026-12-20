@@ -1,0 +1,51 @@
+use std::collections::HashSet;
+
+use super::Session;
+use crate::error::Result;
+use crate::store;
+
+impl Session {
+    pub fn claim_short_term(&self, id: i64) -> Result<Option<store::short_term_vec::Pending>> {
+        store::short_term_vec::claim(&self.conn, id)
+    }
+
+    pub fn settle_short_term(
+        &self,
+        pending: &store::short_term_vec::Pending,
+        vector: &[f32],
+    ) -> Result<bool> {
+        store::short_term_vec::settle(&self.conn, pending, vector)
+    }
+
+    pub fn short_term_semantic(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<store::short_term_vec::ShortTermItem>> {
+        self.encoder.with(|e| {
+            store::short_term_vec::short_term_semantic(&self.conn, e, query, limit, &self.reader)
+        })
+    }
+
+    pub(super) fn reminisce_short_term(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<store::reminisce::ShortTermItem>> {
+        let mut items = store::reminisce::short_term(&self.conn, &self.reader, query, limit)?;
+        if items.len() >= limit {
+            return Ok(items);
+        }
+        let semantic = self.short_term_semantic(query, limit)?;
+        let mut seen: HashSet<i64> = items.iter().map(|item| item.id).collect();
+        for item in semantic {
+            if items.len() >= limit {
+                break;
+            }
+            if seen.insert(item.id) {
+                items.push(item);
+            }
+        }
+        Ok(items)
+    }
+}

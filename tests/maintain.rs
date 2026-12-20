@@ -6,7 +6,7 @@ use ellmephant::db;
 use ellmephant::embed::{Embedder, HashEmbedder, VecSpec, projection};
 use ellmephant::index::vec;
 use ellmephant::store::audience::Reader;
-use ellmephant::store::{self, Memory, links, maintain};
+use ellmephant::store::{self, Memory, links, maintain, short_term_vec};
 use rusqlite::{Connection, params};
 
 fn memory(key: &str, body: &str, tags_: &[&str]) -> Memory {
@@ -35,6 +35,24 @@ fn meta(conn: &Connection, key: &str) -> Option<String> {
 fn edge_count(conn: &Connection) -> i64 {
     conn.query_row("SELECT count(*) FROM memory_link", [], |r| r.get(0))
         .expect("count edges")
+}
+
+fn insert_short_term(conn: &Connection, information: &str) -> i64 {
+    conn.execute(
+        "INSERT INTO short_term (information, pen) VALUES (?1, 'stet')",
+        params![information],
+    )
+    .expect("insert short_term");
+    conn.last_insert_rowid()
+}
+
+fn short_term_encoded_at(conn: &Connection, id: i64) -> Option<String> {
+    conn.query_row(
+        "SELECT encoded_at FROM short_term WHERE id = ?1",
+        params![id],
+        |r| r.get(0),
+    )
+    .expect("encoded_at")
 }
 
 #[test]
@@ -162,6 +180,78 @@ fn reembed_records_the_projection_fingerprint() {
         "reembed writes the current projection fingerprint"
     );
     assert!(!vec::projection_stale(&conn).unwrap());
+}
+
+#[test]
+fn reembed_with_a_different_dim_recreates_short_term_vec_and_resets_encoded_at() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let small = HashEmbedder::new(8);
+    add(&conn, &small, "a", "alpha beta", &[]);
+    let short = insert_short_term(&conn, "gateway is a pod");
+    assert!(short_term_vec::encode_one(&conn, &small, short).unwrap());
+    assert_eq!(short_term_vec::get(&conn, short).unwrap().unwrap().len(), 8);
+
+    let wide = HashEmbedder::new(16);
+    let report =
+        maintain::reembed(&conn, &VecSpec::of(&wide), "test instruction").expect("reembed");
+    assert!(report.rebuilt, "a dimension change recreates the tables");
+    assert_eq!(
+        short_term_vec::count(&conn).unwrap(),
+        0,
+        "old-width short-term vectors are dropped"
+    );
+    assert!(
+        short_term_encoded_at(&conn, short).is_none(),
+        "short-term rows owe a vector at the new width"
+    );
+    assert!(
+        short_term_vec::encode_one(&conn, &wide, short).unwrap(),
+        "the recreated table accepts the new width"
+    );
+    assert_eq!(
+        short_term_vec::get(&conn, short).unwrap().unwrap().len(),
+        16
+    );
+}
+
+#[test]
+fn reembed_same_dim_clears_short_term_vec_and_resets_encoded_at() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(8);
+    add(&conn, &embedder, "a", "alpha beta", &[]);
+    let short = insert_short_term(&conn, "gateway is a pod");
+    assert!(short_term_vec::encode_one(&conn, &embedder, short).unwrap());
+
+    let report =
+        maintain::reembed(&conn, &VecSpec::of(&embedder), "different model").expect("reembed");
+    assert!(!report.rebuilt, "the width did not change");
+    assert_eq!(short_term_vec::count(&conn).unwrap(), 0);
+    assert!(short_term_encoded_at(&conn, short).is_none());
+    assert!(short_term_vec::encode_one(&conn, &embedder, short).unwrap());
+    assert_eq!(short_term_vec::count(&conn).unwrap(), 1);
+}
+
+#[test]
+fn a_projection_rebuild_clears_short_term_vec_and_resets_encoded_at() {
+    let (_dir, paths) = temp_store();
+    let embedder = HashEmbedder::new(8);
+    let short = {
+        let conn = db::open(&paths).expect("open");
+        add(&conn, &embedder, "a", "alpha beta", &[]);
+        let short = insert_short_term(&conn, "gateway is a pod");
+        assert!(short_term_vec::encode_one(&conn, &embedder, short).unwrap());
+        conn.execute("UPDATE meta SET v = 'moved' WHERE k = 'projection'", [])
+            .expect("make the projection stale");
+        short
+    };
+
+    let conn = db::open(&paths).expect("re-open triggers the rebuild");
+    assert_eq!(short_term_vec::count(&conn).unwrap(), 0);
+    assert!(short_term_encoded_at(&conn, short).is_none());
+    assert!(short_term_vec::encode_one(&conn, &embedder, short).unwrap());
+    assert_eq!(short_term_vec::count(&conn).unwrap(), 1);
 }
 
 #[test]

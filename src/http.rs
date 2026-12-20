@@ -135,6 +135,8 @@ pub(crate) struct HealthReport {
     pub(crate) encode_pending: i64,
     pub(crate) encode_failed: i64,
     pub(crate) encode_oldest_s: Option<i64>,
+    pub(crate) short_term_pending: i64,
+    pub(crate) short_term_oldest_unencoded_age_s: Option<i64>,
     pub(crate) snapshot_age_s: Option<i64>,
     pub(crate) sudo_policies: i64,
     pub(crate) sudo_live: i64,
@@ -163,6 +165,8 @@ impl HealthReport {
             encode_pending: 0,
             encode_failed: 0,
             encode_oldest_s: None,
+            short_term_pending: 0,
+            short_term_oldest_unencoded_age_s: None,
             snapshot_age_s: None,
             sudo_policies: 0,
             sudo_live: 0,
@@ -206,6 +210,17 @@ impl HealthReport {
             format!("{} pending", self.encode_pending)
         };
         out.push_str(&format!("  {:<12}{queue}\n", "encode"));
+        let short_queue = if self.schema < crate::store::short_term_vec::SCHEMA {
+            format!(
+                "not in schema v{} — the store is behind this binary",
+                crate::store::short_term_vec::SCHEMA
+            )
+        } else if let Some(age) = self.short_term_oldest_unencoded_age_s {
+            format!("{} pending (oldest {}s)", self.short_term_pending, age)
+        } else {
+            format!("{} pending", self.short_term_pending)
+        };
+        out.push_str(&format!("  {:<12}{short_queue}\n", "short-term"));
         let snap = match self.snapshot_age_s {
             Some(age) => format!("{age}s ago"),
             None => "none yet — the backup is copying a LIVE database".to_string(),
@@ -241,6 +256,8 @@ impl HealthReport {
             "encode_pending": self.encode_pending,
             "encode_failed": self.encode_failed,
             "encode_oldest_s": self.encode_oldest_s,
+            "short_term_pending": self.short_term_pending,
+            "short_term_oldest_unencoded_age_s": self.short_term_oldest_unencoded_age_s,
             "snapshot_age_s": self.snapshot_age_s,
             "sudo_policies": self.sudo_policies,
             "sudo_live": self.sudo_live,
@@ -267,6 +284,8 @@ pub(crate) fn probe(paths: &Paths, watch: &LockWatch, started: Instant) -> Healt
         encode_pending: 0,
         encode_failed: 0,
         encode_oldest_s: None,
+        short_term_pending: 0,
+        short_term_oldest_unencoded_age_s: None,
         snapshot_age_s: None,
         sudo_policies: 0,
         sudo_live: 0,
@@ -322,6 +341,11 @@ fn read_store(paths: &Paths, report: &mut HealthReport) -> crate::error::Result<
         let queue = encode::counts(&conn)?;
         report.encode_pending = queue.pending;
         report.encode_oldest_s = queue.oldest_s;
+    }
+    if report.schema >= crate::store::short_term_vec::SCHEMA {
+        let queue = crate::store::short_term_vec::counts(&conn)?;
+        report.short_term_pending = queue.pending;
+        report.short_term_oldest_unencoded_age_s = queue.oldest_s;
     }
     if report.schema >= 24 {
         report.sudo_policies = conn.query_row("SELECT count(*) FROM sudoers", [], |r| r.get(0))?;

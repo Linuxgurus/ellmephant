@@ -155,6 +155,66 @@ fn matching_short_term_item_is_found_and_marked_provisional() {
 }
 
 #[test]
+fn short_term_semantic_hits_arrive_through_reminisce() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = Paths::from_root(dir.path());
+    let conn = db::open(&paths).expect("open");
+    let lexical = enqueue(
+        &conn,
+        "gateway zanzibar dispatch",
+        "stet",
+        Some("public"),
+        "pending",
+        None,
+    );
+    let semantic_only = enqueue(
+        &conn,
+        "gateway is a pod",
+        "stet",
+        Some("public"),
+        "pending",
+        None,
+    );
+    let embedder = HashEmbedder::new(DIM);
+    assert!(
+        ellmephant::store::short_term_vec::encode_one(&conn, &embedder, lexical)
+            .expect("encode lexical row")
+    );
+    assert!(
+        ellmephant::store::short_term_vec::encode_one(&conn, &embedder, semantic_only)
+            .expect("encode semantic row")
+    );
+
+    let query = "gateway zanzibar";
+    let stet = Reader::pen(&Pen::new("stet").expect("pen"));
+    let lexical_items =
+        ellmephant::store::reminisce::short_term(&conn, &stet, query, DEFAULT_LIMIT)
+            .expect("lexical leg");
+    let lexical_ids: Vec<i64> = lexical_items.iter().map(|item| item.id).collect();
+    assert_eq!(
+        lexical_ids,
+        vec![lexical],
+        "the semantic-only row is absent from the lexical leg"
+    );
+
+    let reply = read_session(&paths, Some("stet")).reminisce(query, DEFAULT_LIMIT, None);
+    assert!(
+        reply.short_term.error.is_none(),
+        "{:?}",
+        reply.short_term.error
+    );
+    let ids: Vec<i64> = reply.short_term.items.iter().map(|item| item.id).collect();
+    assert!(ids.contains(&semantic_only), "{ids:?}");
+    assert!(ids.contains(&lexical), "{ids:?}");
+    assert_eq!(
+        ids.iter().filter(|&&id| id == lexical).count(),
+        1,
+        "a hit on both legs is returned once"
+    );
+    assert!(reply.short_term.items.iter().all(|item| item.provisional));
+}
+
+#[test]
 fn expired_items_are_excluded_and_future_expiration_is_included() {
     let dir = tempfile::tempdir().expect("tempdir");
     let paths = Paths::from_root(dir.path());

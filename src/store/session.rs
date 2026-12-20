@@ -16,6 +16,7 @@ mod config;
 mod consolidator;
 mod mail;
 mod record;
+mod short_term;
 
 pub struct Encoder {
     spec: model::Spec,
@@ -499,8 +500,7 @@ impl Session {
         limit: usize,
         k: Option<usize>,
     ) -> store::reminisce::Reply {
-        let short_term = match store::reminisce::short_term(&self.conn, &self.reader, query, limit)
-        {
+        let short_term = match self.reminisce_short_term(query, limit) {
             Ok(items) => store::reminisce::ShortTermLeg { items, error: None },
             Err(error) => store::reminisce::ShortTermLeg {
                 items: Vec::new(),

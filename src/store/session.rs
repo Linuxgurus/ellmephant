@@ -16,6 +16,7 @@ mod config;
 mod consolidator;
 mod mail;
 mod record;
+mod short_term;
 
 pub struct Encoder {
     spec: model::Spec,
@@ -485,8 +486,7 @@ impl Session {
         limit: usize,
         k: Option<usize>,
     ) -> store::reminisce::Reply {
-        let short_term = match store::reminisce::short_term(&self.conn, &self.reader, query, limit)
-        {
+        let short_term = match self.reminisce_short_term(query, limit) {
             Ok(items) => store::reminisce::ShortTermLeg { items, error: None },
             Err(error) => store::reminisce::ShortTermLeg {
                 items: Vec::new(),
@@ -659,28 +659,6 @@ impl Session {
         let keyslug = crate::store::links::Kind::Memory.keyslug(key);
         self.encoder
             .with(|e| encode::encode_one(&self.conn, e, &keyslug))
-    }
-
-    pub fn claim_short_term(&self, id: i64) -> Result<Option<store::short_term_vec::Pending>> {
-        store::short_term_vec::claim(&self.conn, id)
-    }
-
-    pub fn settle_short_term(
-        &self,
-        pending: &store::short_term_vec::Pending,
-        vector: &[f32],
-    ) -> Result<bool> {
-        store::short_term_vec::settle(&self.conn, pending, vector)
-    }
-
-    pub fn short_term_semantic(
-        &self,
-        query: &str,
-        limit: usize,
-    ) -> Result<Vec<store::short_term_vec::ShortTermItem>> {
-        self.encoder.with(|e| {
-            store::short_term_vec::short_term_semantic(&self.conn, e, query, limit, &self.reader)
-        })
     }
 
     pub fn backlinks(&self, key: &Key) -> Result<Vec<links::Backlink>> {

@@ -1,24 +1,14 @@
 use rusqlite::Connection;
 use serde::Serialize;
 
-use crate::error::{Error, Result};
-use crate::names::Audience;
+use crate::error::Result;
 use crate::search::Hit;
-use crate::store::audience::{self, Reader};
+use crate::store::audience::Reader;
 use crate::store::clock;
+pub use crate::store::short_term_vec::ShortTermItem;
+use crate::store::short_term_vec::visible;
 
 pub const DEFAULT_LIMIT: usize = 10;
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ShortTermItem {
-    pub id: i64,
-    pub information: String,
-    pub created: String,
-    pub expiration: Option<String>,
-    pub status: String,
-    pub pen: String,
-    pub provisional: bool,
-}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ShortTermLeg {
@@ -36,14 +26,6 @@ pub struct LongTermLeg {
 pub struct Reply {
     pub short_term: ShortTermLeg,
     pub long_term: LongTermLeg,
-}
-
-fn visible(reader: &Reader, audience: Option<&str>, pen: &str) -> bool {
-    let spec = match audience {
-        Some(value) => value.to_string(),
-        None => audience::pen(pen),
-    };
-    Audience::new(&spec).is_ok_and(|audience| reader.sees(&audience))
 }
 
 pub fn short_term(
@@ -95,14 +77,4 @@ pub fn short_term(
         }
     }
     Ok(items)
-}
-
-pub fn short_term_semantic(
-    _conn: &Connection,
-    _query: &str,
-    _limit: usize,
-) -> Result<Vec<ShortTermItem>> {
-    Err(Error::Unsupported(
-        "semantic short-term search is deferred to #394",
-    ))
 }

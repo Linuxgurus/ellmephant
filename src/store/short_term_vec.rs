@@ -382,7 +382,7 @@ pub fn recreate(conn: &Connection, dim: usize) -> Result<()> {
     Ok(())
 }
 
-fn visible(reader: &Reader, audience: Option<&str>, pen: &str) -> bool {
+pub(crate) fn visible(reader: &Reader, audience: Option<&str>, pen: &str) -> bool {
     let spec = match audience {
         Some(value) => value.to_string(),
         None => audience::pen(pen),

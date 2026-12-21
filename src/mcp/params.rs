@@ -198,7 +198,9 @@ pub struct HistoryEraseParams {
 #[serde(deny_unknown_fields)]
 pub struct UpsertParams {
     #[serde(default)]
-    #[schemars(description = "Stable slug naming the CLAIM (what the row says), not the broad subject — a subject is a set of linked memories. Reuse patches that memory; a new key is created.")]
+    #[schemars(
+        description = "Stable slug naming the CLAIM (what the row says), not the broad subject — a subject is a set of linked memories. Reuse patches that memory; a new key is created."
+    )]
     pub key: Option<String>,
     #[serde(default)]
     #[schemars(description = "One sharp line. Omit to keep the stored one; never empty.")]

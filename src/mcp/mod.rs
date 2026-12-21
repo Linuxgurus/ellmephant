@@ -353,13 +353,17 @@ mod tests {
             .description
             .clone()
             .expect("description");
-        assert!(merge.to_lowercase().contains("never concatenate"), "{merge}");
+        assert!(
+            merge.to_lowercase().contains("never concatenate"),
+            "{merge}"
+        );
         let fold = tool(&tools, "memory_fold")
             .description
             .clone()
             .expect("description");
         assert!(
-            fold.to_lowercase().contains("not for growing a keeper into a page"),
+            fold.to_lowercase()
+                .contains("not for growing a keeper into a page"),
             "{fold}"
         );
 

@@ -110,6 +110,7 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("short_term_neighbours", "core", true),
     ToolSpec::new("short_term_receipt", "core", true),
     ToolSpec::new("short_term_list", "core", true),
+    ToolSpec::new("short_term_report", "core", true),
 ];
 
 pub fn spec(name: &str) -> Option<&'static ToolSpec> {

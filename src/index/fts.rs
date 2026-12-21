@@ -8,16 +8,41 @@ pub struct Hit {
     pub bm25: f64,
 }
 
-pub fn match_expr(phrase: &str) -> Option<String> {
-    let tokens: Vec<String> = phrase
+const STOPWORDS: &[&str] = &[
+    "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from", "has", "have", "in",
+    "is", "it", "its", "not", "of", "on", "or", "that", "the", "this", "to", "was", "were", "will",
+    "with",
+];
+
+fn tokens(phrase: &str) -> Vec<String> {
+    phrase
         .split(|c: char| !(c.is_alphanumeric() || c == '_'))
         .filter(|t| t.chars().any(|c| c.is_alphanumeric()))
-        .map(|t| format!("\"{}\"", t.replace('"', "")))
+        .map(|t| t.replace('"', ""))
+        .collect()
+}
+
+pub fn match_expr(phrase: &str) -> Option<String> {
+    let tokens: Vec<String> = tokens(phrase)
+        .into_iter()
+        .map(|t| format!("\"{t}\""))
         .collect();
     if tokens.is_empty() {
         return None;
     }
     Some(tokens.join(" OR "))
+}
+
+pub fn match_all_expr(phrase: &str) -> Option<String> {
+    let tokens: Vec<String> = tokens(phrase)
+        .into_iter()
+        .filter(|t| !STOPWORDS.contains(&t.to_lowercase().as_str()))
+        .map(|t| format!("\"{t}\""))
+        .collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    Some(tokens.join(" AND "))
 }
 
 pub fn search(conn: &Connection, phrase: &str, limit: usize) -> Result<Vec<Hit>> {
@@ -83,5 +108,14 @@ mod tests {
             "nothing indexable"
         );
         assert_eq!(match_expr("").as_deref(), None);
+    }
+
+    #[test]
+    fn all_terms_requires_every_content_token() {
+        assert_eq!(
+            match_all_expr("the gateway is a pod").as_deref(),
+            Some("\"gateway\" AND \"pod\"")
+        );
+        assert_eq!(match_all_expr("a the is").as_deref(), None);
     }
 }

@@ -297,6 +297,10 @@ fn routes(
             "/short-term/receipt",
             axum::routing::post(surface::short_term_receipt),
         )
+        .route(
+            "/short-term/report",
+            axum::routing::get(surface::short_term_report),
+        )
         .fallback(surface::not_found)
         .method_not_allowed_fallback(surface::method_not_allowed)
         .nest_service("/mcp", service)

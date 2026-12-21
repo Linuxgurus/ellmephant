@@ -1735,6 +1735,37 @@ Other pens' private rows are not returned (NULL audience = private to author `pe
 claim/group_pull → neighbours → write memory via `memory_upsert`/`memory_fold` with \
 `origin = \"short_term:<id>\"` on a created row → receipt.";
 
+pub(super) const SHORT_TERM_REPORT_DESCRIPTION: &str = "\
+The weekly OUT-OF-BAND read of the short-term queue for the last `days` (default 7, max 365): a \
+read-only report the brain's weekly schedule calls; the store exposes the data, the brain writes \
+the report. Reader-scoped with the same audience rule as `short_term_list` (NULL audience = \
+private to author `pen:<pen>`). Returns `window {days, since, until}`; `discard {count, by_reason, \
+sample, total_relearned, relearned_rows}` where count/by_reason/total_relearned cover visible \
+discard rows discarded in the window, sample has up to `sample_limit` (default 10, max 100) newest \
+rows with id/information/pen/kind/reason/discarded_at/relearn_count/last_relearned_at/receipt, \
+total_relearned counts relearning matches in the window (later `remember` calls matching a \
+discarded item's visible content words; a hit increments and flags the discard row, never \
+re-enqueues) and relearned_rows counts distinct discard rows matched in the window; `refusals \
+{count, over_cap_count, accepted_count, rate, over_cap_rate, by_size_bucket}` covers remember \
+refusals in the window, with accepted_count counting visible remember items created in the window \
+(queue + discard), rate = count / (count + accepted_count) and over_cap_rate = over_cap_count / \
+(count + accepted_count) (null when there were no attempts), and fixed char buckets `0`, `1-50`, \
+`51-100`, `101-150`, `151-200`, `201-250`, `251+`; `latency {filed_count, p50_seconds, \
+p90_seconds}` for visible remember rows filed in the window (created to resolved_at, nearest-rank \
+percentiles, null when none); `queue {pending, oldest_pending_age_s, grouped, discarded, \
+groups_of_one}` is the current visible snapshot: live pending/grouped remember rows excluding \
+expired, age of oldest pending, all-time visible discarded remember rows, and currently grouped \
+groups holding exactly one visible item. No writes, no visits/audit.";
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShortTermReportParams {
+    #[schemars(description = "Window length in days (default 7, min 1, max 365).")]
+    pub days: Option<i64>,
+    #[schemars(description = "Discard sample rows to include (default 10, min 1, max 100).")]
+    pub sample_limit: Option<usize>,
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ShortTermClaimsParams {}

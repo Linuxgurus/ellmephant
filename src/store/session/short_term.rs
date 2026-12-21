@@ -56,4 +56,8 @@ impl Session {
     pub fn remember(&self, information: &str, pen: &Pen, expiration: Option<&str>) -> Result<i64> {
         short_term::remember(&self.conn, information, pen, expiration)
     }
+
+    pub fn short_term_report(&self, days: i64, sample_limit: usize) -> Result<short_term::Report> {
+        short_term::report(&self.conn, &self.reader, days, sample_limit)
+    }
 }

@@ -166,7 +166,7 @@ fn fetch(conn: &Connection, id: i64) -> Result<Option<Item>> {
 
 /// The short-term audience rule: a non-NULL audience goes through `Reader::sees`; NULL is
 /// the store's default private-to-author policy, `pen:<pen>`.
-fn audience_visible(reader: &Reader, pen_name: &str, stored: Option<&str>) -> bool {
+pub(crate) fn audience_visible(reader: &Reader, pen_name: &str, stored: Option<&str>) -> bool {
     let audience = match stored {
         Some(raw) => Audience::new(raw),
         None => Audience::new(&audience::pen(pen_name)),

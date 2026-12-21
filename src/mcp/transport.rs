@@ -287,6 +287,10 @@ fn routes(
             axum::routing::post(surface::short_term_group_pull),
         )
         .route(
+            "/short-term/group/peek",
+            axum::routing::get(surface::short_term_group_peek),
+        )
+        .route(
             "/short-term/group",
             axum::routing::get(surface::short_term_group),
         )

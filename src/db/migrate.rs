@@ -303,6 +303,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0060_short_term_learn.sql"),
         "short_term queue/discard: about, facts and tags for the learn() door (#418)",
     ),
+    (
+        61,
+        include_str!("../../migrations/0061_short_term_audience_public.sql"),
+        "short_term queue/discard: NULL audience backfilled to public after learn() default fix",
+    ),
 ];
 
 /// The SQL a new store will run is checked in twice: once as the file `include_str!` reads, and

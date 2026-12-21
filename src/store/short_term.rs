@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -77,27 +77,52 @@ pub fn remember(
         params![information, pen.as_str(), expiration],
     )?;
     let id = conn.last_insert_rowid();
-    if let Err(err) = record_relearning(conn, information) {
+    if let Err(err) = record_relearning(conn, information, pen) {
         tracing::warn!(%err, "short-term relearning lookup failed");
     }
     Ok(id)
 }
 
-fn record_relearning(conn: &Connection, information: &str) -> Result<usize> {
-    let Some(expr) = index::fts::match_expr(information) else {
+fn record_relearning(conn: &Connection, information: &str, pen: &Pen) -> Result<usize> {
+    let Some(expr) = index::fts::match_all_expr(information) else {
         return Ok(0);
     };
     let now = clock::now(conn)?;
-    Ok(conn.execute(
-        "UPDATE short_term_discard
-            SET relearn_count = relearn_count + 1,
-                last_relearned_at = ?1
-          WHERE id IN (
-                SELECT rowid FROM short_term_discard_fts
-                 WHERE short_term_discard_fts MATCH ?2
-          )",
-        params![now, expr],
-    )?)
+    let reader = Reader::pen(pen).in_tree(conn).with_borrowed(conn);
+    let candidates: Vec<(i64, String, Option<String>)> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, pen, audience FROM short_term_discard
+              WHERE id IN (
+                    SELECT rowid FROM short_term_discard_fts
+                     WHERE short_term_discard_fts MATCH ?1
+              )",
+        )?;
+        let rows = stmt.query_map(params![expr], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let ids: Vec<i64> = candidates
+        .into_iter()
+        .filter(|(_, author, audience)| audience_visible(&reader, author, audience.as_deref()))
+        .map(|(id, _, _)| id)
+        .collect();
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn.unchecked_transaction()?;
+    for id in &ids {
+        tx.execute(
+            "UPDATE short_term_discard
+                SET relearn_count = relearn_count + 1, last_relearned_at = ?1
+              WHERE id = ?2",
+            params![now, id],
+        )?;
+        tx.execute(
+            "INSERT INTO short_term_relearn (discard_id, at) VALUES (?1, ?2)",
+            params![id, now],
+        )?;
+    }
+    tx.commit()?;
+    Ok(ids.len())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -252,18 +277,12 @@ pub fn report(
     let mut discard_count = 0i64;
     let mut by_reason = BTreeMap::new();
     let mut sample = Vec::new();
-    let mut total_relearned = 0i64;
-    let mut relearned_rows = 0i64;
     for row in discard_rows {
         if !audience_visible(reader, &row.pen, row.audience.as_deref()) {
             continue;
         }
         discard_count += 1;
         *by_reason.entry(row.reason.clone()).or_insert(0) += 1;
-        total_relearned += row.relearn_count;
-        if row.relearn_count > 0 {
-            relearned_rows += 1;
-        }
         if sample.len() < sample_limit {
             sample.push(DiscardSample {
                 id: row.id,
@@ -278,6 +297,29 @@ pub fn report(
             });
         }
     }
+
+    let relearn_rows: Vec<(i64, String, Option<String>)> = {
+        let mut stmt = conn.prepare(
+            "SELECT e.discard_id, d.pen, d.audience
+               FROM short_term_relearn e
+               JOIN short_term_discard d ON d.id = e.discard_id
+              WHERE e.at >= ?1 AND e.at <= ?2",
+        )?;
+        let rows = stmt.query_map(params![since, until], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut total_relearned = 0i64;
+    let mut relearned_ids = HashSet::new();
+    for (id, author, audience) in relearn_rows {
+        if !audience_visible(reader, &author, audience.as_deref()) {
+            continue;
+        }
+        total_relearned += 1;
+        relearned_ids.insert(id);
+    }
+    let relearned_rows = relearned_ids.len() as i64;
 
     let accepted_in_queue: Vec<(String, Option<String>)> = {
         let mut stmt = conn.prepare(
@@ -325,16 +367,9 @@ pub fn report(
             .entry(size_bucket(size_chars).to_string())
             .or_insert(0) += 1;
     }
-    let rate = if accepted_count > 0 {
-        Some(refusal_count as f64 / accepted_count as f64)
-    } else {
-        None
-    };
-    let over_cap_rate = if accepted_count > 0 {
-        Some(over_cap_count as f64 / accepted_count as f64)
-    } else {
-        None
-    };
+    let attempts = refusal_count + accepted_count;
+    let rate = (attempts > 0).then(|| refusal_count as f64 / attempts as f64);
+    let over_cap_rate = (attempts > 0).then(|| over_cap_count as f64 / attempts as f64);
 
     let latency_rows: Vec<(String, Option<String>, Option<i64>)> = {
         let mut stmt = conn.prepare(

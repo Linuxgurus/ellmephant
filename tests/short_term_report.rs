@@ -346,9 +346,71 @@ fn refusals_report_histogram_rate_and_visibility() {
     assert_eq!(out.refusals.by_size_bucket.get("251+"), Some(&1));
     assert_eq!(out.refusals.by_size_bucket.get("201-250"), Some(&0));
     let rate = out.refusals.rate.expect("rate");
-    assert!((rate - 4.0 / 3.0).abs() < 1e-9, "{rate}");
+    assert!((rate - 4.0 / 7.0).abs() < 1e-9, "{rate}");
     let over = out.refusals.over_cap_rate.expect("over cap rate");
-    assert!((over - 1.0 / 3.0).abs() < 1e-9, "{over}");
+    assert!((over - 1.0 / 7.0).abs() < 1e-9, "{over}");
+}
+
+#[test]
+fn old_discards_relearned_in_the_window_are_counted() {
+    let (_dir, conn) = store();
+    enable(&conn, "stet");
+    let _old = discard(
+        &conn,
+        "gateway is a pod",
+        "stet",
+        None,
+        "-30 days",
+        "expired",
+        None,
+    );
+    short_term::remember(&conn, "gateway pod", &pen("stet"), None).expect("relearn");
+    let out = report(&conn, "stet", 7, 10);
+    assert_eq!(out.discard.count, 0);
+    assert_eq!(out.discard.total_relearned, 1);
+    assert_eq!(out.discard.relearned_rows, 1);
+}
+
+#[test]
+fn relearning_matches_only_visible_rows_and_all_content_words() {
+    let (_dir, conn) = store();
+    enable(&conn, "stet");
+    let hidden = discard(
+        &conn,
+        "gateway is a pod",
+        "cline",
+        None,
+        "-1 hour",
+        "duplicate",
+        None,
+    );
+    let visible = discard(
+        &conn,
+        "gateway is a pod",
+        "stet",
+        None,
+        "-1 hour",
+        "duplicate",
+        None,
+    );
+    short_term::remember(&conn, "gateway pod", &pen("stet"), None).expect("relearn");
+    short_term::remember(&conn, "unrelated banana fact", &pen("stet"), None).expect("unrelated");
+    let hidden_count: i64 = conn
+        .query_row(
+            "SELECT relearn_count FROM short_term_discard WHERE id = ?1",
+            [hidden],
+            |r| r.get(0),
+        )
+        .expect("hidden count");
+    let visible_count: i64 = conn
+        .query_row(
+            "SELECT relearn_count FROM short_term_discard WHERE id = ?1",
+            [visible],
+            |r| r.get(0),
+        )
+        .expect("visible count");
+    assert_eq!(hidden_count, 0);
+    assert_eq!(visible_count, 1);
 }
 
 #[test]

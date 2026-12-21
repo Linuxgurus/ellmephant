@@ -306,34 +306,26 @@ fn body_chars(conn: &Connection, key: &str) -> Result<Option<i64>> {
         .optional()?)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn record_decision(
     conn: &Connection,
     item: &Item,
     action: &str,
     outcome: &str,
-    filed_key: Option<&str>,
-    reason: Option<&str>,
     before_chars: Option<i64>,
     after_chars: Option<i64>,
     now: &str,
 ) -> Result<()> {
+    // record_list/record_search are unscoped: this row must stay content-free.
+    // Never carry memory keys, titles, bodies, or caller-supplied reason text.
     let detail = serde_json::json!({
         "action": action,
         "outcome": outcome,
         "item_id": item.id,
-        "filed_key": filed_key,
-        "reason": reason,
         "before_chars": before_chars,
         "after_chars": after_chars,
     })
     .to_string();
-    let summary = format!(
-        "short_term #{} {} -> {}",
-        item.id,
-        action,
-        filed_key.or(reason).unwrap_or(outcome)
-    );
+    let summary = format!("short_term #{} {} -> {}", item.id, action, outcome);
     let subject = format!("short_term:{}", item.id);
     let dedupe = format!("short_term:{}:receipt", item.id);
     super::record::append(
@@ -445,17 +437,7 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
         )?;
         let discard_id = tx.last_insert_rowid();
         tx.execute("DELETE FROM short_term WHERE id = ?1", params![item.id])?;
-        record_decision(
-            &tx,
-            &item,
-            "discard",
-            "discarded",
-            None,
-            Some("expired"),
-            None,
-            None,
-            &now,
-        )?;
+        record_decision(&tx, &item, "discard", "discarded", None, None, &now)?;
         tx.commit()?;
         return Ok(Receipt {
             item_id: item.id,
@@ -528,17 +510,7 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
                   WHERE id = ?4",
                 params![key.as_str(), receipt_text.as_deref(), now, item.id],
             )?;
-            record_decision(
-                &tx,
-                &item,
-                action,
-                "filed",
-                Some(key.as_str()),
-                None,
-                before,
-                after,
-                &now,
-            )?;
+            record_decision(&tx, &item, action, "filed", before, after, &now)?;
             tx.commit()?;
             Ok(Receipt {
                 item_id: item.id,
@@ -584,17 +556,7 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
             )?;
             let discard_id = tx.last_insert_rowid();
             tx.execute("DELETE FROM short_term WHERE id = ?1", params![item.id])?;
-            record_decision(
-                &tx,
-                &item,
-                "discard",
-                "discarded",
-                None,
-                Some(&reason),
-                None,
-                None,
-                &now,
-            )?;
+            record_decision(&tx, &item, "discard", "discarded", None, None, &now)?;
             tx.commit()?;
             Ok(Receipt {
                 item_id: item.id,

@@ -372,6 +372,24 @@ fn old_discards_relearned_in_the_window_are_counted() {
 }
 
 #[test]
+fn forget_discards_are_not_relearning_or_in_the_discard_queue() {
+    let (_dir, conn) = store();
+    enable(&conn, "stet");
+    conn.execute(
+        "INSERT INTO short_term_discard
+            (information, pen, kind, created, discarded_at, reason)
+         VALUES ('gateway is a pod', 'stet', 'forget', datetime('now'), datetime('now'), 'refused')",
+        [],
+    )
+    .expect("forget discard");
+    short_term::remember(&conn, "gateway pod", &pen("stet"), None).expect("remember");
+    let out = report(&conn, "stet", 7, 10);
+    assert_eq!(out.discard.total_relearned, 0);
+    assert_eq!(out.discard.relearned_rows, 0);
+    assert_eq!(out.queue.discarded, 0);
+}
+
+#[test]
 fn relearning_matches_only_visible_rows_and_all_content_words() {
     let (_dir, conn) = store();
     enable(&conn, "stet");

@@ -92,7 +92,8 @@ fn record_relearning(conn: &Connection, information: &str, pen: &Pen) -> Result<
     let candidates: Vec<(i64, String, Option<String>)> = {
         let mut stmt = conn.prepare(
             "SELECT id, pen, audience FROM short_term_discard
-              WHERE id IN (
+              WHERE kind = 'remember'
+                AND id IN (
                     SELECT rowid FROM short_term_discard_fts
                      WHERE short_term_discard_fts MATCH ?1
               )",
@@ -450,7 +451,8 @@ pub fn report(
     let groups_of_one = group_sizes.values().filter(|&&n| n == 1).count() as i64;
 
     let discarded_rows: Vec<(String, Option<String>)> = {
-        let mut stmt = conn.prepare("SELECT pen, audience FROM short_term_discard")?;
+        let mut stmt =
+            conn.prepare("SELECT pen, audience FROM short_term_discard WHERE kind = 'remember'")?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };

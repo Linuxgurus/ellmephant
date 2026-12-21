@@ -48,7 +48,6 @@ pub(crate) fn sizes(text: &str) -> serde_json::Value {
 
 pub(crate) fn record_decision(
     conn: &Connection,
-    subject: &str,
     summary: &str,
     detail: &serde_json::Value,
     actor: Option<&Pen>,
@@ -65,7 +64,7 @@ pub(crate) fn record_decision(
             summary,
             detail: Some(&detail),
             payload: None,
-            subject: Some(subject),
+            subject: Some("consolidator"),
             trace_id: None,
             dedupe_key: None,
             actor: actor.map(Pen::as_str),
@@ -228,7 +227,7 @@ pub fn split(
     };
     write::merge_in_tx(&tx, &hub_patch)?;
 
-    let mut written_parts = Vec::new();
+    let mut written_parts: Vec<String> = Vec::new();
     let mut after_chars = hub.chars().count();
     for (key, part) in keys.iter().zip(&parts) {
         let mut refs = vec![source.as_str()];
@@ -251,24 +250,26 @@ pub fn split(
             patch.keep_until = Some(stamp.clone());
         }
         write::merge_in_tx(&tx, &patch)?;
-        written_parts.push((key.clone(), body));
+        written_parts.push(body);
     }
 
-    let parts_sizes: serde_json::Map<String, serde_json::Value> = written_parts
+    let parts_chars: usize = written_parts.iter().map(|body| body.chars().count()).sum();
+    let parts_lines: usize = written_parts
         .iter()
-        .map(|(key, body)| (key.as_str().to_string(), sizes(body)))
-        .collect();
+        .map(|body| body.lines().filter(|l| !l.trim().is_empty()).count())
+        .sum();
     let detail = serde_json::json!({
         "action": "split",
-        "source": source,
-        "parts": keys.iter().map(Key::as_str).collect::<Vec<_>>(),
+        "parts": keys.len(),
         "before": sizes(&source_mem.body),
         "after": {
             "hub": sizes(&hub),
-            "parts": parts_sizes,
+            "parts": {
+                "chars": parts_chars,
+                "lines": parts_lines,
+            },
             "chars": after_chars,
-            "lines": hub.lines().filter(|l| !l.trim().is_empty()).count()
-                + written_parts.iter().map(|(_, body)| body.lines().filter(|l| !l.trim().is_empty()).count()).sum::<usize>(),
+            "lines": hub.lines().filter(|l| !l.trim().is_empty()).count() + parts_lines,
         },
         "before_chars": source_mem.body.chars().count(),
         "after_chars": after_chars,
@@ -276,8 +277,7 @@ pub fn split(
     });
     let record_id = record_decision(
         &tx,
-        source.as_str(),
-        &format!("split {source} into {} part(s)", keys.len()),
+        &format!("split into {} part(s)", keys.len()),
         &detail,
         acted_by,
     )?;
@@ -349,9 +349,6 @@ pub fn rebalance(
     let after_chars = remaining.chars().count() + target_body.chars().count();
     let detail = serde_json::json!({
         "action": "rebalance",
-        "from": from,
-        "to": to,
-        "fact": moved,
         "before": {
             "from": sizes(&source.body),
             "to": sizes(&target.body),
@@ -366,8 +363,7 @@ pub fn rebalance(
     });
     let record_id = record_decision(
         &tx,
-        from.as_str(),
-        &format!("rebalance {from} -> {to}"),
+        &format!("rebalance: moved {} line(s)", moved.lines().count()),
         &detail,
         acted_by,
     )?;

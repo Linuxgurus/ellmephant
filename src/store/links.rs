@@ -465,9 +465,7 @@ pub fn merge_into(
     crate::store::encode::forget(&tx, &Kind::Memory.keyslug(&from))?;
     let detail = serde_json::json!({
         "action": "merge",
-        "from": from,
-        "into": into,
-        "integrated": integrated,
+        "integrated": integrated.len(),
         "bodies": bodies,
         "preloads": preloads,
         "before": {
@@ -483,8 +481,11 @@ pub fn merge_into(
     });
     crate::store::consolidator::record_decision(
         &tx,
-        from.as_str(),
-        &format!("merge {from} into {into}"),
+        &format!(
+            "merge: integrated {} line(s), rewrote {} body/bodies",
+            integrated.len(),
+            bodies
+        ),
         &detail,
         acted_by,
     )?;
@@ -600,9 +601,7 @@ pub fn fold_into(
     )?;
     let detail = serde_json::json!({
         "action": "grow",
-        "from": from,
-        "into": into,
-        "integrated": integrated,
+        "integrated": integrated.len(),
         "before": {
             "into": crate::store::consolidator::sizes(&into_body),
         },
@@ -615,8 +614,7 @@ pub fn fold_into(
     });
     crate::store::consolidator::record_decision(
         &tx,
-        into.as_str(),
-        &format!("fold {from} into {into}"),
+        &format!("fold: integrated {} line(s)", integrated.len()),
         &detail,
         Some(actor),
     )?;

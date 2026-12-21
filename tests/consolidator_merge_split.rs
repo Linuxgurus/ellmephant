@@ -103,15 +103,15 @@ fn queued(conn: &Connection, key_name: &str) -> bool {
     found > 0
 }
 
-fn decisions(conn: &Connection, subject: &str) -> Vec<(i64, String, Option<String>, String)> {
+fn decisions(conn: &Connection) -> Vec<(i64, String, Option<String>, String)> {
     let mut stmt = conn
         .prepare(
             "SELECT id, kind, actor, detail FROM record
-              WHERE source = 'consolidator' AND subject = ?1
+              WHERE source = 'consolidator'
               ORDER BY id",
         )
         .expect("prepare");
-    stmt.query_map([subject], |r| {
+    stmt.query_map([], |r| {
         Ok((
             r.get(0)?,
             r.get::<_, String>(1)?,
@@ -122,6 +122,39 @@ fn decisions(conn: &Connection, subject: &str) -> Vec<(i64, String, Option<Strin
     .expect("query")
     .map(|r| r.expect("record"))
     .collect()
+}
+
+/// The whole consolidator decision row (summary, subject, detail) must never carry
+/// memory body text or memory keys: record_list and record_search are unscoped.
+fn assert_no_record_leak(conn: &Connection, private: &[&str]) {
+    let mut stmt = conn
+        .prepare(
+            "SELECT coalesce(subject, '') || char(10) || summary || char(10) || coalesce(detail, '')
+               FROM record WHERE source = 'consolidator'",
+        )
+        .expect("prepare");
+    let rows: Vec<String> = stmt
+        .query_map([], |r| r.get(0))
+        .expect("query")
+        .map(|r| r.expect("row"))
+        .collect();
+    let all = rows.join("\n");
+    for needle in private {
+        assert!(
+            !all.contains(needle),
+            "consolidator record leaks `{needle}`: {all}"
+        );
+    }
+}
+
+fn subjects(conn: &Connection) -> Vec<Option<String>> {
+    let mut stmt = conn
+        .prepare("SELECT subject FROM record WHERE source = 'consolidator' ORDER BY id")
+        .expect("prepare");
+    stmt.query_map([], |r| r.get(0))
+        .expect("query")
+        .map(|r| r.expect("subject"))
+        .collect()
 }
 
 #[test]
@@ -224,7 +257,7 @@ fn split_turns_source_into_hub_with_linked_parts_versions_queue_and_record() {
         assert!(queued(&conn, k), "{k} should be queued for encode");
     }
 
-    let rows = decisions(&conn, "wide");
+    let rows = decisions(&conn);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].0, out.record_id);
     assert_eq!(rows[0].1, "run");
@@ -237,7 +270,19 @@ fn split_turns_source_into_hub_with_linked_parts_versions_queue_and_record() {
         detail["after"]["chars"].as_u64().map(|v| v as usize),
         Some(out.after_chars)
     );
-    assert_eq!(detail["parts"], serde_json::json!(["part-a", "part-b"]));
+    assert_eq!(detail["parts"], 2);
+    assert_eq!(subjects(&conn), vec![Some("consolidator".to_string())]);
+    assert_no_record_leak(
+        &conn,
+        &[
+            "wide",
+            "part-a",
+            "part-b",
+            "alpha fact",
+            "beta fact",
+            "Wide subject",
+        ],
+    );
 }
 
 #[test]
@@ -260,7 +305,7 @@ fn split_refuses_foreign_owner_existing_destination_and_protected_source() {
     .expect_err("another pen may not split a row it does not own");
     assert!(foreign.to_string().contains("may not write"), "{foreign}");
     assert!(store::get(&conn, "part-a").expect("get").is_none());
-    assert!(decisions(&conn, "wide").is_empty());
+    assert!(decisions(&conn).is_empty());
 
     add_memory(&conn, "taken", "Taken", "already here", "stet", "public");
     let collision = consolidator::split(
@@ -309,7 +354,7 @@ fn split_refuses_foreign_owner_existing_destination_and_protected_source() {
     .expect_err("protected source needs a live lease");
     assert!(protected.to_string().contains("PROTECTED"), "{protected}");
     assert!(store::get(&conn, "vault-part").expect("get").is_none());
-    assert!(decisions(&conn, "vault").is_empty());
+    assert!(decisions(&conn).is_empty());
 }
 
 #[test]
@@ -348,7 +393,7 @@ fn split_is_one_transaction_and_rolls_back_every_part_on_failure() {
             .is_empty()
     );
     assert!(!queued(&conn, "part-a"));
-    assert!(decisions(&conn, "wide").is_empty());
+    assert!(decisions(&conn).is_empty());
 }
 
 #[test]
@@ -410,7 +455,7 @@ fn rebalance_moves_a_line_with_versions_links_queue_and_record() {
     assert!(queued(&conn, "source"));
     assert!(queued(&conn, "dest"));
 
-    let rows = decisions(&conn, "source");
+    let rows = decisions(&conn);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].0, out.record_id);
     assert_eq!(rows[0].1, "run");
@@ -425,6 +470,18 @@ fn rebalance_moves_a_line_with_versions_links_queue_and_record() {
     assert_eq!(
         detail["after_chars"].as_u64().map(|v| v as usize),
         Some(out.from_chars_after + out.to_chars_after)
+    );
+    assert_no_record_leak(
+        &conn,
+        &[
+            "source",
+            "dest",
+            "move me",
+            "keep this",
+            "last line",
+            "existing",
+            "target body",
+        ],
     );
 }
 
@@ -530,13 +587,14 @@ fn merge_keeps_dead_key_history_repoints_links_and_records_the_decision() {
         .expect("snapshot");
     assert_eq!(keeper_snapshot["body"], "shared");
 
-    let rows = decisions(&conn, "old");
+    let rows = decisions(&conn);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].1, "run");
     assert_eq!(rows[0].2.as_deref(), Some("stet"));
     let detail: serde_json::Value = serde_json::from_str(&rows[0].3).expect("detail json");
     assert_eq!(detail["action"], "merge");
     assert_eq!(detail["outcome"], "ok");
+    assert_eq!(detail["integrated"], 1);
     assert_eq!(
         detail["before"]["from"]["chars"],
         "shared\nold only".chars().count()
@@ -544,6 +602,62 @@ fn merge_keeps_dead_key_history_repoints_links_and_records_the_decision() {
     assert_eq!(
         detail["after"]["into"]["chars"],
         "shared\nold only".chars().count()
+    );
+    assert_no_record_leak(
+        &conn,
+        &["old", "new", "ref", "shared", "old only", "see [[new]]"],
+    );
+}
+
+#[test]
+fn fold_records_a_content_free_decision() {
+    let (_dir, conn) = store();
+    add_memory(
+        &conn,
+        "keeper",
+        "Keeper title",
+        "shared line",
+        "stet",
+        "public",
+    );
+    add_memory(
+        &conn,
+        "donor",
+        "Donor title",
+        "shared line\nprivate donor fact",
+        "stet",
+        "public",
+    );
+    let out =
+        links::fold_into(&conn, &key("donor"), &key("keeper"), Some(&pen("stet"))).expect("fold");
+    assert!(out.changed);
+    assert_eq!(out.integrated, vec!["private donor fact".to_string()]);
+
+    let rows = decisions(&conn);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(subjects(&conn), vec![Some("consolidator".to_string())]);
+    let detail: serde_json::Value = serde_json::from_str(&rows[0].3).expect("detail json");
+    assert_eq!(detail["action"], "grow");
+    assert_eq!(detail["outcome"], "ok");
+    assert_eq!(detail["integrated"], 1);
+    assert_eq!(
+        detail["before"]["into"]["chars"],
+        "shared line".chars().count()
+    );
+    assert_eq!(
+        detail["after"]["into"]["chars"],
+        "shared line\nprivate donor fact".chars().count()
+    );
+    assert_no_record_leak(
+        &conn,
+        &[
+            "keeper",
+            "donor",
+            "Keeper title",
+            "Donor title",
+            "shared line",
+            "private donor fact",
+        ],
     );
 }
 

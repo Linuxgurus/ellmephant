@@ -277,6 +277,87 @@ fn holder_allowed(conn: &Connection, caller: &Pen, claimed_by: &str) -> Result<b
 }
 
 /// Record what one claimed item became: `create`/`rewrite` file it against an existing,
+fn previous_body_chars(conn: &Connection, key: &str) -> Result<Option<i64>> {
+    let content: Option<String> = conn
+        .query_row(
+            "SELECT content FROM memory_version
+              WHERE type = 'memory' AND key = ?1
+              ORDER BY n DESC LIMIT 1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(content
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| {
+            v.get("body")
+                .and_then(|b| b.as_str())
+                .map(|b| b.chars().count() as i64)
+        }))
+}
+
+fn body_chars(conn: &Connection, key: &str) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT length(body) FROM memory WHERE key = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_decision(
+    conn: &Connection,
+    item: &Item,
+    action: &str,
+    outcome: &str,
+    filed_key: Option<&str>,
+    reason: Option<&str>,
+    before_chars: Option<i64>,
+    after_chars: Option<i64>,
+    now: &str,
+) -> Result<()> {
+    let detail = serde_json::json!({
+        "action": action,
+        "outcome": outcome,
+        "item_id": item.id,
+        "filed_key": filed_key,
+        "reason": reason,
+        "before_chars": before_chars,
+        "after_chars": after_chars,
+    })
+    .to_string();
+    let summary = format!(
+        "short_term #{} {} -> {}",
+        item.id,
+        action,
+        filed_key.or(reason).unwrap_or(outcome)
+    );
+    let subject = format!("short_term:{}", item.id);
+    let dedupe = format!("short_term:{}:receipt", item.id);
+    super::record::append(
+        conn,
+        &super::record::NewRecord {
+            source: "consolidator",
+            kind: "run",
+            level: Some("info"),
+            status: Some(outcome),
+            summary: &summary,
+            detail: Some(&detail),
+            payload: None,
+            subject: Some(&subject),
+            trace_id: None,
+            dedupe_key: Some(&dedupe),
+            actor: None,
+            promoted_to: None,
+            keep_until: None,
+        },
+        now,
+    )?;
+    Ok(())
+}
+
 /// readable memory key; `discard` moves it to `short_term_discard` in the same transaction.
 pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Result<Receipt> {
     let outcome = input.outcome.trim().to_ascii_lowercase();
@@ -364,6 +445,17 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
         )?;
         let discard_id = tx.last_insert_rowid();
         tx.execute("DELETE FROM short_term WHERE id = ?1", params![item.id])?;
+        record_decision(
+            &tx,
+            &item,
+            "discard",
+            "discarded",
+            None,
+            Some("expired"),
+            None,
+            None,
+            &now,
+        )?;
         tx.commit()?;
         return Ok(Receipt {
             item_id: item.id,
@@ -419,11 +511,33 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
                      receipt for a missing row is a lie"
                 )));
             }
+            let after = body_chars(&tx, key.as_str())?;
+            let before = if outcome == "rewrite" {
+                previous_body_chars(&tx, key.as_str())?.or(after)
+            } else {
+                Some(0)
+            };
+            let action = if outcome == "rewrite" && after.zip(before).is_some_and(|(a, b)| a > b) {
+                "grow"
+            } else {
+                outcome.as_str()
+            };
             tx.execute(
                 "UPDATE short_term
                     SET filed_key = ?1, receipt = ?2, status = 'filed', resolved_at = ?3
                   WHERE id = ?4",
                 params![key.as_str(), receipt_text.as_deref(), now, item.id],
+            )?;
+            record_decision(
+                &tx,
+                &item,
+                action,
+                "filed",
+                Some(key.as_str()),
+                None,
+                before,
+                after,
+                &now,
             )?;
             tx.commit()?;
             Ok(Receipt {
@@ -470,6 +584,17 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
             )?;
             let discard_id = tx.last_insert_rowid();
             tx.execute("DELETE FROM short_term WHERE id = ?1", params![item.id])?;
+            record_decision(
+                &tx,
+                &item,
+                "discard",
+                "discarded",
+                None,
+                Some(&reason),
+                None,
+                None,
+                &now,
+            )?;
             tx.commit()?;
             Ok(Receipt {
                 item_id: item.id,

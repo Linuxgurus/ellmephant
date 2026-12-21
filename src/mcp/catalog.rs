@@ -109,6 +109,7 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("mail_surrogate_list", "mail", false),
     ToolSpec::new("short_term_claim", "core", true),
     ToolSpec::new("short_term_group_pull", "core", true),
+    ToolSpec::new("short_term_group_peek", "core", true),
     ToolSpec::new("short_term_group", "core", true),
     ToolSpec::new("short_term_neighbours", "core", true),
     ToolSpec::new("short_term_receipt", "core", true),

@@ -442,6 +442,11 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/short-term/group/peek",
+        tool: "short_term_group_peek",
+    },
+    Route {
+        method: "GET",
         path: "/short-term/group",
         tool: "short_term_group",
     },

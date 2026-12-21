@@ -8,8 +8,11 @@ week starts. The reporting schedule lives in soma/brain; the store only exposes 
 
 1. `short_term_enabled_pens = stet` in store config. No other pen is enabled during the trial. The writer calls `learn(about, facts, expiration?, tags?)`: `about` is the entity/place the facts are about, `facts` one or more facts (each ≤250 chars), `tags` optional.
    `memory_upsert` and `memory_append` remain available as the admin/migration path.
-2. The brain consolidator worker runs on its normal schedule, with its prompt, model and budget
-   in soma/brain — the store has no key and no schedule.
+2. A lightweight gate runs every **60 seconds**: it calls the read-only `short_term_group_peek`
+   (the same grouping as `short_term_group_pull`, without claiming). Only when a group is due does it
+   wake the brain's consolidator LLM task; that turn loops `short_term_group_pull` until empty,
+   processing every due group with receipts. Prompt, model and budget live in soma/brain — the store
+   has no key and no schedule.
 3. Record the baseline the day the flag turns on. Do not edit the thresholds afterwards.
 
 ## Baseline to record before the week
@@ -59,7 +62,7 @@ pre-registered gates:
 | shape: versions | `versions_per_row_median` does not rise | rows accumulate versions without new claims |
 | links | `outbound_link_pct` does not fall; `dangling` stays 0 | link share falls or dangling appears |
 | refusals | refusal rate (`refusals.rate` = `refusals.count` / (`refusals.count` + `refusals.accepted_count`), i.e. refusals / all `learn()` attempts) ≤ 20%; histogram shows a tunable cap boundary | > 20% refused, or 0% refused with cases just under the cap (cap is a no-op or too tight) |
-| latency | p50 `learn()` → retrievable ≤ `short_term_hold_secs` + one worker cycle (default hold 900s; allow one 300s cycle → 1200s); `oldest_pending_age_s` never exceeds hold + two cycles; `short_term_oldest_unencoded_age_s` stays within one worker cycle | p50 above 1200s, `short_term_oldest_unencoded_age_s` above one cycle, or oldest pending grows for hours (worker not running) |
+| latency | p50 `learn()` → retrievable ≤ `short_term_hold_secs` + one worker cycle (default hold 900s; 60s cycle → 960s); `oldest_pending_age_s` never exceeds hold + two cycles (1020s); `short_term_oldest_unencoded_age_s` stays within one worker cycle | p50 above 960s, `short_term_oldest_unencoded_age_s` above one cycle, or oldest pending grows for hours (worker not running) |
 | relearning | 0 repeated relearns of the same discarded fact in the window; `discard.total_relearned` small relative to `discard.count` | same fact discarded and remembered again twice or more (wrong discard or cap too tight) |
 | discard sanity | weekly discard sample has a stated reason per item; decisions look like duplicates/noise/expired, not lost knowledge | discards look like facts the store should have kept |
 

@@ -33,7 +33,7 @@ use discard::move_forget_to_discard;
 pub(crate) use group::group_pull_with;
 pub use group::{
     DEFAULT_GROUP_LIMIT, DEFAULT_HOLD_SECS, GroupItem, GroupPull, HOLD_CONFIG_KEY, MAX_GROUP_LIMIT,
-    group, group_pull,
+    group, group_peek, group_pull,
 };
 pub use rewrite::{RebalanceOutcome, SplitOutcome, SplitPart, rebalance, split};
 pub(crate) use rewrite::{record_rewrite_decision, sizes};

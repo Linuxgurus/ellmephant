@@ -521,6 +521,123 @@ fn same_about_items_are_pulled_first() {
 }
 
 #[test]
+fn group_peek_reports_the_due_group_without_claiming_anything() {
+    let (_dir, conn) = store();
+    let seed = enqueue_about(
+        &conn,
+        "gateway",
+        "gateway\nis a pod",
+        &["is a pod"],
+        &["network"],
+    );
+    age(&conn, seed, "-20 minutes");
+    let neighbour = enqueue_about(
+        &conn,
+        "gateway",
+        "gateway\nreached by name",
+        &["reached by name"],
+        &[],
+    );
+
+    let peek =
+        consolidator::group_peek(&conn, None, &reader(&conn, "stet"), 8, None).expect("group_peek");
+    assert_eq!(peek.group_id, None, "peek does not create a group");
+    assert_eq!(peek.items.len(), 2);
+    assert_eq!(peek.items[0].id, seed);
+    assert_eq!(peek.items[1].id, neighbour);
+    let states: Vec<(String, Option<String>, Option<String>)> = {
+        let mut stmt = conn
+            .prepare("SELECT status, claimed_by, group_id FROM short_term WHERE id IN (?1, ?2) ORDER BY id")
+            .unwrap();
+        stmt.query_map(rusqlite::params![seed, neighbour], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+    };
+    assert_eq!(
+        states,
+        vec![
+            ("pending".to_string(), None, None),
+            ("pending".to_string(), None, None),
+        ],
+        "peek leaves the queue untouched"
+    );
+
+    let pulled = pull(&conn, None, "stet", 8);
+    assert!(pulled.group_id.is_some());
+    assert_eq!(
+        pulled.items.iter().map(|i| i.id).collect::<Vec<_>>(),
+        vec![seed, neighbour]
+    );
+}
+
+#[test]
+fn group_peek_reports_stale_claims_and_expired_without_sweeping() {
+    let (_dir, conn) = store();
+    let stale = enqueue_about(&conn, "gateway", "gateway\nis a pod", &["is a pod"], &[]);
+    age(&conn, stale, "-20 minutes");
+    conn.execute(
+        "UPDATE short_term SET status = 'grouped', claimed_at = datetime('now', '-2 hours'), claimed_by = 'stet' WHERE id = ?1",
+        [stale],
+    )
+    .expect("stale claim");
+    let expired = enqueue_about(
+        &conn,
+        "database",
+        "database\nexpired fact",
+        &["expired fact"],
+        &[],
+    );
+    conn.execute(
+        "UPDATE short_term SET expiration = datetime('now', '-1 minute') WHERE id = ?1",
+        [expired],
+    )
+    .expect("expire item");
+
+    let peek =
+        consolidator::group_peek(&conn, None, &reader(&conn, "stet"), 8, None).expect("group_peek");
+    assert!(peek.items.is_empty(), "no pending seed yet");
+    assert_eq!(peek.stale_claims, 1);
+    assert_eq!(peek.expired, 1);
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM short_term WHERE id = ?1",
+            [stale],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "grouped", "peek leaves the stale claim untouched");
+    let left: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM short_term WHERE id = ?1",
+            [expired],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 1, "peek leaves the expired item untouched");
+
+    // The woken worker's pull recovers the stale claim (now a seed again) and sweeps the expired one.
+    let out = pull(&conn, None, "stet", 8);
+    assert_eq!(out.stale_claims, 0);
+    assert_eq!(out.expired, 0);
+    assert_eq!(
+        out.items.iter().map(|i| i.id).collect::<Vec<_>>(),
+        vec![stale],
+        "the recovered stale claim is pulled as the seed"
+    );
+    let discarded: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM short_term_discard WHERE reason = 'expired' AND information LIKE '%database%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(discarded, 1);
+}
+
+#[test]
 fn private_items_are_visible_only_to_their_pen() {
     let (_dir, conn) = store();
     let seed = enqueue(&conn, "zanzibar stet private", "stet", None);

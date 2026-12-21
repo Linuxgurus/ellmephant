@@ -73,8 +73,8 @@ fn check_body(body: &str) -> Result<()> {
     let len = body.chars().count();
     if len > MAX_BODY_CHARS {
         return Err(Error::TooLarge(format!(
-            "body too long: {len} chars (limit {MAX_BODY_CHARS}); a memory is one topic, not a \
-             payload — split it across memories and link them"
+            "body too long: {len} chars (limit {MAX_BODY_CHARS}); a memory is one tightly scoped \
+             subject, not a payload — split it across scoped memories and link them"
         )));
     }
     Ok(())

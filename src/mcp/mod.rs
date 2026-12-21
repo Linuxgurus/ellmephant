@@ -316,12 +316,15 @@ mod tests {
             .description
             .clone()
             .expect("description");
-        assert!(upsert.to_lowercase().contains("one topic"), "{upsert}");
+        assert!(
+            upsert.to_lowercase().contains("tightly scoped subject"),
+            "{upsert}"
+        );
         assert!(upsert.to_lowercase().contains("merge"), "{upsert}");
         assert!(upsert.to_lowercase().contains("before saving"), "{upsert}");
         assert!(upsert.to_lowercase().contains("split"), "{upsert}");
         assert!(
-            upsert.to_lowercase().contains("deepen the topic"),
+            !upsert.to_lowercase().contains("deepen the topic"),
             "{upsert}"
         );
         assert!(!upsert.to_lowercase().contains("never grow"), "{upsert}");

@@ -16,19 +16,22 @@ embeds the documents one at a time, so a rebuild is no longer an hour-long write
 dimension change still blocks, and only for the table's drop and recreate.";
 
 pub(super) const UPSERT_DESCRIPTION: &str = "\
-Upsert one memory. A MEMORY IS A DURABLE CLAIM — a decision, lesson, rule, or fact a cold reader \
-should still need and find by meaning later. It is NOT an occurrence: if you are recording that \
-something happened, ran, or was checked once, write it to the record shelf instead (`record \
-append source=… kind=… summary=…`). If you cannot name the durable claim in one sentence, do not \
-write. Keys are UNDATED addresses — put dates in `body` or `source`; a date in a NEW key is \
-refused. WRITE in smart-caveman. One topic per memory — closely clustered facts, one \
-per line; never a misc/gotchas bucket. Before saving, check: body hold ≥2 distinct topics? Split — \
-one call each, each atom stands alone (≥2-3 facts). Trim junk on edit — deepen the topic, never add \
-a second. Merge redundant memories by hand: weaker is folded into stronger and `memory_delete` \
-Skip facts cheap to derive, live state, or one-off. PATCHING: every field is optional — omit one and \
-the stored value is left alone, so a single field can change without resending the row. Empty is an \
-instruction: `source: \"\"` clears it and `tags: []` clears them, but `title`/`body` may never be \
-empty. A new key needs both a `title` and a `body`. The reply's \
+Upsert one memory. A MEMORY IS A COHESIVE SET OF FACTS ABOUT ONE TIGHTLY SCOPED SUBJECT — a \
+small, complete picture of one narrow thing: a decision and its reason, a rule, a correction, a \
+hard-won lesson. It is NOT an occurrence: if you are recording that something happened, ran, or \
+was checked once, write it to the record shelf instead (`record append source=… kind=… summary=…`). \
+The scope test: state the scope in one phrase (\"why the word recess\"). If it can only be named as \
+a topic (`recess`, `hygiene-hygiene`), it is a page — split it by the questions it answers. One \
+tight scope per memory — closely clustered facts, one per line; never a misc/gotchas bucket. A \
+second subject is a second memory linked with `[[…]]`; do not append over time to the same row, \
+because that is how a scope grows with the calendar. Keys are UNDATED addresses — put dates in \
+`body` or `source`; a date in a NEW key is refused. WRITE in smart-caveman. Before saving, check: \
+self-contained · cohesive · hard-won · linked. Trim junk on edit; never add a second subject. Merge \
+redundant memories of the same scope by hand: weaker is folded into stronger and `memory_delete` \
+the loser. Skip facts cheap to derive, live state, or one-off. PATCHING: every field is optional — \
+omit one and the stored value is left alone, so a single field can change without resending the row. \
+Empty is an instruction: `source: \"\"` clears it and `tags: []` clears them, but `title`/`body` may \
+never be empty. A new key needs both a `title` and a `body`. The reply's \
 `queued` says whether this write scheduled an embed: a written document is indexed a moment later by \
 the store's encode worker, so a semantic search straight after a write may not see it yet. Nothing on \
 the ROW records encoding state — the queue holds the work and the index holds the result, by design. \
@@ -78,7 +81,8 @@ the hit(s) you'll use; a known `key` goes straight there. Nothing fits? Widen �
 `max_distance`.";
 
 pub(super) const MERGE_DESCRIPTION: &str = "\
-Integrate one memory into another and delete it: every line of `from`'s body that `into` does not \
+Integrate one redundant memory about the SAME tightly scoped subject into another and delete it — \
+never concatenate distinct subjects into a page; split a page instead. Every line of `from`'s body that `into` does not \
 already carry is appended to `into` VERBATIM — nothing is lost, nothing is paraphrased — then every \
 `[[from]]` reference is repointed at `into` (bodies, the `[[…]]` graph, and any project `preload` \
 naming it) and `from` is deleted. `into` SURVIVES: name the keeper as `into`, because you are judging \
@@ -93,7 +97,7 @@ discard prose on purpose use `memory_delete`: a merge integrates, a delete disca
 is not rewritten (that names a project). Reports what moved.";
 
 pub(super) const FOLD_DESCRIPTION: &str = "\
-Fold one memory's lines into another WITHOUT deleting the source and WITHOUT needing write \
+Fold one redundant memory's lines about the SAME tightly scoped subject into another WITHOUT deleting the source and WITHOUT needing write \
 authority on the keeper. This is the cross-pen maintenance verb: `memory_merge` is a PATCH, so it \
 needs the survivor's write authority, and two sibling pens can never tidy each other's rows with \
 it. A fold can only APPEND — it cannot change the keeper's title, audience, tags, or any line it \
@@ -104,7 +108,8 @@ names both in its report. It never deletes `from`, never repoints `[[links]]`, a
 preload: removing the absorbed row is the act of the pen that answers for it, and this verb \
 deliberately cannot do it. It requires a PROVEN pen: an append nobody is named for is \
 indistinguishable from a mistake, so an unproven caller is refused rather than recorded with no \
-actor. If the keeper already carries every line, it says so and writes nothing \
+actor. It is not for growing a keeper into a page: if the two rows answer different questions, \
+keep them separate and link them. If the keeper already carries every line, it says so and writes nothing \
 rather than paraphrasing. Use `memory_merge` when you DO hold the survivor and want the source gone.";
 
 pub(super) const ADOPT_DESCRIPTION: &str = "\
@@ -642,13 +647,16 @@ pub struct HistoryParams {
 }
 
 pub(super) const APPEND_DESCRIPTION: &str = "\
-Continue a subject with ONE line — the cheap verb, and the one to reach for mid-work. No key read, \
-no title, no tags, no body resent: one call appends the line to the existing memory and returns the \
-version it superseded. It NEVER creates (a missing key is refused and names `memory_upsert`, because \
-a subject that does not exist yet needs a title) and it never changes the title, audience, tags or \
-an existing line, and it KEEPS the stored `keep_until` (use `memory_upsert` to extend or clear a deadline). A line the body already carries is a no-op, so a retry is safe. Use this instead \
-of writing a second memory about the same thing: a subject split across rows is a trail nobody can \
-read, and 24 rows for one review is what that looks like.";
+Append ONE line to an existing memory when the fact belongs to the SAME tightly scoped subject — a \
+detail of the same small picture, never a new event about the topic over time. If the line \
+introduces another subject or a dated occurrence, write a NEW memory (linked `[[…]]`) or a \
+`record append`, not an append. No key read, no title, no tags, no body resent: one call appends \
+the line to the existing memory and returns the version it superseded. It NEVER creates (a missing \
+key is refused and names `memory_upsert`, because a subject that does not exist yet needs a title) \
+and it never changes the title, audience, tags or an existing line, and it KEEPS the stored \
+`keep_until` (use `memory_upsert` to extend or clear a deadline). A line the body already carries \
+is a no-op, so a retry is safe. Do not use this to keep one row alive forever: a subject with many \
+things to say is a set of linked scoped nuggets, not an append-only page.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]

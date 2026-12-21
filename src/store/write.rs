@@ -30,6 +30,20 @@ fn resolve_key(conn: &Connection, mem: &Memory) -> Result<Key> {
     )))
 }
 
+fn non_self_links(key: &str, body: &str) -> Vec<(links::Kind, String)> {
+    links::extract_links(body)
+        .into_iter()
+        .filter(|(kind, target)| !(*kind == links::Kind::Memory && target == key))
+        .collect()
+}
+
+fn reply_link((kind, target): (links::Kind, String)) -> String {
+    match kind {
+        links::Kind::Project => format!("prj:{target}"),
+        links::Kind::Memory => target,
+    }
+}
+
 pub(in crate::store) fn write_links(
     conn: &Connection,
     id: i64,
@@ -37,10 +51,7 @@ pub(in crate::store) fn write_links(
     body: &str,
 ) -> Result<()> {
     conn.execute("DELETE FROM memory_link WHERE from_id = ?1", params![id])?;
-    for (kind, target) in links::extract_links(body) {
-        if kind == links::Kind::Memory && target == key {
-            continue;
-        }
+    for (kind, target) in non_self_links(key, body) {
         conn.execute(
             "INSERT OR IGNORE INTO memory_link (from_id, to_key, to_type, rel)
              VALUES (?1, ?2, ?3, 'see')",
@@ -307,6 +318,15 @@ pub fn merge(conn: &Connection, patch: &Patch) -> Result<MergeOutcome> {
     // if the key were free, so `add_impl` starts a new row with no history.
     let existing =
         get(conn, &key)?.filter(|m| crate::store::clock::live(m.keep_until.as_deref(), &now));
+    let prior_links: HashSet<String> = existing
+        .as_ref()
+        .map(|m| {
+            non_self_links(key.as_str(), &m.body)
+                .into_iter()
+                .map(reply_link)
+                .collect()
+        })
+        .unwrap_or_default();
     let was_tags = existing
         .as_ref()
         .map(|m| m.tags.clone())
@@ -356,13 +376,15 @@ pub fn merge(conn: &Connection, patch: &Patch) -> Result<MergeOutcome> {
     } else {
         None
     };
-    let links = crate::store::links::extract_links(&mem.body)
-        .into_iter()
-        .map(|(kind, target)| match kind {
-            crate::store::links::Kind::Project => format!("prj:{target}"),
-            crate::store::links::Kind::Memory => target,
-        })
-        .collect();
+    let links = if conflict.is_some() {
+        Vec::new()
+    } else {
+        non_self_links(key.as_str(), &mem.body)
+            .into_iter()
+            .map(reply_link)
+            .filter(|link| !prior_links.contains(link))
+            .collect()
+    };
     Ok(MergeOutcome {
         key,
         created: created && conflict.is_none(),

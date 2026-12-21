@@ -135,6 +135,8 @@ pub struct MergeOutcome {
     pub key: Key,
     pub created: bool,
     pub queued: bool,
+    pub body_chars: usize,
+    pub links: Vec<String>,
     pub conflict: Option<i64>,
     /// Advisory, never a refusal: `None` means the body is under every style threshold.
     pub style: Option<style::StyleHint>,

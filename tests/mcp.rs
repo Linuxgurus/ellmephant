@@ -865,6 +865,8 @@ async fn upsert_patches_one_field_over_the_transport() {
     .await;
     let v: serde_json::Value = serde_json::from_str(&text(&created)).expect("json");
     assert_eq!(v["status"], serde_json::json!("created"));
+    assert_eq!(v["body_chars"], serde_json::json!(9));
+    assert_eq!(v["links"], serde_json::json!([]));
 
     settle(dir.path());
     let patched = call(
@@ -900,6 +902,65 @@ async fn upsert_patches_one_field_over_the_transport() {
     let got = call(&client, "memory_get", serde_json::json!({ "key": "note" })).await;
     let g: serde_json::Value = serde_json::from_str(&text(&got)).expect("json");
     assert_eq!(g["tags"], serde_json::json!([]));
+
+    let linked = call(
+        &client,
+        "memory_upsert",
+        serde_json::json!({
+            "key": "note", "body": "the facts [[other]] and [[prj:chronos]]"
+        }),
+    )
+    .await;
+    let v: serde_json::Value = serde_json::from_str(&text(&linked)).expect("json");
+    assert_eq!(v["body_chars"], serde_json::json!(39));
+    assert_eq!(
+        v["links"],
+        serde_json::json!(["other", "prj:chronos"]),
+        "the reply names the edges in the written body"
+    );
+
+    let self_link = call(
+        &client,
+        "memory_upsert",
+        serde_json::json!({
+            "key": "selfy", "title": "Selfy", "body": "see [[selfy]] and [[elsewhere]]"
+        }),
+    )
+    .await;
+    let v: serde_json::Value = serde_json::from_str(&text(&self_link)).expect("json");
+    assert_eq!(
+        v["links"],
+        serde_json::json!(["elsewhere"]),
+        "a self-link is not an edge and is excluded from the reply"
+    );
+
+    let grown = call(
+        &client,
+        "memory_upsert",
+        serde_json::json!({
+            "key": "selfy", "body": "keep [[elsewhere]], add [[fresh]] and [[selfy]]"
+        }),
+    )
+    .await;
+    let v: serde_json::Value = serde_json::from_str(&text(&grown)).expect("json");
+    assert_eq!(
+        v["links"],
+        serde_json::json!(["fresh"]),
+        "an update reports only edges the previous body did not carry"
+    );
+
+    let non_body = call(
+        &client,
+        "memory_upsert",
+        serde_json::json!({ "key": "selfy", "source": "cmd: prove" }),
+    )
+    .await;
+    let v: serde_json::Value = serde_json::from_str(&text(&non_body)).expect("json");
+    assert_eq!(
+        v["links"],
+        serde_json::json!([]),
+        "a patch that does not touch the body creates no edges"
+    );
 
     let bad = call(
         &client,

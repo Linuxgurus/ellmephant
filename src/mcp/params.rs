@@ -36,6 +36,8 @@ never be empty. A new key needs both a `title` and a `body`. The reply's \
 `queued` says whether this write scheduled an embed: a written document is indexed a moment later by \
 the store's encode worker, so a semantic search straight after a write may not see it yet. Nothing on \
 the ROW records encoding state — the queue holds the work and the index holds the result, by design. \
+The same reply carries `body_chars` (stored body length) and `links` (only the `[[...]]` edges this \
+write created, project targets as `prj:key`; empty when none). \
 PROVENANCE: pass `from_record: <record id>` when promoting a record-shelf row to a memory; the id \
 must name an existing record at write time, is stored in the `from_record` column, echoed in the \
 reply, and survives later pruning of the record. On merge/fold the keeper keeps its OWN \

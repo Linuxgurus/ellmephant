@@ -69,7 +69,9 @@ a proxy that has to construct calls. Groups: `core`, `hygiene`, `identity`, `con
 **A write returns before its vector exists.** `POST /memory` upserts the row and *schedules* its
 document; the store's encode worker indexes it a moment later, so a `GET /search` immediately after a
 write may not see it. The row's `encode_hash` reads `encode_pending` until the worker settles it. The
-write's reply carries `queued: true|false` to say what happened.
+write's reply carries `queued: true|false` to say what happened, plus `body_chars` (the stored
+body's length) and `links` (only the `[[...]]` edges this write created, project targets as
+`prj:key`; empty when none).
 
 **A body shaped like a run receipt is refused.** `POST /memory` (and `memory_upsert`) returns a
 `400`-class error if the body carries three time-of-day timestamps, or one plus two run markers

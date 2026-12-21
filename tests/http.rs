@@ -3424,6 +3424,8 @@ async fn memory_upsert_stamps_and_echoes_from_record_over_http() {
     assert_eq!(status, StatusCode::OK, "promote: {out}");
     let reply: serde_json::Value = serde_json::from_str(&out).expect("json");
     assert_eq!(reply["from_record"], serde_json::json!(rec_id));
+    assert_eq!(reply["body_chars"], serde_json::json!(19));
+    assert_eq!(reply["links"], serde_json::json!([]));
 
     let (_, got, _) = get(&app, "/memory/promoted?format=json").await;
     let got: serde_json::Value = serde_json::from_str(&got).expect("json");

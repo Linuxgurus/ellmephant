@@ -26,12 +26,14 @@ From `memory_health` (visible scope for the maintenance/brain reader):
 | `outbound_link_pct` | |
 | `dangling` | |
 
-From the store's short-term report verb (`short_term_report`, days = 7 or window = since the flag):
+From the store's short-term report verb (`short_term_report(days, sample_limit)` — `days` 1..365,
+default 7; there is no `window` parameter, so record the baseline snapshot when the flag turns
+on and read the week with `days = 7`):
 
 | field | baseline |
 |---|---|
 | `refusals.count` / `refusals.by_size_bucket` | |
-| `refusals.over_cap_count` / `refusals.accepted_count` / `refusals.rate` | |
+| `refusals.over_cap_count` / `refusals.over_cap_rate` / `refusals.accepted_count` / `refusals.rate` | |
 | `latency.filed_count` / `latency.p50_seconds` / `latency.p90_seconds` | |
 | `discard.count` / `discard.by_reason` | |
 | `discard.total_relearned` / `discard.relearned_rows` | |
@@ -53,10 +55,10 @@ pre-registered gates:
 | dimension | pass | fail signal |
 |---|---|---|
 | shape: large rows | `rows_over_4k` and `rows_over_8k` do not increase from baseline | either count grows (a new row crosses 4k or 8k, or an existing row grows past it) |
-| shape: body bytes | `body_chars` growth is explained by new claims, not growth of existing rows | median/p90 body size rises materially above baseline |
+| shape: body size (chars) | `body_chars` growth is explained by new claims, not growth of existing rows | `body_chars_median` / `body_chars_p90` rise materially above baseline |
 | shape: versions | `versions_per_row_median` does not rise | rows accumulate versions without new claims |
 | links | `outbound_link_pct` does not fall; `dangling` stays 0 | link share falls or dangling appears |
-| refusals | refusal rate (`refusals.rate` = refusals / all `remember()` attempts) ≤ 20%; histogram shows a tunable cap boundary | > 20% refused, or 0% refused with cases just under the cap (cap is a no-op or too tight) |
+| refusals | refusal rate (`refusals.rate` = `refusals.count` / (`refusals.count` + `refusals.accepted_count`), i.e. refusals / all `remember()` attempts) ≤ 20%; histogram shows a tunable cap boundary | > 20% refused, or 0% refused with cases just under the cap (cap is a no-op or too tight) |
 | latency | p50 `remember()` → retrievable ≤ `short_term_hold_secs` + one worker cycle (default hold 900s; allow one 300s cycle → 1200s); `oldest_pending_age_s` never exceeds hold + two cycles; `short_term_oldest_unencoded_age_s` stays within one worker cycle | p50 above 1200s, `short_term_oldest_unencoded_age_s` above one cycle, or oldest pending grows for hours (worker not running) |
 | relearning | 0 repeated relearns of the same discarded fact in the window; `discard.total_relearned` small relative to `discard.count` | same fact discarded and remembered again twice or more (wrong discard or cap too tight) |
 | discard sanity | weekly discard sample has a stated reason per item; decisions look like duplicates/noise/expired, not lost knowledge | discards look like facts the store should have kept |
@@ -71,9 +73,11 @@ write its own grade):
 - `short_term_report` — discard table count/sample/reasons, in-window relearning matches
   (`discard.total_relearned` / `relearned_rows`), refusal histogram and rate, latency p50/p90,
   queue summary (pending, oldest pending age, groups of one, discarded).
-- receipts are on `short_term.receipt` for filed rows and `short_term_discard.receipt` for
-  discard rows; `short_term_report` samples discard receipts in `discard.sample[].receipt`, so
-  read the rows for the full set rather than trusting a worker self-report.
+- receipts: filed rows keep `receipt` in `short_term` and `short_term_list(status = "filed")`
+  returns them (`items[].receipt`); discard rows keep `receipt` in `short_term_discard`, but no
+  verb lists them in full — `short_term_report` only samples up to `sample_limit` of them in
+  `discard.sample[].receipt`, so read the rows (or the DB table) for the full discard set rather
+  than trusting a worker self-report.
 
 ## Decision after seven days
 

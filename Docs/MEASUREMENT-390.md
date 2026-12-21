@@ -1,0 +1,78 @@
+# Measuring `remember()` — the week after the flags go on (#401)
+
+This is the baseline and the pass/fail thresholds for the one-week measurement of the
+short-term memory queue (`soma/ellmephant#390`). The thresholds are written **before** the
+week starts. The reporting schedule lives in soma/brain; the store only exposes the data.
+
+## Setup
+
+1. `short_term_enabled_pens = stet` in store config. No other pen is enabled during the trial.
+   `memory_upsert` and `memory_append` remain available as the admin/migration path.
+2. The brain consolidator worker runs on its normal schedule, with its prompt, model and budget
+   in soma/brain — the store has no key and no schedule.
+3. Record the baseline the day the flag turns on. Do not edit the thresholds afterwards.
+
+## Baseline to record before the week
+
+From `memory_health` (visible scope for the maintenance/brain reader):
+
+| field | baseline |
+|---|---|
+| `rows` | |
+| `body_chars` | |
+| `body_chars_median` / `body_chars_p90` | |
+| `rows_over_2k` / `rows_over_4k` / `rows_over_8k` | |
+| `versions_per_row_mean` / `versions_per_row_median` | |
+| `outbound_link_pct` | |
+| `dangling` | |
+
+From the store's short-term report verb (`short_term_report`, days = 7 or window = since the flag):
+
+| field | baseline |
+|---|---|
+| `refusals.count` / `refusals.by_size` | |
+| `latency.filed_count` / `latency.p50_s` | |
+| `discard.count` / `discard.by_reason` | |
+| `total_relearned` | |
+| `queue.pending` / `queue.oldest_pending_age_s` | |
+
+At baseline the short-term queue is empty and `total_relearned` is 0.
+
+## Pass/fail thresholds for the week
+
+The question is **did the store get sharper**, not whether the worker ran. These are the
+pre-registered gates:
+
+| dimension | pass | fail signal |
+|---|---|---|
+| shape: large rows | `rows_over_4k` does not increase; `rows_over_8k` stays 0 | `rows_over_4k` grows, or any new row reaches 8k |
+| shape: body bytes | `body_chars` growth is explained by new claims, not growth of existing rows | median/p90 body size rises materially above baseline |
+| shape: versions | `versions_per_row_median` does not rise | rows accumulate versions without new claims |
+| links | `outbound_link_pct` does not fall; `dangling` stays 0 | link share falls or dangling appears |
+| refusals | refusal rate ≤ 20% of `remember()` attempts; histogram shows a tunable cap boundary | > 20% refused, or 0% refused with cases just under the cap (cap is a no-op or too tight) |
+| latency | p50 `remember()` → retrievable ≤ `short_term_hold_secs` + one worker cycle (default hold 900s; allow one 300s cycle → 1200s); `oldest_pending_age_s` never exceeds hold + two cycles | p50 above 1200s, or oldest pending grows for hours (worker not running) |
+| relearning | 0 repeated relearns of the same discarded fact; `total_relearned` small relative to discarded count | same fact discarded and remembered again twice or more (wrong discard or cap too tight) |
+| discard sanity | weekly discard sample has a stated reason per item; decisions look like duplicates/noise/expired, not lost knowledge | discards look like facts the store should have kept |
+
+## Daily readings
+
+Collect one snapshot per day (brain schedule; out of band in the sense that the judge does not
+write its own grade):
+
+- `memory_health` — shape and `versions_7d` aggregate.
+- `short_term_report` — discard table count/sample/reasons, relearning matches, refusal
+  histogram and rate, latency p50, queue summary (pending, oldest pending age, groups of one,
+  discarded).
+- receipts are already on every short-term row (`short_term` `filed`/`discarded`); sample
+  them rather than trusting a worker self-report.
+
+## Decision after seven days
+
+1. **Tune the cap** from the refusal histogram: if >20% refusals cluster just above 250 chars,
+   tune the cap or coach writers; if there are no refusals, the cap is not constraining anything
+   and stays as a guard.
+2. **Keep, fix, or stop** by the gates above. A failed shape gate means the consolidator is
+   filing too much per row or rewriting without a new claim; a failed latency gate means the
+   worker or hold is wrong; a failed relearning gate means the discard judgement or cap is wrong.
+3. **Only then** decide whether `remember()` becomes the only door for other pens. The trial is
+   `stet` only until every gate above passes.

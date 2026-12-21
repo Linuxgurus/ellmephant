@@ -356,10 +356,19 @@ pub fn merge(conn: &Connection, patch: &Patch) -> Result<MergeOutcome> {
     } else {
         None
     };
+    let links = crate::store::links::extract_links(&mem.body)
+        .into_iter()
+        .map(|(kind, target)| match kind {
+            crate::store::links::Kind::Project => format!("prj:{target}"),
+            crate::store::links::Kind::Memory => target,
+        })
+        .collect();
     Ok(MergeOutcome {
         key,
         created: created && conflict.is_none(),
         queued,
+        body_chars: mem.body.chars().count(),
+        links,
         conflict,
         style,
         from_record: mem.from_record,

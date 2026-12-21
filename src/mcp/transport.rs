@@ -142,6 +142,11 @@ fn routes(
         .route("/memory/{key}/rename", axum::routing::post(surface::rename))
         .route("/memory/{key}/append", axum::routing::post(surface::append))
         .route("/memory/{key}/fold", axum::routing::post(surface::fold))
+        .route("/memory/{key}/split", axum::routing::post(surface::split))
+        .route(
+            "/memory/{key}/rebalance",
+            axum::routing::post(surface::rebalance),
+        )
         .route("/memory/{key}/adopt", axum::routing::post(surface::adopt))
         .route("/memory", axum::routing::post(surface::upsert))
         .route("/search", axum::routing::get(surface::search))

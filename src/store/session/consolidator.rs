@@ -1,8 +1,12 @@
 use super::Session;
 use crate::error::Result;
+use crate::names::Key;
 use crate::names::Pen;
 use crate::store::audience::Reader;
-use crate::store::consolidator::{self, GroupPull, Item, Neighbours, Receipt, ReceiptInput};
+use crate::store::consolidator::{
+    self, GroupPull, Item, Neighbours, RebalanceOutcome, Receipt, ReceiptInput, SplitOutcome,
+    SplitPart,
+};
 
 impl Session {
     pub fn short_term_claim(&self, caller: &Pen) -> Result<Option<Item>> {
@@ -37,6 +41,25 @@ impl Session {
 
     pub fn short_term_list(&self, status: Option<&str>, limit: usize) -> Result<Vec<Item>> {
         consolidator::list(&self.conn, &self.reader, status, limit)
+    }
+
+    pub fn split_memory(
+        &self,
+        source: &Key,
+        parts: Vec<SplitPart>,
+        acted_by: Option<&Pen>,
+    ) -> Result<SplitOutcome> {
+        consolidator::split(&self.conn, source, parts, acted_by)
+    }
+
+    pub fn rebalance_memory(
+        &self,
+        from: &Key,
+        to: &Key,
+        fact: &str,
+        acted_by: Option<&Pen>,
+    ) -> Result<RebalanceOutcome> {
+        consolidator::rebalance(&self.conn, from, to, fact, acted_by)
     }
 
     pub fn short_term_neighbours(&self, id: i64, limit: usize) -> Result<Neighbours> {

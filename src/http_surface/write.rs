@@ -587,6 +587,190 @@ pub async fn fold(
     }
 }
 
+pub async fn split(
+    State(state): State<HttpState>,
+    server: Server,
+    caller: crate::identity::Caller,
+    Path(key): Path<String>,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Response> {
+    let params = Params::parse(raw.as_deref());
+    let json = params.json();
+    let scope = authorize(&state, &headers, json)?;
+    let pen = match caller.pen() {
+        Ok(name) => name.clone(),
+        Err(r) => return Err(refusal_response(json, r, StatusCode::UNAUTHORIZED)),
+    };
+    let doc = match json_body(&headers, body).await {
+        Ok(Some(v)) => v,
+        Ok(None) => {
+            return Err(ApiError::bad(
+                json,
+                "a JSON body is required for memory_split",
+            ));
+        }
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    let Ok(mut doc) = serde_json::from_value::<serde_json::Map<String, serde_json::Value>>(doc)
+    else {
+        return Err(ApiError::bad(
+            json,
+            "memory_split body must be a JSON object",
+        ));
+    };
+    let path_key = crate::names::Key::slug(&key);
+    if let Some(given) = doc
+        .get("key")
+        .or_else(|| doc.get("source"))
+        .and_then(|v| v.as_str())
+        && crate::names::Key::slug(given) != path_key
+    {
+        return Err(ApiError::bad(
+            json,
+            format!("body names `{given}` but the path names `{key}`"),
+        ));
+    }
+    doc.remove("source");
+    doc.entry("key".to_string())
+        .or_insert_with(|| serde_json::Value::String(path_key.to_string()));
+    let p: crate::mcp::SplitParams = serde_json::from_value(serde_json::Value::Object(doc))
+        .map_err(|e| ApiError::bad(json, format!("bad split body: {e}")))?;
+    let source = crate::names::Key::new(&p.key).map_err(|e| ApiError::bad(json, e.to_string()))?;
+    let parts = p
+        .parts
+        .into_iter()
+        .map(|part| {
+            let key = crate::names::Key::new(&part.key)
+                .map_err(|e| ApiError::bad(json, e.to_string()))?;
+            Ok(store::consolidator::SplitPart {
+                key,
+                title: part.title,
+                body: part.body,
+                tags: part.tags,
+            })
+        })
+        .collect::<Result<Vec<_>, ApiError>>()?;
+    let out = server
+        .with_store("memory_split", move |s| {
+            crate::ops::memory_split(s, &pen, &source, parts)
+        })
+        .await
+        .map_err(|e| ApiError::store(json, e))?;
+    tracing::info!(area = scope.area, key = %key, parts = out.parts.len(), "split over http");
+    present(
+        StatusCode::OK,
+        json,
+        &report(
+            (out, key),
+            |(out, _)| serde_json::to_string(out).unwrap_or_default(),
+            |(out, key)| {
+                format!(
+                    "split {key} into {} part(s); before {} chars, after {} chars",
+                    out.parts.len(),
+                    out.before_chars,
+                    out.after_chars
+                )
+            },
+        ),
+    )
+}
+
+pub async fn rebalance(
+    State(state): State<HttpState>,
+    server: Server,
+    caller: crate::identity::Caller,
+    Path(key): Path<String>,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Response> {
+    let params = Params::parse(raw.as_deref());
+    let json = params.json();
+    let scope = authorize(&state, &headers, json)?;
+    let pen = match caller.pen() {
+        Ok(name) => name.clone(),
+        Err(r) => return Err(refusal_response(json, r, StatusCode::UNAUTHORIZED)),
+    };
+    let doc = match json_body(&headers, body).await {
+        Ok(Some(v)) => v,
+        Ok(None) => serde_json::Value::Object(serde_json::Map::new()),
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    let Ok(mut doc) = serde_json::from_value::<serde_json::Map<String, serde_json::Value>>(doc)
+    else {
+        return Err(ApiError::bad(
+            json,
+            "memory_rebalance body must be a JSON object",
+        ));
+    };
+    let path_from = crate::names::Key::slug(&key);
+    if let Some(given) = doc
+        .get("from")
+        .or_else(|| doc.get("key"))
+        .and_then(|v| v.as_str())
+        && crate::names::Key::slug(given) != path_from
+    {
+        return Err(ApiError::bad(
+            json,
+            format!("body `from` is `{given}` but the path names `{key}`"),
+        ));
+    }
+    doc.remove("key");
+    doc.entry("from".to_string())
+        .or_insert_with(|| serde_json::Value::String(path_from.to_string()));
+    if !doc
+        .get("to")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.trim().is_empty())
+        && let Some(to) = params.maybe("to")
+    {
+        doc.insert("to".to_string(), serde_json::Value::String(to.to_string()));
+    }
+    if !doc
+        .get("fact")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.trim().is_empty())
+        && let Some(fact) = params.maybe("fact")
+    {
+        doc.insert(
+            "fact".to_string(),
+            serde_json::Value::String(fact.to_string()),
+        );
+    }
+    let p: crate::mcp::RebalanceParams = serde_json::from_value(serde_json::Value::Object(doc))
+        .map_err(|e| ApiError::bad(json, format!("bad rebalance body: {e}")))?;
+    let from = crate::names::Key::new(&p.from).map_err(|e| ApiError::bad(json, e.to_string()))?;
+    let to = crate::names::Key::new(&p.to).map_err(|e| ApiError::bad(json, e.to_string()))?;
+    let out = server
+        .with_store("memory_rebalance", move |s| {
+            crate::ops::memory_rebalance(s, &pen, &from, &to, &p.fact)
+        })
+        .await
+        .map_err(|e| ApiError::store(json, e))?;
+    tracing::info!(area = scope.area, from = %out.from, to = %out.to, "rebalanced over http");
+    present(
+        StatusCode::OK,
+        json,
+        &report(
+            out,
+            |out| serde_json::to_string(out).unwrap_or_default(),
+            |out| {
+                format!(
+                    "rebalanced {} -> {}: from {} to {} chars, destination {} to {} chars",
+                    out.from,
+                    out.to,
+                    out.from_chars_before,
+                    out.from_chars_after,
+                    out.to_chars_before,
+                    out.to_chars_after
+                )
+            },
+        ),
+    )
+}
+
 pub async fn adopt(
     State(state): State<HttpState>,
     server: Server,

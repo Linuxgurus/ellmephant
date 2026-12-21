@@ -45,6 +45,7 @@ wrappers over the same `Session`. This adds a door; it does not move one.
 | `POST /reembed` | QUEUES a re-embed (`{queued: N}`) and returns; the worker does the work | **implemented** |
 | `GET /api`, `GET /api/{group}` | the surface map for clients that cannot carry every schema | **implemented** |
 | `GET /short-term`, `POST /short-term/claim`, `GET /short-term/neighbours`, `POST /short-term/receipt` | consolidator v1 store verbs (claim / neighbours / receipt / list) | **implemented** |
+| `POST /memory/{key}/split`, `POST /memory/{key}/rebalance` | consolidator v3 store verbs (split to hub / rebalance one fact between keys) | **implemented** |
 
 ## Two MCP doors, one store
 
@@ -150,7 +151,7 @@ of this tier that is a promise rather than a mechanism.
 
 ### Parity with MCP — the requirement, not a nice-to-have
 
-The MCP surface is 64 tools (`TOOLS` in `src/mcp/catalog.rs`) and every one of them has a route. A second door that cannot reach the same
+The MCP surface is every row of `TOOLS` in `src/mcp/catalog.rs` and every one of them has a route. A second door that cannot reach the same
 core is a door with a queue in front of it: boot over HTTP, still write over MCP, and a wedged MCP
 leaves the agent **read-only**. So every tool gets a route over the same `Session` call, and MCP
 becomes a compatibility shim for clients that speak it rather than a dependency of the agent.
@@ -169,6 +170,8 @@ becomes a compatibility shim for clients that speak it rather than a dependency 
 | `memory_delete` | `DELETE /memory/{key}` | **implemented** |
 | `memory_merge` | `POST /memory/{key}/merge` | **implemented** |
 | `memory_fold` | `POST /memory/{key}/fold` | **implemented** |
+| `memory_split` | `POST /memory/{key}/split` | **implemented** |
+| `memory_rebalance` | `POST /memory/{key}/rebalance` | **implemented** |
 | `memory_search` | `GET /search` | **implemented** |
 | `reminisce` | `GET /reminisce` | **implemented** |
 | `semantic_search` | `GET /semantic` | **implemented** |
@@ -356,6 +359,8 @@ Writes — **auth-gated by design and OPEN today** (invariant 3; set `ELLMEPHANT
 | POST | `/memory/{key}/upvote` | `memory_upvote` | — |
 | POST | `/memory/{key}/merge` | `memory_merge` | `?into=<key>`, or a JSON body `{"from","into"}` |
 | POST | `/memory/{key}/fold` | `memory_fold` | `?into=<key>`, or a JSON body `{"from","into"}` |
+| POST | `/memory/{key}/split` | `memory_split` | JSON `{"key","parts":[{"key","title","body","tags"?}]}` (`key` may be omitted and taken from the path) |
+| POST | `/memory/{key}/rebalance` | `memory_rebalance` | JSON `{"from","to","fact"}` (`from` may be omitted and taken from the path), or `?to=<key>&fact=<line>` |
 | DELETE | `/memory/{key}` | `memory_delete` | — |
 | POST | `/project` | `project_upsert` | JSON — a project patch is structured (owner / preload / tags) and front-matter has no grammar for it |
 | POST | `/reembed` | `memory_reembed` | — **last**: heaviest lock holder, and `/health` watches it |
@@ -364,6 +369,8 @@ Writes — **auth-gated by design and OPEN today** (invariant 3; set `ELLMEPHANT
 | POST | `/short-term/receipt` | `short_term_receipt` | JSON `{"id","outcome":"create\|rewrite\|discard","filed_key","reason","receipt"}` |
 
 **Consolidator v1 store verbs (#395).** `short_term_claim` / `short_term_neighbours` / `short_term_receipt` / `short_term_list` are queue verbs and state only: the LLM worker, key, prompt and schedule live in soma/brain (#390 §1). Worker order: claim → neighbours → write the memory row through the existing path (`memory_upsert`/`memory_fold`, with `origin = "short_term:<id>"` on a row created from an item) → receipt. Claim is atomic and oldest-first, sets `status=grouped`, `claimed_by` = proven pen; expired pending items move to `short_term_discard` with reason `expired`; a grouped claim with no `filed_key` older than `CLAIM_HOLD_SECS` (3600s) returns to `pending`. Neighbours reuses `memory_search`'s semantic + lexical path and Reader visibility with no visits/audit writes; expired rows are refused by id. Receipt `create`/`rewrite` validates `filed_key` against a live, existing readable memory row and sets `status=filed`; a claimed item past expiration moves to `short_term_discard` with reason `expired`; `discard` requires `reason` and moves the row to `short_term_discard` in one transaction (both FTS indexes keep their words). Only the claiming pen or an ancestor may receipt, and non-visible callers get a uniform not-found; unclaimed, already-filed or stale claims are refused. List is read-only, visible-scoped, oldest-first.
+
+**Consolidator v3 merge / split / rebalance (#397).** All three are store verbs that write through the existing write path in ONE transaction and emit a consolidator decision row (`record` source=`consolidator`, kind=`run`, subject=memory key, detail JSON with `action` = `merge` | `split` | `rebalance` | `grow`, `before`/`after` sizes, `outcome="ok"`) for the weekly aggregate (#399). `memory_split` takes a source `key` and `parts` (each requires a NEW distinct `key`, `title`, `body`; optional `tags`, defaulting to the source's tags): the source key SURVIVES as the hub, its row rewritten to an index linking every part (previous body kept as a version with note `split into <keys>`), and each part is written with the source audience/keep_until, version note `split from <source>`, a link to the hub and its siblings, and its own encode queue entry. Incoming links to the source remain valid; outbound link edges are rebuilt from the written bodies. Refusals use the existing write authority and protected-lease rules on source and destinations; split never overwrites an existing destination row. `memory_rebalance` moves one fact from `from` to `to`: `fact` must exist in the source as an exact whitespace-normalised line or exact substring of one line; it is removed from the source and appended to the destination (not duplicated if already present), requires write authority and the protected lease on both keys, refuses an absent fact and refuses a move that would leave the source empty (naming `memory_merge`/`memory_delete`), snapshots both sides with notes `rebalance to <to>` and `rebalance from <from>`, updates links and encode queue in the same transaction. `memory_merge` now also snapshots the absorbed source before deletion (note `merge into <into>`) so its dead-key history is kept, snapshots the survivor before appending (`merge from <from>`), and records its decision row; `memory_fold` records action `grow`.
 
 **Consolidator v2 group consumption (#396).** `short_term_group_pull` picks the oldest visible pending `kind=remember` seed past the hold (`short_term_hold_secs` config item, default 900s since `created`), pulls pending queue neighbours by lexical `short_term_fts` terms and by cosine over `short_term_vec` when that table and an embedder exist, then in ONE IMMEDIATE transaction stamps the seed and pulled neighbours `status=grouped`, `group_id=stg-<seed id>-<UTC YYYYMMDDHHMMSS>`, `claimed_at=now`, `claimed_by=<proven pen>`. Each neighbour states `via` (`lexical`/`semantic`/`both`) plus score/distance; `lexical_error` and `semantic_error` are separate fields so "no neighbours" and "lookup failed" are distinguishable, and a seed with no neighbours files alone. Claimed/grouped, expired, hidden and `kind=forget` rows are never pulled. `short_term_group` reads one group visible-scoped, oldest first, with no writes or visits/audit. Worker order: `short_term_group_pull` → write memory via `memory_upsert`/`memory_fold` (`origin = "short_term:<id>"`) → `short_term_receipt` per item. Receipts and stale-claim recovery are unchanged from #395.
 

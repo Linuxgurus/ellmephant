@@ -1,8 +1,8 @@
 //! #395 — the STORE SIDE of consolidator v1: claim, neighbours, receipt, list.
 //!
 //! The LLM worker lives in soma/brain (#390 comment 6467 §1). These are queue verbs and
-//! state only: no model, no key, no prompt, no schedule. One item at a time — grouping (#396),
-//! merge/split (#397) and forget execution (#400) are deliberately not built here.
+//! state only: no model, no key, no prompt, no schedule. One item at a time — forget
+//! execution (#400) is deliberately not built here.
 //!
 //! Claim state lives in migration 0054: `claimed_at`, `claimed_by`, `status IN
 //! ('pending','grouped','filed')`, `receipt`, `filed_key`, `group_id`, `resolved_at`; the
@@ -23,12 +23,15 @@ use crate::store::visibility::AudienceResolver;
 use crate::store::{clock, pen as pens};
 
 mod group;
+mod rewrite;
 
 pub(crate) use group::group_pull_with;
 pub use group::{
     DEFAULT_GROUP_LIMIT, DEFAULT_HOLD_SECS, GroupItem, GroupPull, HOLD_CONFIG_KEY, MAX_GROUP_LIMIT,
     group, group_pull,
 };
+pub use rewrite::{RebalanceOutcome, SplitOutcome, SplitPart, rebalance, split};
+pub(crate) use rewrite::{record_decision, sizes};
 
 /// How long a `grouped` claim may sit unfiled before it is recovered to `pending`.
 /// Named and public so the rule is testable and one number, not a scattered literal.

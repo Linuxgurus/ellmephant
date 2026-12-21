@@ -62,6 +62,27 @@ pub fn memory_fold(
     session.fold_into(from, into, Some(caller))
 }
 
+pub fn memory_split(
+    session: &Session,
+    caller: &Pen,
+    source: &Key,
+    parts: Vec<crate::store::consolidator::SplitPart>,
+) -> Result<crate::store::consolidator::SplitOutcome> {
+    session.channel_gate(caller, crate::store::channel::Class::Record)?;
+    session.split_memory(source, parts, Some(caller))
+}
+
+pub fn memory_rebalance(
+    session: &Session,
+    caller: &Pen,
+    from: &Key,
+    to: &Key,
+    fact: &str,
+) -> Result<crate::store::consolidator::RebalanceOutcome> {
+    session.channel_gate(caller, crate::store::channel::Class::Record)?;
+    session.rebalance_memory(from, to, fact, Some(caller))
+}
+
 pub fn project_upsert(
     session: &Session,
     caller: &Pen,

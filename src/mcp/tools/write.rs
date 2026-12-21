@@ -286,6 +286,97 @@ impl MemoryServer {
     }
 
     #[tool(
+        name = "memory_split",
+        description = SPLIT_DESCRIPTION,
+        annotations(
+            title = "Split memory into parts",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn memory_split(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<SplitParams>,
+    ) -> std::result::Result<String, String> {
+        let pen = caller_of(&ctx, self.declared.as_deref(), &self.paths)
+            .pen()
+            .map_err(|r| r.to_string())?
+            .clone();
+        let source = crate::names::Key::new(&p.key).map_err(|e| e.to_string())?;
+        let parts = p
+            .parts
+            .into_iter()
+            .map(|part| {
+                let key = crate::names::Key::new(&part.key).map_err(|e| e.to_string())?;
+                Ok(store::consolidator::SplitPart {
+                    key,
+                    title: part.title,
+                    body: part.body,
+                    tags: part.tags,
+                })
+            })
+            .collect::<std::result::Result<Vec<_>, String>>()?;
+        let log_source = source.clone();
+        let out = self
+            .with_store("memory_split", move |s| {
+                crate::ops::memory_split(s, &pen, &source, parts)
+            })
+            .await?;
+        tracing::info!(
+            tool = "memory_split",
+            source = %log_source,
+            parts = out.parts.len(),
+            "memory split"
+        );
+        Ok(json_ok(
+            serde_json::to_value(&out).map_err(|e| e.to_string())?,
+        ))
+    }
+
+    #[tool(
+        name = "memory_rebalance",
+        description = REBALANCE_DESCRIPTION,
+        annotations(
+            title = "Rebalance a fact between memories",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn memory_rebalance(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<RebalanceParams>,
+    ) -> std::result::Result<String, String> {
+        let pen = caller_of(&ctx, self.declared.as_deref(), &self.paths)
+            .pen()
+            .map_err(|r| r.to_string())?
+            .clone();
+        let from = crate::names::Key::slug(&p.from);
+        let to = crate::names::Key::slug(&p.to);
+        let log_from = from.clone();
+        let log_to = to.clone();
+        let out = self
+            .with_store("memory_rebalance", move |s| {
+                crate::ops::memory_rebalance(s, &pen, &from, &to, &p.fact)
+            })
+            .await?;
+        tracing::info!(
+            tool = "memory_rebalance",
+            from = %log_from,
+            to = %log_to,
+            "fact rebalanced"
+        );
+        Ok(json_ok(
+            serde_json::to_value(&out).map_err(|e| e.to_string())?,
+        ))
+    }
+
+    #[tool(
         name = "memory_merge",
         description = MERGE_DESCRIPTION,
         annotations(

@@ -168,12 +168,21 @@ fn add_impl(
     note: Option<&str>,
     expected: Option<i64>,
 ) -> Result<(i64, Key, bool, Option<i64>)> {
-    let key = resolve_key(conn, mem)?;
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
-    // Once the deadline passes the key is FREE: an expired-but-unswept row is
-    // erased before this write, so the new row starts with no history rather than
-    // resurrecting the old one through a version snapshot.
-    let expired: Option<i64> = tx
+    let out = add_in_tx(&tx, mem, note, expected)?;
+    tx.commit()?;
+    Ok(out)
+}
+
+fn add_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    mem: &Memory,
+    note: Option<&str>,
+    expected: Option<i64>,
+) -> Result<(i64, Key, bool, Option<i64>)> {
+    let conn = &**tx;
+    let key = resolve_key(conn, mem)?;
+    let expired: Option<i64> = conn
         .query_row(
             "SELECT id FROM memory
               WHERE key = ?1 AND keep_until IS NOT NULL AND keep_until <= datetime('now')",
@@ -182,18 +191,17 @@ fn add_impl(
         )
         .optional()?;
     if let Some(id) = expired {
-        version::erase(&tx, &key)?;
+        version::erase(tx, &key)?;
         tx.execute("DELETE FROM memory WHERE id = ?1", params![id])?;
-        index::vec::purge(&tx, id)?;
-        encode::forget(&tx, &crate::store::links::Kind::Memory.keyslug(&key))?;
+        index::vec::purge(tx, id)?;
+        encode::forget(tx, &crate::store::links::Kind::Memory.keyslug(&key))?;
     }
-    let prepared = prepare(&tx, mem, note)?;
+    let prepared = prepare(conn, mem, note)?;
     let queued = prepared.changes_document(mem);
-    if let Some(current) = check_expected_version(&tx, &prepared.key, expected)? {
+    if let Some(current) = check_expected_version(conn, &prepared.key, expected)? {
         return Ok((0, prepared.key, false, Some(current)));
     }
-    let id = apply(&tx, mem, &prepared)?;
-    tx.commit()?;
+    let id = apply(conn, mem, &prepared)?;
     Ok((id, prepared.key, queued, None))
 }
 
@@ -296,6 +304,17 @@ pub(in crate::store) fn guard_protected_lease(
 }
 
 pub fn merge(conn: &Connection, patch: &Patch) -> Result<MergeOutcome> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let out = merge_in_tx(&tx, patch)?;
+    tx.commit()?;
+    Ok(out)
+}
+
+pub(in crate::store) fn merge_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    patch: &Patch,
+) -> Result<MergeOutcome> {
+    let conn = &**tx;
     let probe = Memory {
         key: patch.key.clone().unwrap_or_default(),
         title: patch.title.clone().unwrap_or_default(),
@@ -303,8 +322,6 @@ pub fn merge(conn: &Connection, patch: &Patch) -> Result<MergeOutcome> {
     };
     let key = resolve_key(conn, &probe)?;
     let now = crate::store::clock::now(conn)?;
-    // A row past its deadline is already gone to every reader; a write behaves as
-    // if the key were free, so `add_impl` starts a new row with no history.
     let existing =
         get(conn, &key)?.filter(|m| crate::store::clock::live(m.keep_until.as_deref(), &now));
     let was_tags = existing
@@ -345,8 +362,8 @@ pub fn merge(conn: &Connection, patch: &Patch) -> Result<MergeOutcome> {
         }
     }
 
-    let (_id, key, queued, conflict) = add_impl(
-        conn,
+    let (_id, key, queued, conflict) = add_in_tx(
+        tx,
         &mem,
         patch.version_note.as_deref(),
         patch.expected_version,

@@ -718,6 +718,70 @@ pub struct FoldParams {
     pub into: String,
 }
 
+pub(super) const SPLIT_DESCRIPTION: &str = "\
+Split one memory into scoped parts in ONE transaction while the source key becomes the HUB. Each \
+part needs its own new `key`, `title` and `body`; `tags` is optional and defaults to the source's \
+tags. The source row is rewritten as a short index linking every part (its previous body is kept as \
+a version with note `split into <keys>`), and each part is written through the existing store path \
+with the source audience and keep_until, version note `split from <source>`, a link back to the hub \
+and links to its siblings. Incoming links to the source stay valid because the source key survives \
+as the hub; outbound links are rebuilt from the written bodies and every changed/created row is \
+queued for encode. Refused by the same write-authority and protected-lease rules on the source and \
+every destination; a destination key that already exists is refused (split never overwrites another \
+row). Records a consolidator decision row (action=split, before/after sizes, outcome=ok).";
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SplitPartParams {
+    #[schemars(description = "New memory key for this part. Slug.")]
+    pub key: String,
+    #[schemars(description = "One sharp title for this part.")]
+    pub title: String,
+    #[schemars(description = "This part's facts, one per line.")]
+    pub body: String,
+    #[serde(default)]
+    #[schemars(description = "Optional tags for this part; omit to inherit the source's tags.")]
+    pub tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SplitParams {
+    #[serde(alias = "source")]
+    #[schemars(
+        description = "The source memory key to split. It survives as the hub linking the parts."
+    )]
+    pub key: String,
+    #[schemars(
+        description = "The scoped parts to create. At least one; keys must be new and distinct, and none may equal `key`."
+    )]
+    pub parts: Vec<SplitPartParams>,
+}
+
+pub(super) const REBALANCE_DESCRIPTION: &str = "\
+Move ONE fact/line from one memory to a better-scoped neighbour key in ONE transaction. `fact` must \
+exist in `from` as an exact whitespace-normalised line, or an exact substring of one line, and is \
+removed from `from` and appended to `to` (not duplicated if `to` already carries it verbatim). \
+Requires write authority and the protected lease on BOTH keys; a fact absent from `from` is refused, \
+and so is a move that would leave `from` empty (name `memory_merge` or `memory_delete` instead). \
+Both sides are snapshotted with version notes `rebalance to <to>` and `rebalance from <from>`; link \
+edges and the encode queue are updated through the existing write path in the same transaction. \
+Records a consolidator decision row (action=rebalance, before/after sizes, outcome=ok).";
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RebalanceParams {
+    #[serde(alias = "key")]
+    #[schemars(description = "The source memory key that currently carries the fact.")]
+    pub from: String,
+    #[schemars(description = "The destination memory key that should carry the fact.")]
+    pub to: String,
+    #[schemars(
+        description = "The fact to move: an exact line (whitespace-normalised) or an exact substring of one line in `from`."
+    )]
+    pub fact: String,
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AdoptParams {

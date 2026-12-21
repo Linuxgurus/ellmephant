@@ -1,8 +1,8 @@
 //! #395 — the STORE SIDE of consolidator v1: claim, neighbours, receipt, list.
 //!
 //! The LLM worker lives in soma/brain (#390 comment 6467 §1). These are queue verbs and
-//! state only: no model, no key, no prompt, no schedule. One item at a time — grouping (#396),
-//! merge/split (#397) and forget execution (#400) are deliberately not built here.
+//! state only: no model, no key, no prompt, no schedule. One item at a time — forget
+//! execution (#400) is deliberately not built here.
 //!
 //! Claim state lives in migration 0054: `claimed_at`, `claimed_by`, `status IN
 //! ('pending','grouped','filed')`, `receipt`, `filed_key`, `group_id`, `resolved_at`; the
@@ -22,13 +22,19 @@ use crate::store::audience::{self, Reader};
 use crate::store::visibility::AudienceResolver;
 use crate::store::{clock, pen as pens};
 
+mod decisions;
 mod group;
+mod rewrite;
+
+use decisions::{body_chars, previous_body_chars, record_decision};
 
 pub(crate) use group::group_pull_with;
 pub use group::{
     DEFAULT_GROUP_LIMIT, DEFAULT_HOLD_SECS, GroupItem, GroupPull, HOLD_CONFIG_KEY, MAX_GROUP_LIMIT,
     group, group_pull,
 };
+pub use rewrite::{RebalanceOutcome, SplitOutcome, SplitPart, rebalance, split};
+pub(crate) use rewrite::{record_rewrite_decision, sizes};
 
 /// How long a `grouped` claim may sit unfiled before it is recovered to `pending`.
 /// Named and public so the rule is testable and one number, not a scattered literal.
@@ -277,80 +283,6 @@ fn holder_allowed(conn: &Connection, caller: &Pen, claimed_by: &str) -> Result<b
         return Ok(false);
     };
     pens::is_below(conn, caller_id, claimer_id)
-}
-
-/// Record what one claimed item became: `create`/`rewrite` file it against an existing,
-fn previous_body_chars(conn: &Connection, key: &str) -> Result<Option<i64>> {
-    let content: Option<String> = conn
-        .query_row(
-            "SELECT content FROM memory_version
-              WHERE type = 'memory' AND key = ?1
-              ORDER BY n DESC LIMIT 1",
-            params![key],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(content
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .and_then(|v| {
-            v.get("body")
-                .and_then(|b| b.as_str())
-                .map(|b| b.chars().count() as i64)
-        }))
-}
-
-fn body_chars(conn: &Connection, key: &str) -> Result<Option<i64>> {
-    Ok(conn
-        .query_row(
-            "SELECT length(body) FROM memory WHERE key = ?1",
-            params![key],
-            |r| r.get(0),
-        )
-        .optional()?)
-}
-
-fn record_decision(
-    conn: &Connection,
-    item: &Item,
-    action: &str,
-    outcome: &str,
-    before_chars: Option<i64>,
-    after_chars: Option<i64>,
-    now: &str,
-) -> Result<()> {
-    // record_list/record_search are unscoped: this row must stay content-free.
-    // Never carry memory keys, titles, bodies, or caller-supplied reason text.
-    let detail = serde_json::json!({
-        "action": action,
-        "outcome": outcome,
-        "item_id": item.id,
-        "before_chars": before_chars,
-        "after_chars": after_chars,
-    })
-    .to_string();
-    let summary = format!("short_term #{} {} -> {}", item.id, action, outcome);
-    let subject = format!("short_term:{}", item.id);
-    let dedupe = format!("short_term:{}:receipt", item.id);
-    super::record::append(
-        conn,
-        &super::record::NewRecord {
-            source: "consolidator",
-            kind: "run",
-            level: Some("info"),
-            status: Some(outcome),
-            summary: &summary,
-            detail: Some(&detail),
-            payload: None,
-            subject: Some(&subject),
-            trace_id: None,
-            dedupe_key: Some(&dedupe),
-            actor: None,
-            promoted_to: None,
-            keep_until: None,
-        },
-        now,
-    )?;
-    Ok(())
 }
 
 /// readable memory key; `discard` moves it to `short_term_discard` in the same transaction.

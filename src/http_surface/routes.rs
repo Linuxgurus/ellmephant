@@ -97,6 +97,16 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "POST",
+        path: "/memory/{key}/split",
+        tool: "memory_split",
+    },
+    Route {
+        method: "POST",
+        path: "/memory/{key}/rebalance",
+        tool: "memory_rebalance",
+    },
+    Route {
+        method: "POST",
         path: "/memory/{key}/adopt",
         tool: "memory_adopt",
     },

@@ -386,6 +386,8 @@ pub fn merge_into(
     let into = Key::slug(into.as_str());
     crate::store::may_write(conn, &from, acted_by)?;
     crate::store::may_write(conn, &into, acted_by)?;
+    crate::store::guard_protected_lease(conn, &from, acted_by)?;
+    crate::store::guard_protected_lease(conn, &into, acted_by)?;
     if from == into {
         return Err(Error::Config(
             "a memory cannot be merged into itself".into(),
@@ -414,14 +416,20 @@ pub fn merge_into(
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let integrated = missing_lines(&from_body, &into_body);
+    let mut into_after = into_body.clone();
 
     let tx = conn.unchecked_transaction()?;
     if !integrated.is_empty() {
         let body = format!("{}\n{}", into_body.trim_end(), integrated.join("\n"));
+        into_after = body.clone();
         let keep_until = crate::store::clock::earlier(from_keep.as_deref(), into_keep.as_deref());
+        crate::store::version::snapshot(&tx, into_id, &into, Some(&format!("merge from {from}")))?;
         tx.execute(
-            "UPDATE memory SET body = ?2, keep_until = ?3, updated = datetime('now') WHERE id = ?1",
-            params![into_id, body, keep_until],
+            "UPDATE memory
+                SET body = ?2, keep_until = ?3, edited_by = COALESCE(?4, edited_by),
+                    updated = datetime('now')
+              WHERE id = ?1",
+            params![into_id, body, keep_until, acted_by],
         )?;
         crate::store::write_links(&tx, into_id, &into, &body)?;
         let doc = projection::embed_document(&into, &into_title, &body);
@@ -451,9 +459,36 @@ pub fn merge_into(
         [],
     )?;
     let preloads = crate::store::project::repoint_preload(&tx, &from, &into)?;
+    crate::store::version::snapshot(&tx, from_id, &from, Some(&format!("merge into {into}")))?;
     tx.execute("DELETE FROM memory WHERE id = ?1", params![from_id])?;
     index::vec::delete(&tx, from_id)?;
     crate::store::encode::forget(&tx, &Kind::Memory.keyslug(&from))?;
+    let detail = serde_json::json!({
+        "action": "merge",
+        "integrated": integrated.len(),
+        "bodies": bodies,
+        "preloads": preloads,
+        "before": {
+            "from": crate::store::consolidator::sizes(&from_body),
+            "into": crate::store::consolidator::sizes(&into_body),
+        },
+        "after": {
+            "into": crate::store::consolidator::sizes(&into_after),
+        },
+        "before_chars": from_body.chars().count() + into_body.chars().count(),
+        "after_chars": into_after.chars().count(),
+        "outcome": "ok",
+    });
+    crate::store::consolidator::record_rewrite_decision(
+        &tx,
+        &format!(
+            "merge: integrated {} line(s), rewrote {} body/bodies",
+            integrated.len(),
+            bodies
+        ),
+        &detail,
+        acted_by,
+    )?;
     tx.commit()?;
 
     Ok(MergeInto {
@@ -563,6 +598,25 @@ pub fn fold_into(
     tx.execute(
         "INSERT INTO memory_fold (keeper_id, absorbed_key, actor) VALUES (?1, ?2, ?3)",
         params![into_id, from, acted_by],
+    )?;
+    let detail = serde_json::json!({
+        "action": "grow",
+        "integrated": integrated.len(),
+        "before": {
+            "into": crate::store::consolidator::sizes(&into_body),
+        },
+        "after": {
+            "into": crate::store::consolidator::sizes(&body),
+        },
+        "before_chars": into_body.chars().count(),
+        "after_chars": body.chars().count(),
+        "outcome": "ok",
+    });
+    crate::store::consolidator::record_rewrite_decision(
+        &tx,
+        &format!("fold: integrated {} line(s)", integrated.len()),
+        &detail,
+        Some(actor),
     )?;
     tx.commit()?;
     Ok(FoldOutcome {

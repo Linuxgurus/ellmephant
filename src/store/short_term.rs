@@ -153,8 +153,8 @@ pub fn learn(
     let tags_json = encode_list(&clean_tags);
     conn.execute(
         "INSERT INTO short_term \
-           (information, about, facts, tags, pen, kind, expiration, status) \
-         VALUES (?1, ?2, ?3, ?4, ?5, 'remember', ?6, 'pending')",
+           (information, about, facts, tags, pen, kind, audience, expiration, status) \
+         VALUES (?1, ?2, ?3, ?4, ?5, 'remember', 'public', ?6, 'pending')",
         params![
             information,
             about,

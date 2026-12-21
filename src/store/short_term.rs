@@ -11,10 +11,14 @@ use crate::store::clock;
 use crate::store::consolidator::audience_visible;
 use crate::store::triage;
 
+pub const MAX_ABOUT_CHARS: usize = 200;
 pub const MAX_INFORMATION_CHARS: usize = 250;
+pub const MAX_FACTS: usize = 20;
+pub const MAX_TAGS: usize = 8;
+pub const MAX_TAG_CHARS: usize = 64;
 pub const ENABLED_PENS_KEY: &str = "short_term_enabled_pens";
-pub const OVER_CAP_REFUSAL: &str = "too long: remember takes one fact up to 250 characters — split it into facts and send them one at a time";
-pub const FLAG_REFUSAL: &str = "remember is not enabled for this pen (short_term_enabled_pens)";
+pub const OVER_CAP_REFUSAL: &str = "too long: learn takes facts up to 250 characters each — split the long fact and send the facts one at a time";
+pub const FLAG_REFUSAL: &str = "learn is not enabled for this pen (short_term_enabled_pens)";
 
 pub const DEFAULT_REPORT_DAYS: i64 = 7;
 pub const MAX_REPORT_DAYS: i64 = 365;
@@ -48,37 +52,120 @@ fn record_refusal(conn: &Connection, pen: &Pen, size_chars: usize) -> Result<()>
     Ok(())
 }
 
-pub fn remember(
+pub(crate) fn parse_facts(raw: &str, information: &str) -> Vec<String> {
+    let parsed: Vec<String> = serde_json::from_str(raw).unwrap_or_default();
+    if parsed.is_empty() && !information.is_empty() {
+        vec![information.to_string()]
+    } else {
+        parsed
+    }
+}
+
+pub(crate) fn parse_tags(raw: &str) -> Vec<String> {
+    serde_json::from_str(raw).unwrap_or_default()
+}
+
+fn encode_list(items: &[String]) -> String {
+    serde_json::to_string(items).unwrap_or_else(|_| "[]".to_string())
+}
+
+pub(crate) fn searchable_information(about: &str, facts: &[String]) -> String {
+    if about.is_empty() {
+        facts.join("\n")
+    } else {
+        format!("{about}\n{}", facts.join("\n"))
+    }
+}
+
+pub fn learn(
     conn: &Connection,
-    information: &str,
+    about: &str,
+    facts: &[String],
+    tags: &[String],
     pen: &Pen,
     expiration: Option<&str>,
 ) -> Result<i64> {
     if !enabled_for(conn, pen)? {
         return Err(Error::Forbidden(FLAG_REFUSAL.into()));
     }
-    let size = information.chars().count();
-    if information.trim().is_empty() {
+    let size = facts.iter().map(|f| f.chars().count()).max().unwrap_or(0);
+    let mut clean_facts: Vec<String> = facts.iter().map(|f| f.trim().to_string()).collect();
+    let about = about.trim();
+    if about.is_empty() {
         record_refusal(conn, pen, size)?;
         return Err(Error::Invalid(
-            "information is required: remember takes one fact up to 250 characters".into(),
+            "about is required: learn takes the thing the facts are about".into(),
         ));
     }
-    if size > MAX_INFORMATION_CHARS {
+    if about.chars().count() > MAX_ABOUT_CHARS {
         record_refusal(conn, pen, size)?;
+        return Err(Error::Invalid(format!(
+            "about is too long: keep the subject to {MAX_ABOUT_CHARS} characters"
+        )));
+    }
+    clean_facts.retain(|f| !f.is_empty());
+    if clean_facts.is_empty() {
+        record_refusal(conn, pen, size)?;
+        return Err(Error::Invalid(
+            "facts are required: learn takes one or more facts".into(),
+        ));
+    }
+    if clean_facts.len() > MAX_FACTS {
+        record_refusal(conn, pen, size)?;
+        return Err(Error::Invalid(format!(
+            "too many facts: learn takes at most {MAX_FACTS} facts at a time"
+        )));
+    }
+    if let Some(longest) = clean_facts
+        .iter()
+        .map(|f| f.chars().count())
+        .max()
+        .filter(|n| *n > MAX_INFORMATION_CHARS)
+    {
+        record_refusal(conn, pen, longest)?;
         return Err(Error::Invalid(OVER_CAP_REFUSAL.into()));
+    }
+    let mut clean_tags: Vec<String> = Vec::new();
+    for tag in tags {
+        let Some(norm) = crate::store::tags::normalize(tag) else {
+            return Err(Error::Invalid("tags must be non-empty".into()));
+        };
+        if norm.chars().count() > MAX_TAG_CHARS {
+            return Err(Error::Invalid(format!(
+                "tag is too long: keep each tag to {MAX_TAG_CHARS} characters"
+            )));
+        }
+        if !clean_tags.contains(&norm) {
+            clean_tags.push(norm);
+        }
+    }
+    if clean_tags.len() > MAX_TAGS {
+        return Err(Error::Invalid(format!(
+            "too many tags: learn takes at most {MAX_TAGS} tags"
+        )));
     }
     let expiration = match expiration {
         Some(raw) => Some(clock::canonical(conn, raw)?),
         None => None,
     };
+    let information = searchable_information(about, &clean_facts);
+    let facts_json = encode_list(&clean_facts);
+    let tags_json = encode_list(&clean_tags);
     conn.execute(
-        "INSERT INTO short_term (information, pen, kind, expiration, status) \
-         VALUES (?1, ?2, 'remember', ?3, 'pending')",
-        params![information, pen.as_str(), expiration],
+        "INSERT INTO short_term \
+           (information, about, facts, tags, pen, kind, expiration, status) \
+         VALUES (?1, ?2, ?3, ?4, ?5, 'remember', ?6, 'pending')",
+        params![
+            information,
+            about,
+            facts_json,
+            tags_json,
+            pen.as_str(),
+            expiration
+        ],
     )?;
     let id = conn.last_insert_rowid();
-    if let Err(err) = record_relearning(conn, information, pen) {
+    if let Err(err) = record_relearning(conn, &clean_facts.join("\n"), pen) {
         tracing::warn!(%err, "short-term relearning lookup failed");
     }
     Ok(id)
@@ -147,6 +234,9 @@ pub struct ReportWindow {
 pub struct DiscardSample {
     pub id: i64,
     pub information: String,
+    pub about: String,
+    pub facts: Vec<String>,
+    pub tags: Vec<String>,
     pub pen: String,
     pub kind: String,
     pub reason: String,
@@ -196,6 +286,9 @@ pub struct ReportQueue {
 struct DiscardRow {
     id: i64,
     information: String,
+    about: String,
+    facts: String,
+    tags: String,
     pen: String,
     kind: String,
     audience: Option<String>,
@@ -254,24 +347,29 @@ pub fn report(
 
     let discard_rows: Vec<DiscardRow> = {
         let mut stmt = conn.prepare(
-            "SELECT id, information, pen, kind, audience, reason, discarded_at,
-                    relearn_count, last_relearned_at, receipt
+            "SELECT id, information, about, facts, tags, pen, kind, audience, reason,
+                    discarded_at, relearn_count, last_relearned_at, receipt
                FROM short_term_discard
               WHERE discarded_at >= ?1 AND discarded_at <= ?2
               ORDER BY discarded_at DESC, id DESC",
         )?;
         let rows = stmt.query_map(params![since, until], |r| {
+            let information: String = r.get(1)?;
+            let facts_raw: String = r.get(3)?;
             Ok(DiscardRow {
                 id: r.get(0)?,
-                information: r.get(1)?,
-                pen: r.get(2)?,
-                kind: r.get(3)?,
-                audience: r.get(4)?,
-                reason: r.get(5)?,
-                discarded_at: r.get(6)?,
-                relearn_count: r.get(7)?,
-                last_relearned_at: r.get(8)?,
-                receipt: r.get(9)?,
+                about: r.get(2)?,
+                facts: facts_raw,
+                tags: r.get(4)?,
+                information,
+                pen: r.get(5)?,
+                kind: r.get(6)?,
+                audience: r.get(7)?,
+                reason: r.get(8)?,
+                discarded_at: r.get(9)?,
+                relearn_count: r.get(10)?,
+                last_relearned_at: r.get(11)?,
+                receipt: r.get(12)?,
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
@@ -286,9 +384,13 @@ pub fn report(
         discard_count += 1;
         *by_reason.entry(row.reason.clone()).or_insert(0) += 1;
         if sample.len() < sample_limit {
+            let facts = parse_facts(&row.facts, &row.information);
             sample.push(DiscardSample {
                 id: row.id,
                 information: row.information,
+                about: row.about,
+                facts,
+                tags: parse_tags(&row.tags),
                 pen: row.pen,
                 kind: row.kind,
                 reason: row.reason,

@@ -41,6 +41,15 @@ fn pen(name: &str) -> Pen {
     Pen::new(name).expect("pen")
 }
 
+fn learn(
+    conn: &Connection,
+    fact: &str,
+    expiration: Option<&str>,
+) -> Result<i64, ellmephant::Error> {
+    let facts = vec![fact.to_string()];
+    short_term::learn(conn, "subject", &facts, &[], &pen("stet"), expiration)
+}
+
 fn reader(conn: &Connection, name: &str) -> Reader {
     Reader::pen(&pen(name)).in_tree(conn).with_borrowed(conn)
 }
@@ -224,7 +233,7 @@ fn a_later_remember_matching_a_discard_increments_and_never_reenqueues() {
         None,
     );
 
-    short_term::remember(&conn, "unrelated banana fact", &pen("stet"), None).expect("unrelated");
+    learn(&conn, "unrelated banana fact", None).expect("unrelated");
     let rows: Vec<(i64, Option<String>)> = {
         let mut stmt = conn
             .prepare("SELECT id, last_relearned_at FROM short_term_discard ORDER BY id")
@@ -236,7 +245,7 @@ fn a_later_remember_matching_a_discard_increments_and_never_reenqueues() {
     };
     assert_eq!(rows, vec![(first, None), (second, None)]);
 
-    short_term::remember(&conn, "gateway pod", &pen("stet"), None).expect("matching remember");
+    learn(&conn, "gateway pod", None).expect("matching remember");
     let queue: i64 = conn
         .query_row("SELECT count(*) FROM short_term", [], |r| r.get(0))
         .expect("queue count");
@@ -261,7 +270,7 @@ fn a_later_remember_matching_a_discard_increments_and_never_reenqueues() {
         assert!(at.is_some());
     }
 
-    short_term::remember(&conn, "gateway is a pod", &pen("stet"), None).expect("second match");
+    learn(&conn, "gateway is a pod", None).expect("second match");
     let first_count: i64 = conn
         .query_row(
             "SELECT relearn_count FROM short_term_discard WHERE id = ?1",
@@ -291,7 +300,7 @@ fn refused_remembers_do_not_trigger_relearning() {
         "duplicate",
         None,
     );
-    assert!(short_term::remember(&conn, "gateway pod", &pen("stet"), None).is_ok());
+    assert!(learn(&conn, "gateway pod", None).is_ok());
     let base: i64 = conn
         .query_row(
             "SELECT relearn_count FROM short_term_discard WHERE id = ?1",
@@ -301,12 +310,12 @@ fn refused_remembers_do_not_trigger_relearning() {
         .expect("count");
     assert_eq!(base, 1);
 
-    assert!(short_term::remember(&conn, "gateway pod", &pen("stet"), Some("bad")).is_err());
+    assert!(learn(&conn, "gateway pod", Some("bad")).is_err());
     let too_long = format!("gateway pod {}", "x".repeat(250));
-    assert!(short_term::remember(&conn, &too_long, &pen("stet"), None).is_err());
-    assert!(short_term::remember(&conn, "   ", &pen("stet"), None).is_err());
+    assert!(learn(&conn, &too_long, None).is_err());
+    assert!(learn(&conn, "   ", None).is_err());
     enable(&conn, "cline");
-    assert!(short_term::remember(&conn, "gateway pod", &pen("stet"), None).is_err());
+    assert!(learn(&conn, "gateway pod", None).is_err());
     enable(&conn, "stet");
 
     let after: i64 = conn
@@ -323,13 +332,13 @@ fn refused_remembers_do_not_trigger_relearning() {
 fn refusals_report_histogram_rate_and_visibility() {
     let (_dir, conn) = store();
     enable(&conn, "stet");
-    short_term::remember(&conn, "accepted one", &pen("stet"), None).expect("accepted 1");
-    short_term::remember(&conn, "accepted two", &pen("stet"), None).expect("accepted 2");
-    short_term::remember(&conn, "accepted three", &pen("stet"), None).expect("accepted 3");
-    assert!(short_term::remember(&conn, &"x".repeat(251), &pen("stet"), None).is_err());
-    assert!(short_term::remember(&conn, &" ".repeat(120), &pen("stet"), None).is_err());
-    assert!(short_term::remember(&conn, "     ", &pen("stet"), None).is_err());
-    assert!(short_term::remember(&conn, "", &pen("stet"), None).is_err());
+    learn(&conn, "accepted one", None).expect("accepted 1");
+    learn(&conn, "accepted two", None).expect("accepted 2");
+    learn(&conn, "accepted three", None).expect("accepted 3");
+    assert!(learn(&conn, &"x".repeat(251), None).is_err());
+    assert!(learn(&conn, &" ".repeat(120), None).is_err());
+    assert!(learn(&conn, "     ", None).is_err());
+    assert!(learn(&conn, "", None).is_err());
     conn.execute(
         "INSERT INTO short_term_refusal (pen, size_chars) VALUES ('cline', 260)",
         [],
@@ -364,7 +373,7 @@ fn old_discards_relearned_in_the_window_are_counted() {
         "expired",
         None,
     );
-    short_term::remember(&conn, "gateway pod", &pen("stet"), None).expect("relearn");
+    learn(&conn, "gateway pod", None).expect("relearn");
     let out = report(&conn, "stet", 7, 10);
     assert_eq!(out.discard.count, 0);
     assert_eq!(out.discard.total_relearned, 1);
@@ -382,7 +391,7 @@ fn forget_discards_are_not_relearning_or_in_the_discard_queue() {
         [],
     )
     .expect("forget discard");
-    short_term::remember(&conn, "gateway pod", &pen("stet"), None).expect("remember");
+    learn(&conn, "gateway pod", None).expect("remember");
     let out = report(&conn, "stet", 7, 10);
     assert_eq!(out.discard.total_relearned, 0);
     assert_eq!(out.discard.relearned_rows, 0);
@@ -411,8 +420,8 @@ fn relearning_matches_only_visible_rows_and_all_content_words() {
         "duplicate",
         None,
     );
-    short_term::remember(&conn, "gateway pod", &pen("stet"), None).expect("relearn");
-    short_term::remember(&conn, "unrelated banana fact", &pen("stet"), None).expect("unrelated");
+    learn(&conn, "gateway pod", None).expect("relearn");
+    learn(&conn, "unrelated banana fact", None).expect("unrelated");
     let hidden_count: i64 = conn
         .query_row(
             "SELECT relearn_count FROM short_term_discard WHERE id = ?1",
@@ -582,8 +591,8 @@ async fn report_round_trips_over_mcp_and_http() {
             "duplicate",
             None,
         );
-        short_term::remember(&conn, "gateway pod", &pen("stet"), None).expect("remember");
-        short_term::remember(&conn, &"x".repeat(251), &pen("stet"), None).expect_err("refused");
+        learn(&conn, "gateway pod", None).expect("remember");
+        learn(&conn, &"x".repeat(251), None).expect_err("refused");
     }
     seed_http_identity(dir.path(), "stet", "secret");
     let server = MemoryServer::new(session(dir.path())).with_identity("stet");

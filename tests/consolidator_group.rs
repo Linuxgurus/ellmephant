@@ -455,6 +455,71 @@ fn expired_items_are_excluded() {
     assert_eq!(discarded, 2);
 }
 
+fn enqueue_about(
+    conn: &Connection,
+    about: &str,
+    information: &str,
+    facts: &[&str],
+    tags: &[&str],
+) -> i64 {
+    let facts_json = serde_json::to_string(facts).unwrap();
+    let tags_json = serde_json::to_string(tags).unwrap();
+    conn.execute(
+        "INSERT INTO short_term (information, about, facts, tags, pen, kind, status) \
+         VALUES (?1, ?2, ?3, ?4, 'stet', 'remember', 'pending')",
+        rusqlite::params![information, about, facts_json, tags_json],
+    )
+    .expect("enqueue about");
+    conn.last_insert_rowid()
+}
+
+#[test]
+fn same_about_items_are_pulled_first() {
+    let (_dir, conn) = store();
+    let seed = enqueue_about(
+        &conn,
+        "gateway",
+        "gateway\nis a pod",
+        &["is a pod"],
+        &["network"],
+    );
+    age(&conn, seed, "-20 minutes");
+    let same_about = enqueue_about(
+        &conn,
+        " Gateway ",
+        "gateway\nreached by name",
+        &["reached by name"],
+        &["dns"],
+    );
+    let other = enqueue_about(
+        &conn,
+        "database",
+        "gateway\nunrelated database fact",
+        &["unrelated database fact"],
+        &[],
+    );
+
+    let out = pull(&conn, None, "stet", 1);
+    assert_eq!(out.items.len(), 2, "about neighbour pulled before limit");
+    assert_eq!(out.items[0].id, seed);
+    assert_eq!(out.items[0].about, "gateway");
+    assert_eq!(out.items[0].facts, vec!["is a pod"]);
+    assert_eq!(out.items[0].tags, vec!["network"]);
+    assert_eq!(out.items[1].id, same_about);
+    assert!(
+        out.items[1]
+            .via
+            .as_deref()
+            .is_some_and(|v| v.starts_with("about")),
+        "{:?}",
+        out.items[1].via
+    );
+    assert_eq!(out.items[1].about, " Gateway ");
+    assert_eq!(out.items[1].facts, vec!["reached by name"]);
+    assert_eq!(out.items[1].tags, vec!["dns"]);
+    assert!(!out.items.iter().any(|i| i.id == other));
+}
+
 #[test]
 fn private_items_are_visible_only_to_their_pen() {
     let (_dir, conn) = store();

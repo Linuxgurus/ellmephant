@@ -1,4 +1,4 @@
-# Measuring `remember()` — the week after the flags go on (#401)
+# Measuring `learn()` — the week after the flags go on (#401)
 
 This is the baseline and the pass/fail thresholds for the one-week measurement of the
 short-term memory queue (`soma/ellmephant#390`). The thresholds are written **before** the
@@ -6,7 +6,7 @@ week starts. The reporting schedule lives in soma/brain; the store only exposes 
 
 ## Setup
 
-1. `short_term_enabled_pens = stet` in store config. No other pen is enabled during the trial.
+1. `short_term_enabled_pens = stet` in store config. No other pen is enabled during the trial. The writer calls `learn(about, facts, expiration?, tags?)`: `about` is the entity/place the facts are about, `facts` one or more facts (each ≤250 chars), `tags` optional.
    `memory_upsert` and `memory_append` remain available as the admin/migration path.
 2. The brain consolidator worker runs on its normal schedule, with its prompt, model and budget
    in soma/brain — the store has no key and no schedule.
@@ -58,8 +58,8 @@ pre-registered gates:
 | shape: body size (chars) | `body_chars` growth is explained by new claims, not growth of existing rows | `body_chars_median` / `body_chars_p90` rise materially above baseline |
 | shape: versions | `versions_per_row_median` does not rise | rows accumulate versions without new claims |
 | links | `outbound_link_pct` does not fall; `dangling` stays 0 | link share falls or dangling appears |
-| refusals | refusal rate (`refusals.rate` = `refusals.count` / (`refusals.count` + `refusals.accepted_count`), i.e. refusals / all `remember()` attempts) ≤ 20%; histogram shows a tunable cap boundary | > 20% refused, or 0% refused with cases just under the cap (cap is a no-op or too tight) |
-| latency | p50 `remember()` → retrievable ≤ `short_term_hold_secs` + one worker cycle (default hold 900s; allow one 300s cycle → 1200s); `oldest_pending_age_s` never exceeds hold + two cycles; `short_term_oldest_unencoded_age_s` stays within one worker cycle | p50 above 1200s, `short_term_oldest_unencoded_age_s` above one cycle, or oldest pending grows for hours (worker not running) |
+| refusals | refusal rate (`refusals.rate` = `refusals.count` / (`refusals.count` + `refusals.accepted_count`), i.e. refusals / all `learn()` attempts) ≤ 20%; histogram shows a tunable cap boundary | > 20% refused, or 0% refused with cases just under the cap (cap is a no-op or too tight) |
+| latency | p50 `learn()` → retrievable ≤ `short_term_hold_secs` + one worker cycle (default hold 900s; allow one 300s cycle → 1200s); `oldest_pending_age_s` never exceeds hold + two cycles; `short_term_oldest_unencoded_age_s` stays within one worker cycle | p50 above 1200s, `short_term_oldest_unencoded_age_s` above one cycle, or oldest pending grows for hours (worker not running) |
 | relearning | 0 repeated relearns of the same discarded fact in the window; `discard.total_relearned` small relative to `discard.count` | same fact discarded and remembered again twice or more (wrong discard or cap too tight) |
 | discard sanity | weekly discard sample has a stated reason per item; decisions look like duplicates/noise/expired, not lost knowledge | discards look like facts the store should have kept |
 
@@ -87,5 +87,5 @@ write its own grade):
 2. **Keep, fix, or stop** by the gates above. A failed shape gate means the consolidator is
    filing too much per row or rewriting without a new claim; a failed latency gate means the
    worker or hold is wrong; a failed relearning gate means the discard judgement or cap is wrong.
-3. **Only then** decide whether `remember()` becomes the only door for other pens. The trial is
+3. **Only then** decide whether `learn()` becomes the only door for other pens. The trial is
    `stet` only until every gate above passes.

@@ -298,6 +298,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0059_short_term_forget_target.sql"),
         "short_term_forget_target: expected content hash stored on forget queue and discard rows (#400)",
     ),
+    (
+        60,
+        include_str!("../../migrations/0060_short_term_learn.sql"),
+        "short_term queue/discard: about, facts and tags for the learn() door (#418)",
+    ),
 ];
 
 /// The SQL a new store will run is checked in twice: once as the file `include_str!` reads, and

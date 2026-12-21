@@ -200,7 +200,7 @@ fn routes(
             axum::routing::post(surface::record_digest),
         )
         .route("/record/prune", axum::routing::post(surface::record_prune))
-        .route("/remember", axum::routing::post(surface::remember))
+        .route("/learn", axum::routing::post(surface::learn))
         .route("/forget", axum::routing::post(surface::forget))
         .route(
             "/mail",

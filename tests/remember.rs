@@ -41,6 +41,19 @@ fn pen(name: &str) -> Pen {
     Pen::new(name).expect("pen")
 }
 
+fn learn(
+    conn: &Connection,
+    about: &str,
+    facts: &[&str],
+    tags: &[&str],
+    pen: &Pen,
+    expiration: Option<&str>,
+) -> Result<i64, ellmephant::Error> {
+    let facts: Vec<String> = facts.iter().map(|f| (*f).to_string()).collect();
+    let tags: Vec<String> = tags.iter().map(|t| (*t).to_string()).collect();
+    short_term::learn(conn, about, &facts, &tags, pen, expiration)
+}
+
 fn count(conn: &Connection, table: &str) -> i64 {
     conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
         .expect("count")
@@ -86,10 +99,23 @@ fn seed_http_identity(dir: &std::path::Path, name: &str, secret: &str) {
 fn under_cap_enqueues_pending_for_the_pen_and_creates_no_memory_row() {
     let conn = store();
     enable(&conn, "stet");
-    let id = short_term::remember(&conn, "the gateway is a pod, not a VIP", &pen("stet"), None)
-        .expect("remember");
-    let (information, stored_pen, kind, status, expiration, encoded_at, created): (
-        String,
+    let id = learn(
+        &conn,
+        "gateway",
+        &["the gateway is a pod, not a VIP"],
+        &["K8s", "network"],
+        &pen("stet"),
+        None,
+    )
+    .expect("learn");
+    let (information, about, facts, tags): (String, String, String, String) = conn
+        .query_row(
+            "SELECT information, about, facts, tags FROM short_term WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .expect("row");
+    let (stored_pen, kind, status, expiration, encoded_at, created): (
         String,
         String,
         String,
@@ -98,7 +124,7 @@ fn under_cap_enqueues_pending_for_the_pen_and_creates_no_memory_row() {
         String,
     ) = conn
         .query_row(
-            "SELECT information, pen, kind, status, expiration, encoded_at, created \
+            "SELECT pen, kind, status, expiration, encoded_at, created \
              FROM short_term WHERE id = ?1",
             [id],
             |r| {
@@ -109,12 +135,14 @@ fn under_cap_enqueues_pending_for_the_pen_and_creates_no_memory_row() {
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
-                    r.get(6)?,
                 ))
             },
         )
         .expect("row");
-    assert_eq!(information, "the gateway is a pod, not a VIP");
+    assert_eq!(information, "gateway\nthe gateway is a pod, not a VIP");
+    assert_eq!(about, "gateway");
+    assert_eq!(facts, "[\"the gateway is a pod, not a VIP\"]");
+    assert_eq!(tags, "[\"k8s\",\"network\"]");
     assert_eq!(stored_pen, "stet");
     assert_eq!(kind, "remember");
     assert_eq!(status, "pending");
@@ -130,15 +158,15 @@ fn exact_boundary_250_is_accepted_and_251_refuses_with_sentence_and_refusal_row(
     let conn = store();
     enable(&conn, "stet");
     let ok = "a".repeat(250);
-    let id = short_term::remember(&conn, &ok, &pen("stet"), None).expect("250 accepted");
+    let id = learn(&conn, "fact", &[&ok], &[], &pen("stet"), None).expect("250 accepted");
     assert!(id > 0);
 
     let too_long = "b".repeat(251);
-    let err = short_term::remember(&conn, &too_long, &pen("stet"), None).expect_err("251 refused");
+    let err = learn(&conn, "fact", &[&too_long], &[], &pen("stet"), None).expect_err("251 refused");
     assert_eq!(format!("{err}"), OVER_CAP_REFUSAL);
     assert_eq!(
         format!("{err}"),
-        "too long: remember takes one fact up to 250 characters — split it into facts and send them one at a time"
+        "too long: learn takes facts up to 250 characters each — split the long fact and send the facts one at a time"
     );
     assert_eq!(count(&conn, "short_term"), 1);
     let (refusal_pen, size): (String, i64) = conn
@@ -156,12 +184,12 @@ fn multibyte_boundary_counts_characters_not_bytes() {
     enable(&conn, "stet");
     let ok = "é".repeat(250);
     assert!(ok.len() > 250);
-    let id =
-        short_term::remember(&conn, &ok, &pen("stet"), None).expect("250 multibyte chars accepted");
+    let id = learn(&conn, "fact", &[&ok], &[], &pen("stet"), None)
+        .expect("250 multibyte chars accepted");
     assert!(id > 0);
 
     let too_long = "é".repeat(251);
-    let err = short_term::remember(&conn, &too_long, &pen("stet"), None)
+    let err = learn(&conn, "fact", &[&too_long], &[], &pen("stet"), None)
         .expect_err("251 multibyte chars refused");
     assert_eq!(format!("{err}"), OVER_CAP_REFUSAL);
     assert_eq!(count(&conn, "short_term"), 1);
@@ -178,8 +206,8 @@ fn multibyte_boundary_counts_characters_not_bytes() {
 fn whitespace_only_and_empty_are_refused_and_counted() {
     let conn = store();
     enable(&conn, "stet");
-    assert!(short_term::remember(&conn, "   \n\t", &pen("stet"), None).is_err());
-    assert!(short_term::remember(&conn, "", &pen("stet"), None).is_err());
+    assert!(learn(&conn, "fact", &["   \n\t"], &[], &pen("stet"), None).is_err());
+    assert!(learn(&conn, "fact", &[], &[], &pen("stet"), None).is_err());
     assert_eq!(count(&conn, "short_term"), 0);
     let sizes: Vec<i64> = {
         let mut stmt = conn
@@ -196,16 +224,17 @@ fn whitespace_only_and_empty_are_refused_and_counted() {
 #[test]
 fn flag_off_refuses_naming_it_and_flag_on_accepts_only_listed_pens() {
     let conn = store();
-    let err = short_term::remember(&conn, "a fact", &pen("stet"), None).expect_err("absent flag");
+    let err = learn(&conn, "thing", &["a fact"], &[], &pen("stet"), None).expect_err("absent flag");
     assert!(format!("{err}").contains(FLAG_REFUSAL), "{err}");
     assert_eq!(count(&conn, "short_term"), 0);
 
     enable(&conn, "cline, other");
-    let err = short_term::remember(&conn, "a fact", &pen("stet"), None).expect_err("unlisted pen");
+    let err =
+        learn(&conn, "thing", &["a fact"], &[], &pen("stet"), None).expect_err("unlisted pen");
     assert!(format!("{err}").contains(FLAG_REFUSAL), "{err}");
 
     enable(&conn, "cline, stet");
-    let id = short_term::remember(&conn, "a fact", &pen("stet"), None).expect("listed pen");
+    let id = learn(&conn, "thing", &["a fact"], &[], &pen("stet"), None).expect("listed pen");
     let stored: String = conn
         .query_row("SELECT pen FROM short_term WHERE id = ?1", [id], |r| {
             r.get(0)
@@ -219,7 +248,7 @@ fn expiration_is_validated_at_enqueue() {
     let conn = store();
     enable(&conn, "stet");
     for bad in ["2027-01-31", "2027-01-31T00:00:00Z", "not-a-time", ""] {
-        let err = short_term::remember(&conn, "a fact", &pen("stet"), Some(bad))
+        let err = learn(&conn, "thing", &["a fact"], &[], &pen("stet"), Some(bad))
             .expect_err("invalid expiration refused");
         assert!(
             format!("{err}").contains("not a UTC timestamp"),
@@ -228,8 +257,15 @@ fn expiration_is_validated_at_enqueue() {
     }
     assert_eq!(count(&conn, "short_term"), 0);
 
-    let id = short_term::remember(&conn, "a fact", &pen("stet"), Some("2027-01-31 00:00:00"))
-        .expect("valid expiration");
+    let id = learn(
+        &conn,
+        "thing",
+        &["a fact"],
+        &[],
+        &pen("stet"),
+        Some("2027-01-31 00:00:00"),
+    )
+    .expect("valid expiration");
     let stored: Option<String> = conn
         .query_row(
             "SELECT expiration FROM short_term WHERE id = ?1",
@@ -264,7 +300,7 @@ fn text(result: &rmcp::model::CallToolResult) -> String {
 }
 
 #[tokio::test]
-async fn remember_over_mcp_uses_the_identity_pen_and_refuses_an_extra_pen_argument() {
+async fn learn_over_mcp_uses_the_identity_pen_and_refuses_an_extra_pen_argument() {
     let dir = tempfile::tempdir().unwrap();
     let server = MemoryServer::new(session(dir.path())).with_identity("stet");
     enable_in_dir(dir.path(), "stet");
@@ -282,8 +318,8 @@ async fn remember_over_mcp_uses_the_identity_pen_and_refuses_an_extra_pen_argume
 
     let out = call(
         &client,
-        "remember",
-        serde_json::json!({ "information": "the gateway is a pod" }),
+        "learn",
+        serde_json::json!({ "about": "gateway", "facts": ["the gateway is a pod"] }),
     )
     .await;
     assert!(!out.is_error.unwrap_or(false), "{}", text(&out));
@@ -300,8 +336,8 @@ async fn remember_over_mcp_uses_the_identity_pen_and_refuses_an_extra_pen_argume
 
     let forged = call(
         &client,
-        "remember",
-        serde_json::json!({ "information": "x", "pen": "estate" }),
+        "learn",
+        serde_json::json!({ "about": "gateway", "facts": ["x"], "pen": "estate" }),
     )
     .await;
     assert!(forged.is_error.unwrap_or(false), "{}", text(&forged));
@@ -309,8 +345,8 @@ async fn remember_over_mcp_uses_the_identity_pen_and_refuses_an_extra_pen_argume
 
     let too_long = call(
         &client,
-        "remember",
-        serde_json::json!({ "information": "x".repeat(251) }),
+        "learn",
+        serde_json::json!({ "about": "gateway", "facts": ["x".repeat(251)] }),
     )
     .await;
     assert!(too_long.is_error.unwrap_or(false), "{}", text(&too_long));
@@ -321,7 +357,7 @@ async fn remember_over_mcp_uses_the_identity_pen_and_refuses_an_extra_pen_argume
 }
 
 #[tokio::test]
-async fn remember_over_http_returns_pending_and_uses_the_proven_pen() {
+async fn learn_over_http_returns_pending_and_uses_the_proven_pen() {
     let dir = tempfile::tempdir().unwrap();
     let session = session(dir.path());
     enable_in_dir(dir.path(), "stet");
@@ -339,13 +375,13 @@ async fn remember_over_http_returns_pending_and_uses_the_proven_pen() {
 
     let request = Request::builder()
         .method(Method::POST)
-        .uri("/remember?format=json")
+        .uri("/learn?format=json")
         .header(header::AUTHORIZATION, "Bearer tok")
         .header("X-Stet-From", "stet")
         .header("X-Stet-Auth", "secret")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(
-            r#"{"information":"the gateway is a pod","expiration":"2027-01-31 00:00:00"}"#,
+            r#"{"about":"gateway","facts":["the gateway is a pod"],"tags":["K8s"],"expiration":"2027-01-31 00:00:00"}"#,
         ))
         .unwrap();
     let response = app.clone().oneshot(request).await.expect("response");
@@ -355,26 +391,35 @@ async fn remember_over_http_returns_pending_and_uses_the_proven_pen() {
     assert_eq!(doc["status"], "pending");
     let id = doc["id"].as_i64().expect("id");
     let conn = db::open(&Paths::from_root(dir.path())).expect("open");
-    let (stored_pen, expiration): (String, Option<String>) = conn
+    let (stored_pen, about, facts, tags, expiration): (
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+    ) = conn
         .query_row(
-            "SELECT pen, expiration FROM short_term WHERE id = ?1",
+            "SELECT pen, about, facts, tags, expiration FROM short_term WHERE id = ?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .unwrap();
     assert_eq!(stored_pen, "stet");
+    assert_eq!(about, "gateway");
+    assert_eq!(facts, "[\"the gateway is a pod\"]");
+    assert_eq!(tags, "[\"k8s\"]");
     assert_eq!(expiration.as_deref(), Some("2027-01-31 00:00:00"));
 
     let too_long = "x".repeat(251);
     let request = Request::builder()
         .method(Method::POST)
-        .uri("/remember?format=json")
+        .uri("/learn?format=json")
         .header(header::AUTHORIZATION, "Bearer tok")
         .header("X-Stet-From", "stet")
         .header("X-Stet-Auth", "secret")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(
-            serde_json::json!({ "information": too_long }).to_string(),
+            serde_json::json!({ "about": "gateway", "facts": [too_long] }).to_string(),
         ))
         .unwrap();
     let response = app.oneshot(request).await.expect("response");
@@ -385,6 +430,68 @@ async fn remember_over_http_returns_pending_and_uses_the_proven_pen() {
     let conn = db::open(&Paths::from_root(dir.path())).expect("open");
     assert_eq!(count(&conn, "short_term"), 1);
     assert_eq!(count(&conn, "short_term_refusal"), 1);
+}
+
+#[tokio::test]
+async fn learn_over_http_accepts_newline_string_facts_and_normalises_tags() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = http_remember_app(dir.path(), Some("stet"));
+    let response = app
+        .oneshot(http_remember_request(serde_json::json!({
+            "about": "  gateway  ",
+            "facts": "the gateway is a pod\n  it is reached by name  \n",
+            "tags": ["My Tag", " my-tag ", "k8s"],
+        })))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let conn = db::open(&Paths::from_root(dir.path())).expect("open");
+    let (about, facts, tags): (String, String, String) = conn
+        .query_row(
+            "SELECT about, facts, tags FROM short_term ORDER BY id DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("row");
+    assert_eq!(about, "gateway");
+    assert_eq!(
+        facts,
+        "[\"the gateway is a pod\",\"it is reached by name\"]"
+    );
+    assert_eq!(tags, "[\"my-tag\",\"k8s\"]");
+}
+
+#[test]
+fn learn_requires_about_and_rejects_long_about_and_bad_tags() {
+    let conn = store();
+    enable(&conn, "stet");
+    let err =
+        learn(&conn, "   ", &["a fact"], &[], &pen("stet"), None).expect_err("about required");
+    assert!(format!("{err}").contains("about is required"), "{err}");
+    let err = learn(
+        &conn,
+        &"a".repeat(201),
+        &["a fact"],
+        &[],
+        &pen("stet"),
+        None,
+    )
+    .expect_err("long about");
+    assert!(format!("{err}").contains("about is too long"), "{err}");
+    let err = learn(&conn, "thing", &["a fact"], &[""], &pen("stet"), None).expect_err("empty tag");
+    assert!(format!("{err}").contains("tags must be non-empty"), "{err}");
+    let many: Vec<String> = (0..9).map(|i| format!("t{i}")).collect();
+    let err = short_term::learn(
+        &conn,
+        "thing",
+        &["a fact".to_string()],
+        &many,
+        &pen("stet"),
+        None,
+    )
+    .expect_err("too many tags");
+    assert!(format!("{err}").contains("too many tags"), "{err}");
+    assert_eq!(count(&conn, "short_term"), 0);
 }
 
 fn http_remember_app(dir: &std::path::Path, enabled: Option<&str>) -> axum::Router {
@@ -409,7 +516,7 @@ fn http_remember_app(dir: &std::path::Path, enabled: Option<&str>) -> axum::Rout
 fn http_remember_request(body: serde_json::Value) -> Request<Body> {
     Request::builder()
         .method(Method::POST)
-        .uri("/remember?format=json")
+        .uri("/learn?format=json")
         .header(header::AUTHORIZATION, "Bearer tok")
         .header("X-Stet-From", "stet")
         .header("X-Stet-Auth", "secret")
@@ -419,13 +526,13 @@ fn http_remember_request(body: serde_json::Value) -> Request<Body> {
 }
 
 #[tokio::test]
-async fn remember_over_http_refuses_unknown_fields_and_non_string_expiration() {
+async fn learn_over_http_refuses_unknown_fields_and_non_string_expiration() {
     let dir = tempfile::tempdir().unwrap();
     let app = http_remember_app(dir.path(), Some("stet"));
 
     for body in [
-        serde_json::json!({ "information": "a fact", "pen": "estate" }),
-        serde_json::json!({ "information": "a fact", "extra": true }),
+        serde_json::json!({ "about": "thing", "facts": ["a fact"], "pen": "estate" }),
+        serde_json::json!({ "about": "thing", "facts": ["a fact"], "extra": true }),
     ] {
         let response = app
             .clone()
@@ -442,7 +549,8 @@ async fn remember_over_http_refuses_unknown_fields_and_non_string_expiration() {
         let response = app
             .clone()
             .oneshot(http_remember_request(serde_json::json!({
-                "information": "a fact",
+                "about": "thing",
+                "facts": ["a fact"],
                 "expiration": expiration,
             })))
             .await
@@ -459,12 +567,13 @@ async fn remember_over_http_refuses_unknown_fields_and_non_string_expiration() {
 }
 
 #[tokio::test]
-async fn remember_over_http_refuses_when_flag_is_off() {
+async fn learn_over_http_refuses_when_flag_is_off() {
     let dir = tempfile::tempdir().unwrap();
     let app = http_remember_app(dir.path(), None);
     let response = app
         .oneshot(http_remember_request(serde_json::json!({
-            "information": "a fact",
+            "about": "thing",
+            "facts": ["a fact"],
         })))
         .await
         .expect("response");

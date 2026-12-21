@@ -1740,8 +1740,9 @@ unclaimed, already-filed, or stale claim (older than the hold) is refused with a
 callers get a uniform not-found. One item at a time. Order: claim/group_pull → neighbours → write → receipt.";
 
 pub(super) const SHORT_TERM_LIST_DESCRIPTION: &str = "\
-List short-term queue rows visible to the caller, oldest first (`id ASC`), with id, information, pen, \
-kind, audience, expiration, created, status, claimed_at, claimed_by, encoded_at and age_s. Filter \
+List short-term queue rows visible to the caller, oldest first (`id ASC`), with id, about, facts, tags, \
+information (derived searchable text), pen, kind, audience, expiration, created, status, claimed_at, \
+claimed_by, encoded_at and age_s. Filter \
 `status` = `pending` (default) | `grouped` | `filed`, and `limit` (default 50, max 500). Expired rows \
 are omitted; this read is READ-ONLY (no writes, no visits/audit) — claim runs the expired/stale sweep. \
 Other pens' private rows are not returned (NULL audience = private to author `pen:<pen>`). Worker order: \
@@ -1755,19 +1756,19 @@ the report. Reader-scoped with the same audience rule as `short_term_list` (NULL
 private to author `pen:<pen>`). Returns `window {days, since, until}`; `discard {count, by_reason, \
 sample, total_relearned, relearned_rows}` where count/by_reason/total_relearned cover visible \
 discard rows discarded in the window, sample has up to `sample_limit` (default 10, max 100) newest \
-rows with id/information/pen/kind/reason/discarded_at/relearn_count/last_relearned_at/receipt, \
-total_relearned counts relearning matches in the window (later `remember` calls matching a \
+rows with id/about/facts/tags/information/pen/kind/reason/discarded_at/relearn_count/last_relearned_at/receipt, \
+total_relearned counts relearning matches in the window (later `learn` calls matching a \
 discarded item's visible content words; a hit increments and flags the discard row, never \
 re-enqueues) and relearned_rows counts distinct discard rows matched in the window; `refusals \
 {count, over_cap_count, accepted_count, rate, over_cap_rate, by_size_bucket}` covers remember \
-refusals in the window, with accepted_count counting visible remember items created in the window \
+refusals in the window, with accepted_count counting visible short-term learn items created in the window \
 (queue + discard), rate = count / (count + accepted_count) and over_cap_rate = over_cap_count / \
 (count + accepted_count) (null when there were no attempts), and fixed char buckets `0`, `1-50`, \
 `51-100`, `101-150`, `151-200`, `201-250`, `251+`; `latency {filed_count, p50_seconds, \
-p90_seconds}` for visible remember rows filed in the window (created to resolved_at, nearest-rank \
+p90_seconds}` for visible learn rows filed in the window (created to resolved_at, nearest-rank \
 percentiles, null when none); `queue {pending, oldest_pending_age_s, grouped, discarded, \
-groups_of_one}` is the current visible snapshot: live pending/grouped remember rows excluding \
-expired, age of oldest pending, all-time visible discarded remember rows, and currently grouped \
+groups_of_one}` is the current visible snapshot: live pending/grouped learn rows excluding \
+expired, age of oldest pending, all-time visible discarded learn rows, and currently grouped \
 groups holding exactly one visible item. No writes, no visits/audit.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -1834,20 +1835,52 @@ pub struct ShortTermListParams {
     pub limit: Option<usize>,
 }
 
-pub(super) const REMEMBER_DESCRIPTION: &str = "\
-Remember ONE fact or belief up to 250 characters. Enqueues a pending short-term item for later \
-filing; creates no memory row. Over the cap it refuses instead of truncating: split into facts \
-and send them one at a time.";
+pub(super) const LEARN_DESCRIPTION: &str = "\
+Learn one or more facts about ONE thing: `about` is required and names the entity, place, \
+location or thing the facts are about; `facts` is one or more facts (a list, or a \
+newline-separated string), each up to 250 characters; optional `tags` (max 8) and optional UTC \
+`expiration` (YYYY-MM-DD HH:MM:SS). Enqueues a pending short-term item for later filing; creates \
+no memory row. Over the cap it refuses instead of truncating: split the long fact.";
+
+fn deserialize_facts<'de, D>(deserializer: D) -> std::result::Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Facts {
+        One(String),
+        Many(Vec<String>),
+    }
+    match Facts::deserialize(deserializer)? {
+        Facts::One(raw) => Ok(raw
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect()),
+        Facts::Many(list) => Ok(list),
+    }
+}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RememberParams {
+pub struct LearnParams {
     #[schemars(
-        description = "ONE fact or belief, up to 250 characters. The pen is the proven caller, not an argument."
+        description = "Required. What the facts are about — the entity, place, location or thing (a short phrase, not a page)."
     )]
-    pub information: String,
+    pub about: String,
+    #[schemars(
+        description = "One or more facts about `about`: one fact per list item (a newline-separated string is also accepted), each up to 250 characters."
+    )]
+    #[serde(deserialize_with = "deserialize_facts")]
+    pub facts: Vec<String>,
     #[schemars(description = "Optional UTC expiry for the short-term item (YYYY-MM-DD HH:MM:SS).")]
     pub expiration: Option<String>,
+    #[schemars(
+        description = "Optional tags for the subject/facts (max 8); the store normalises them."
+    )]
+    pub tags: Option<Vec<String>>,
 }
 
 pub(super) const FORGET_DESCRIPTION: &str = "\

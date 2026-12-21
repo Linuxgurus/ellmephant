@@ -1614,7 +1614,7 @@ no schedule — the brain owns the worker and calls this order: `short_term_clai
 `origin = \"short_term:<id>\"` (#390 §4). \
 Claim is atomic and oldest-first (`id ASC`), sets `status = grouped`, `claimed_at`, and \
 `claimed_by = <proven pen>`; the calling reader's visibility applies (NULL audience = private to its \
-author `pen:<pen>`). Only `kind = remember` is eligible — `forget` rows belong to #400. Expired pending \
+author `pen:<pen>`). Only `kind = remember` is eligible; `forget` rows are executed with `short_term_forget`. Expired pending \
 items are moved to `short_term_discard` with reason `expired`, never silently skipped. A grouped claim \
 with no `filed_key` older than the hold returns to `pending` (crash recovery). Returns `{item}` (or \
 `{item: null}` when nothing is claimable).";
@@ -1771,4 +1771,42 @@ pub struct RememberParams {
     pub information: String,
     #[schemars(description = "Optional UTC expiry for the short-term item (YYYY-MM-DD HH:MM:SS).")]
     pub expiration: Option<String>,
+}
+
+pub(super) const FORGET_DESCRIPTION: &str = "\
+Forget ONE memory: pass its memory key, or free text that resolves lexically to exactly one \
+visible live memory. The target is resolved and the caller's delete authority (owner / audience / \
+protected lease) is checked at enqueue; a queued intent is not authority and is re-checked at \
+execution. The forget item stores the target key and the expected title+body content hash. Zero \
+matches are discarded immediately with reason `no such target`; multiple matches are refused \
+naming the candidate keys. Returns `{id, status: \"pending\", target_key}` or a discarded outcome \
+`{id, status: \"discarded\", reason: \"no such target\"}`.";
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ForgetParams {
+    #[schemars(
+        description = "A memory key, or free text naming one live memory visible to the caller."
+    )]
+    pub information: String,
+}
+
+pub(super) const SHORT_TERM_FORGET_DESCRIPTION: &str = "\
+Execute ONE pending `kind = forget` short-term item by id. Re-checks the requesting pen's delete \
+authority over the target (owner / audience / protected live lease), then the target's current \
+title+body hash against the hash recorded at enqueue. Missing target: the item moves to \
+`short_term_discard` with reason `no such target` (status `discarded`). Authority lost or target \
+changed: refused with a named reason, the item moves to `short_term_discard` with that reason, and \
+the current memory text is NOT deleted (status `refused`). Otherwise the memory is deleted through \
+the existing delete path (history/versions preserved) and the short-term item is marked `filed` with \
+`filed_key` = removed key and the receipt in the same transaction (status `removed`, `removed_key`). \
+Forget items are never grouped by `short_term_group_pull` and never claimed by `short_term_claim`.";
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShortTermForgetParams {
+    #[schemars(description = "The pending forget short-term item id.")]
+    pub id: i64,
+    #[schemars(description = "Optional receipt text recorded on the item.")]
+    pub receipt: Option<String>,
 }

@@ -168,6 +168,34 @@ impl MemoryServer {
     }
 
     #[tool(
+        name = "short_term_forget",
+        description = SHORT_TERM_FORGET_DESCRIPTION,
+        annotations(
+            title = "Execute one short-term forget item",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn short_term_forget(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<ShortTermForgetParams>,
+    ) -> std::result::Result<String, String> {
+        let pen = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
+        let out = self
+            .with_store("short_term_forget", move |s| {
+                s.short_term_forget(&pen, p.id, p.receipt.as_deref())
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(json_ok(
+            serde_json::to_value(&out).map_err(|e| e.to_string())?,
+        ))
+    }
+
+    #[tool(
         name = "short_term_report",
         description = SHORT_TERM_REPORT_DESCRIPTION,
         annotations(

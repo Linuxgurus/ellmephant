@@ -450,4 +450,14 @@ pub const ROUTES: &[Route] = &[
         path: "/remember",
         tool: "remember",
     },
+    Route {
+        method: "POST",
+        path: "/forget",
+        tool: "forget",
+    },
+    Route {
+        method: "POST",
+        path: "/short-term/forget",
+        tool: "short_term_forget",
+    },
 ];

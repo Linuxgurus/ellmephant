@@ -101,6 +101,7 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("record_digest", "record", false),
     ToolSpec::new("record_prune", "record", false),
     ToolSpec::new("remember", "core", true),
+    ToolSpec::new("forget", "core", true),
     ToolSpec::new("mail_surrogate_grant", "mail", false),
     ToolSpec::new("mail_surrogate_revoke", "mail", false),
     ToolSpec::new("mail_surrogate_list", "mail", false),
@@ -110,6 +111,7 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("short_term_neighbours", "core", true),
     ToolSpec::new("short_term_receipt", "core", true),
     ToolSpec::new("short_term_list", "core", true),
+    ToolSpec::new("short_term_forget", "core", true),
 ];
 
 pub fn spec(name: &str) -> Option<&'static ToolSpec> {

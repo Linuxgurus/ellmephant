@@ -278,3 +278,97 @@ pub async fn short_term_list(
         ),
     )
 }
+
+pub async fn forget(
+    State(state): State<HttpState>,
+    server: Server,
+    caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Response> {
+    let json = Params::parse(raw.as_deref()).json();
+    let _ = authorize(&state, &headers, json)?;
+    let pen = proven_pen(&caller, json)?;
+    let doc = match json_body(&headers, body).await {
+        Ok(Some(v)) => v,
+        Ok(None) => {
+            return Err(ApiError::bad(json, "a JSON body is required for forget"));
+        }
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    let params = match serde_json::from_value::<crate::mcp::ForgetParams>(doc) {
+        Ok(params) => params,
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    let information = params.information;
+    let out = server
+        .with_store("forget", move |s| s.forget(&information, &pen))
+        .await
+        .map_err(|e| ApiError::store(json, e))?;
+    present(
+        StatusCode::OK,
+        json,
+        &report(
+            out,
+            |out| json_ok(serde_json::to_value(out).unwrap_or_default()),
+            |out| match (&out.target_key, &out.reason) {
+                (Some(key), _) => format!("forget queued #{} for {}\n", out.id, key),
+                (None, Some(reason)) => format!("forget discarded #{}: {reason}\n", out.id),
+                _ => format!("forget #{} {}\n", out.id, out.status),
+            },
+        ),
+    )
+}
+
+pub async fn short_term_forget(
+    State(state): State<HttpState>,
+    server: Server,
+    caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Response> {
+    let json = Params::parse(raw.as_deref()).json();
+    let _ = authorize(&state, &headers, json)?;
+    let pen = proven_pen(&caller, json)?;
+    let doc = match json_body(&headers, body).await {
+        Ok(Some(v)) => v,
+        Ok(None) => {
+            return Err(ApiError::bad(
+                json,
+                "a JSON body is required for short_term_forget",
+            ));
+        }
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    let id = doc
+        .get("id")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| ApiError::bad(json, "missing integer `id`"))?;
+    let receipt = doc
+        .get("receipt")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let out = server
+        .with_store("short_term_forget", move |s| {
+            s.short_term_forget(&pen, id, receipt.as_deref())
+        })
+        .await
+        .map_err(|e| ApiError::store(json, e))?;
+    present(
+        StatusCode::OK,
+        json,
+        &report(
+            out,
+            |out| json_ok(serde_json::to_value(out).unwrap_or_default()),
+            |out| match (&out.removed_key, &out.reason) {
+                (Some(key), _) => format!("forget #{} removed {key}\n", out.item_id),
+                (None, Some(reason)) => {
+                    format!("forget #{} {}: {reason}\n", out.item_id, out.status)
+                }
+                _ => format!("forget #{} {}\n", out.item_id, out.status),
+            },
+        ),
+    )
+}

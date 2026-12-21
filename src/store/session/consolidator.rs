@@ -2,7 +2,9 @@ use super::Session;
 use crate::error::Result;
 use crate::names::Pen;
 use crate::store::audience::Reader;
-use crate::store::consolidator::{self, GroupPull, Item, Neighbours, Receipt, ReceiptInput};
+use crate::store::consolidator::{
+    self, ForgetExecution, GroupPull, Item, Neighbours, Receipt, ReceiptInput,
+};
 
 impl Session {
     pub fn short_term_claim(&self, caller: &Pen) -> Result<Option<Item>> {
@@ -33,6 +35,15 @@ impl Session {
 
     pub fn short_term_receipt(&self, caller: &Pen, input: &ReceiptInput<'_>) -> Result<Receipt> {
         consolidator::receipt(&self.conn, caller, input)
+    }
+
+    pub fn short_term_forget(
+        &self,
+        caller: &Pen,
+        id: i64,
+        receipt: Option<&str>,
+    ) -> Result<ForgetExecution> {
+        consolidator::execute_forget(&self.conn, caller, id, receipt)
     }
 
     pub fn short_term_list(&self, status: Option<&str>, limit: usize) -> Result<Vec<Item>> {

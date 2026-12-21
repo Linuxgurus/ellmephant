@@ -56,4 +56,8 @@ impl Session {
     pub fn remember(&self, information: &str, pen: &Pen, expiration: Option<&str>) -> Result<i64> {
         short_term::remember(&self.conn, information, pen, expiration)
     }
+
+    pub fn forget(&self, information: &str, pen: &Pen) -> Result<short_term::ForgetQueued> {
+        short_term::forget(&self.conn, information, pen)
+    }
 }

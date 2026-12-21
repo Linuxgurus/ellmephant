@@ -106,6 +106,9 @@ fn semantic_knn(conn: &Connection, query: &[f32], total: usize) -> Result<Vec<(i
 pub struct GroupItem {
     pub id: i64,
     pub information: String,
+    pub about: String,
+    pub facts: Vec<String>,
+    pub tags: Vec<String>,
     pub pen: String,
     pub created: String,
     pub expiration: Option<String>,
@@ -305,23 +308,49 @@ pub(crate) fn group_pull_with(
             }
         }
     }
+    let about_key = seed.about.trim().to_lowercase();
+    let mut about_hits: Vec<i64> = if about_key.is_empty() {
+        Vec::new()
+    } else {
+        eligible
+            .values()
+            .filter(|item| item.about.trim().to_lowercase() == about_key)
+            .map(|item| item.id)
+            .collect()
+    };
+    about_hits.sort_unstable();
     let mut ids = BTreeSet::new();
+    ids.extend(about_hits.iter().copied());
     ids.extend(lex_hits.keys().copied());
     ids.extend(sem_hits.keys().copied());
     let mut ranked: Vec<i64> = ids.into_iter().collect();
-    ranked.sort_by(|a, b| match (sem_hits.get(a), sem_hits.get(b)) {
-        (Some(da), Some(db)) => da.total_cmp(db).then_with(|| a.cmp(b)),
-        (Some(_), None) => Ordering::Less,
-        (None, Some(_)) => Ordering::Greater,
-        (None, None) => {
-            let sa = lex_hits.get(a).copied().unwrap_or(f64::INFINITY);
-            let sb = lex_hits.get(b).copied().unwrap_or(f64::INFINITY);
-            sa.total_cmp(&sb).then_with(|| a.cmp(b))
+    ranked.sort_by(|a, b| {
+        let a_about = about_hits.binary_search(a).is_ok();
+        let b_about = about_hits.binary_search(b).is_ok();
+        if a_about != b_about {
+            return if a_about {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            };
+        }
+        match (sem_hits.get(a), sem_hits.get(b)) {
+            (Some(da), Some(db)) => da.total_cmp(db).then_with(|| a.cmp(b)),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => {
+                let sa = lex_hits.get(a).copied().unwrap_or(f64::INFINITY);
+                let sb = lex_hits.get(b).copied().unwrap_or(f64::INFINITY);
+                sa.total_cmp(&sb).then_with(|| a.cmp(b))
+            }
         }
     });
     let mut items = vec![GroupItem {
         id: seed.id,
         information: seed.information.clone(),
+        about: seed.about.clone(),
+        facts: seed.facts.clone(),
+        tags: seed.tags.clone(),
         pen: seed.pen.clone(),
         created: seed.created.clone(),
         expiration: seed.expiration.clone(),
@@ -333,17 +362,25 @@ pub(crate) fn group_pull_with(
         let Some(item) = eligible.get(&id) else {
             continue;
         };
+        let has_about = about_hits.binary_search(&id).is_ok();
         let has_lex = lex_hits.contains_key(&id);
         let has_sem = sem_hits.contains_key(&id);
-        let via = match (has_lex, has_sem) {
-            (true, true) => "both",
-            (true, false) => "lexical",
-            (false, true) => "semantic",
-            (false, false) => continue,
+        let via = match (has_about, has_lex, has_sem) {
+            (true, true, true) => "about+both",
+            (true, true, false) => "about+lexical",
+            (true, false, true) => "about+semantic",
+            (true, false, false) => "about",
+            (false, true, true) => "both",
+            (false, true, false) => "lexical",
+            (false, false, true) => "semantic",
+            (false, false, false) => continue,
         };
         items.push(GroupItem {
             id: item.id,
             information: item.information.clone(),
+            about: item.about.clone(),
+            facts: item.facts.clone(),
+            tags: item.tags.clone(),
             pen: item.pen.clone(),
             created: item.created.clone(),
             expiration: item.expiration.clone(),

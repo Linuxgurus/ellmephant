@@ -23,10 +23,12 @@ use crate::store::visibility::AudienceResolver;
 use crate::store::{clock, pen as pens};
 
 mod decisions;
+mod discard;
 mod group;
 mod rewrite;
 
 use decisions::{body_chars, previous_body_chars, record_decision};
+use discard::move_forget_to_discard;
 
 pub(crate) use group::group_pull_with;
 pub use group::{
@@ -45,14 +47,17 @@ pub const MAX_NEIGHBOURS: usize = 50;
 pub const DEFAULT_LIST_LIMIT: usize = 50;
 pub const MAX_LIST_LIMIT: usize = 500;
 
-const COLUMNS: &str = "id, information, pen, kind, target_key, audience, expiration, created, \
-                       status, claimed_at, claimed_by, group_id, receipt, filed_key, resolved_at, \
-                       encoded_at, target_hash";
+const COLUMNS: &str = "id, information, about, facts, tags, pen, kind, target_key, audience, \
+                       expiration, created, status, claimed_at, claimed_by, group_id, receipt, \
+                       filed_key, resolved_at, encoded_at, target_hash";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Item {
     pub id: i64,
     pub information: String,
+    pub about: String,
+    pub facts: Vec<String>,
+    pub tags: Vec<String>,
     pub pen: String,
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -129,24 +134,30 @@ pub struct Neighbours {
 }
 
 fn row_to_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
+    let information: String = r.get(1)?;
+    let facts_raw: String = r.get(3)?;
+    let tags_raw: String = r.get(4)?;
     Ok(Item {
         id: r.get(0)?,
-        information: r.get(1)?,
-        pen: r.get(2)?,
-        kind: r.get(3)?,
-        target_key: r.get(4)?,
-        audience: r.get(5)?,
-        expiration: r.get(6)?,
-        created: r.get(7)?,
-        status: r.get(8)?,
-        claimed_at: r.get(9)?,
-        claimed_by: r.get(10)?,
-        group_id: r.get(11)?,
-        receipt: r.get(12)?,
-        filed_key: r.get(13)?,
-        resolved_at: r.get(14)?,
-        encoded_at: r.get(15)?,
-        target_hash: r.get(16)?,
+        information: information.clone(),
+        about: r.get(2)?,
+        facts: crate::store::short_term::parse_facts(&facts_raw, &information),
+        tags: crate::store::short_term::parse_tags(&tags_raw),
+        pen: r.get(5)?,
+        kind: r.get(6)?,
+        target_key: r.get(7)?,
+        audience: r.get(8)?,
+        expiration: r.get(9)?,
+        created: r.get(10)?,
+        status: r.get(11)?,
+        claimed_at: r.get(12)?,
+        claimed_by: r.get(13)?,
+        group_id: r.get(14)?,
+        receipt: r.get(15)?,
+        filed_key: r.get(16)?,
+        resolved_at: r.get(17)?,
+        encoded_at: r.get(18)?,
+        target_hash: r.get(19)?,
         age_s: 0,
     })
 }
@@ -200,9 +211,9 @@ pub fn recover_stale(conn: &Connection, now: &str) -> Result<usize> {
 fn sweep_expired(conn: &Connection, now: &str) -> Result<usize> {
     let moved = conn.execute(
         "INSERT INTO short_term_discard
-            (information, pen, kind, target_key, audience, expiration, created,
+            (information, about, facts, tags, pen, kind, target_key, audience, expiration, created,
              discarded_at, reason, group_id, receipt)
-         SELECT information, pen, kind, target_key, audience, expiration, created,
+         SELECT information, about, facts, tags, pen, kind, target_key, audience, expiration, created,
                 ?1, 'expired', group_id, receipt
            FROM short_term
           WHERE kind = 'remember'
@@ -354,11 +365,14 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
     {
         tx.execute(
             "INSERT INTO short_term_discard
-                (information, pen, kind, target_key, audience, expiration, created,
-                 discarded_at, reason, group_id, receipt)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'expired', ?9, ?10)",
+                (information, about, facts, tags, pen, kind, target_key, audience, expiration,
+                 created, discarded_at, reason, group_id, receipt)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'expired', ?12, ?13)",
             params![
                 item.information,
+                item.about,
+                serde_json::to_string(&item.facts).unwrap_or_else(|_| "[]".into()),
+                serde_json::to_string(&item.tags).unwrap_or_else(|_| "[]".into()),
                 item.pen,
                 item.kind,
                 item.target_key.as_deref(),
@@ -472,11 +486,14 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
                 .to_string();
             tx.execute(
                 "INSERT INTO short_term_discard
-                    (information, pen, kind, target_key, audience, expiration, created,
-                     discarded_at, reason, group_id, receipt)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    (information, about, facts, tags, pen, kind, target_key, audience, expiration,
+                     created, discarded_at, reason, group_id, receipt)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     item.information,
+                    item.about,
+                    serde_json::to_string(&item.facts).unwrap_or_else(|_| "[]".into()),
+                    serde_json::to_string(&item.tags).unwrap_or_else(|_| "[]".into()),
                     item.pen,
                     item.kind,
                     item.target_key.as_deref(),
@@ -522,38 +539,6 @@ pub struct ForgetExecution {
     pub receipt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub discard_id: Option<i64>,
-}
-
-fn move_forget_to_discard(
-    tx: &Connection,
-    item: &Item,
-    now: &str,
-    reason: &str,
-    receipt: Option<&str>,
-) -> Result<i64> {
-    tx.execute(
-        "INSERT INTO short_term_discard
-            (information, pen, kind, target_key, target_hash, audience, expiration, created,
-             discarded_at, reason, group_id, receipt)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-        params![
-            item.information,
-            item.pen,
-            item.kind,
-            item.target_key.as_deref(),
-            item.target_hash.as_deref(),
-            item.audience.as_deref(),
-            item.expiration.as_deref(),
-            item.created,
-            now,
-            reason,
-            item.group_id.as_deref(),
-            receipt,
-        ],
-    )?;
-    let discard_id = tx.last_insert_rowid();
-    tx.execute("DELETE FROM short_term WHERE id = ?1", params![item.id])?;
-    Ok(discard_id)
 }
 
 fn forget_refusal(

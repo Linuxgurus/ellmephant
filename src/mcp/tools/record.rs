@@ -51,25 +51,26 @@ impl MemoryServer {
     }
 
     #[tool(
-        name = "remember",
-        description = REMEMBER_DESCRIPTION,
+        name = "learn",
+        description = LEARN_DESCRIPTION,
         annotations(
-            title = "Remember a short-term fact",
+            title = "Learn short-term facts about one thing",
             read_only_hint = false,
             destructive_hint = false,
             idempotent_hint = false,
             open_world_hint = false
         )
     )]
-    async fn remember(
+    async fn learn(
         &self,
         ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
-        Parameters(p): Parameters<RememberParams>,
+        Parameters(p): Parameters<LearnParams>,
     ) -> std::result::Result<String, String> {
         let pen = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
         let id = self
-            .with_store("remember", move |s| {
-                s.remember(&p.information, &pen, p.expiration.as_deref())
+            .with_store("learn", move |s| {
+                let tags = p.tags.unwrap_or_default();
+                s.learn(&p.about, &p.facts, &tags, &pen, p.expiration.as_deref())
             })
             .await
             .map_err(|e| e.to_string())?;

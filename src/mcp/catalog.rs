@@ -102,7 +102,7 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("record_list", "record", false),
     ToolSpec::new("record_digest", "record", false),
     ToolSpec::new("record_prune", "record", false),
-    ToolSpec::new("remember", "core", true),
+    ToolSpec::new("learn", "core", true),
     ToolSpec::new("forget", "core", true),
     ToolSpec::new("mail_surrogate_grant", "mail", false),
     ToolSpec::new("mail_surrogate_revoke", "mail", false),

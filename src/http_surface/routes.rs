@@ -462,8 +462,8 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "POST",
-        path: "/remember",
-        tool: "remember",
+        path: "/learn",
+        tool: "learn",
     },
     Route {
         method: "POST",

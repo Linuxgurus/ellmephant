@@ -53,8 +53,15 @@ impl Session {
 }
 
 impl Session {
-    pub fn remember(&self, information: &str, pen: &Pen, expiration: Option<&str>) -> Result<i64> {
-        short_term::remember(&self.conn, information, pen, expiration)
+    pub fn learn(
+        &self,
+        about: &str,
+        facts: &[String],
+        tags: &[String],
+        pen: &Pen,
+        expiration: Option<&str>,
+    ) -> Result<i64> {
+        short_term::learn(&self.conn, about, facts, tags, pen, expiration)
     }
 
     pub fn forget(&self, information: &str, pen: &Pen) -> Result<short_term::ForgetQueued> {

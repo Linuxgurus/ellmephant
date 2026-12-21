@@ -79,7 +79,7 @@ pub async fn record_append(
     )
 }
 
-pub async fn remember(
+pub async fn learn(
     State(state): State<HttpState>,
     server: Server,
     caller: crate::identity::Caller,
@@ -92,18 +92,20 @@ pub async fn remember(
     let pen = proven_pen(&caller, json)?;
     let doc = match json_body(&headers, body).await {
         Ok(Some(v)) => v,
-        Ok(None) => return Err(not_object(json, "remember")),
+        Ok(None) => return Err(not_object(json, "learn")),
         Err(e) => return Err(ApiError::bad(json, e)),
     };
-    let params = match serde_json::from_value::<crate::mcp::RememberParams>(doc) {
+    let params = match serde_json::from_value::<crate::mcp::LearnParams>(doc) {
         Ok(params) => params,
         Err(e) => return Err(ApiError::bad(json, e)),
     };
-    let information = params.information;
+    let about = params.about;
+    let facts = params.facts;
+    let tags = params.tags.unwrap_or_default();
     let expiration = params.expiration;
     let id = server
-        .with_store("remember", move |s| {
-            s.remember(&information, &pen, expiration.as_deref())
+        .with_store("learn", move |s| {
+            s.learn(&about, &facts, &tags, &pen, expiration.as_deref())
         })
         .await
         .map_err(|e| ApiError::store(json, e))?;
@@ -113,7 +115,7 @@ pub async fn remember(
         &report(
             id,
             |id| json_ok(serde_json::json!({ "id": id, "status": "pending" })),
-            |id| format!("remembered #{id} (pending)\n"),
+            |id| format!("learned #{id} (pending)\n"),
         ),
     )
 }

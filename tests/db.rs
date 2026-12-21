@@ -58,6 +58,17 @@ fn drop_sent_under(conn: &Connection) {
     // 0052 adds `from_record` and its index; older fixtures drop both.
     let _ = conn.execute("DROP INDEX IF EXISTS memory_from_record", []);
     let _ = conn.execute("ALTER TABLE memory DROP COLUMN from_record", []);
+    let _ = conn.execute("DROP INDEX IF EXISTS short_term_discard_relearn", []);
+    let _ = conn.execute(
+        "ALTER TABLE short_term_discard DROP COLUMN relearn_count",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE short_term_discard DROP COLUMN last_relearned_at",
+        [],
+    );
+    let _ = conn.execute("ALTER TABLE short_term DROP COLUMN target_hash", []);
+    let _ = conn.execute("ALTER TABLE short_term_discard DROP COLUMN target_hash", []);
 }
 
 #[test]

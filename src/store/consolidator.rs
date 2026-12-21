@@ -44,7 +44,7 @@ pub const MAX_LIST_LIMIT: usize = 500;
 
 const COLUMNS: &str = "id, information, pen, kind, target_key, audience, expiration, created, \
                        status, claimed_at, claimed_by, group_id, receipt, filed_key, resolved_at, \
-                       encoded_at";
+                       encoded_at, target_hash";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Item {
@@ -74,6 +74,8 @@ pub struct Item {
     pub resolved_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoded_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_hash: Option<String>,
     pub age_s: i64,
 }
 
@@ -141,6 +143,7 @@ fn row_to_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
         filed_key: r.get(13)?,
         resolved_at: r.get(14)?,
         encoded_at: r.get(15)?,
+        target_hash: r.get(16)?,
         age_s: 0,
     })
 }
@@ -280,6 +283,79 @@ fn holder_allowed(conn: &Connection, caller: &Pen, claimed_by: &str) -> Result<b
 }
 
 /// Record what one claimed item became: `create`/`rewrite` file it against an existing,
+fn previous_body_chars(conn: &Connection, key: &str) -> Result<Option<i64>> {
+    let content: Option<String> = conn
+        .query_row(
+            "SELECT content FROM memory_version
+              WHERE type = 'memory' AND key = ?1
+              ORDER BY n DESC LIMIT 1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(content
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| {
+            v.get("body")
+                .and_then(|b| b.as_str())
+                .map(|b| b.chars().count() as i64)
+        }))
+}
+
+fn body_chars(conn: &Connection, key: &str) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT length(body) FROM memory WHERE key = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+fn record_decision(
+    conn: &Connection,
+    item: &Item,
+    action: &str,
+    outcome: &str,
+    before_chars: Option<i64>,
+    after_chars: Option<i64>,
+    now: &str,
+) -> Result<()> {
+    // record_list/record_search are unscoped: this row must stay content-free.
+    // Never carry memory keys, titles, bodies, or caller-supplied reason text.
+    let detail = serde_json::json!({
+        "action": action,
+        "outcome": outcome,
+        "item_id": item.id,
+        "before_chars": before_chars,
+        "after_chars": after_chars,
+    })
+    .to_string();
+    let summary = format!("short_term #{} {} -> {}", item.id, action, outcome);
+    let subject = format!("short_term:{}", item.id);
+    let dedupe = format!("short_term:{}:receipt", item.id);
+    super::record::append(
+        conn,
+        &super::record::NewRecord {
+            source: "consolidator",
+            kind: "run",
+            level: Some("info"),
+            status: Some(outcome),
+            summary: &summary,
+            detail: Some(&detail),
+            payload: None,
+            subject: Some(&subject),
+            trace_id: None,
+            dedupe_key: Some(&dedupe),
+            actor: None,
+            promoted_to: None,
+            keep_until: None,
+        },
+        now,
+    )?;
+    Ok(())
+}
+
 /// readable memory key; `discard` moves it to `short_term_discard` in the same transaction.
 pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Result<Receipt> {
     let outcome = input.outcome.trim().to_ascii_lowercase();
@@ -367,6 +443,7 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
         )?;
         let discard_id = tx.last_insert_rowid();
         tx.execute("DELETE FROM short_term WHERE id = ?1", params![item.id])?;
+        record_decision(&tx, &item, "discard", "discarded", None, None, &now)?;
         tx.commit()?;
         return Ok(Receipt {
             item_id: item.id,
@@ -422,12 +499,24 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
                      receipt for a missing row is a lie"
                 )));
             }
+            let after = body_chars(&tx, key.as_str())?;
+            let before = if outcome == "rewrite" {
+                previous_body_chars(&tx, key.as_str())?.or(after)
+            } else {
+                Some(0)
+            };
+            let action = if outcome == "rewrite" && after.zip(before).is_some_and(|(a, b)| a > b) {
+                "grow"
+            } else {
+                outcome.as_str()
+            };
             tx.execute(
                 "UPDATE short_term
                     SET filed_key = ?1, receipt = ?2, status = 'filed', resolved_at = ?3
                   WHERE id = ?4",
                 params![key.as_str(), receipt_text.as_deref(), now, item.id],
             )?;
+            record_decision(&tx, &item, action, "filed", before, after, &now)?;
             tx.commit()?;
             Ok(Receipt {
                 item_id: item.id,
@@ -473,6 +562,7 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
             )?;
             let discard_id = tx.last_insert_rowid();
             tx.execute("DELETE FROM short_term WHERE id = ?1", params![item.id])?;
+            record_decision(&tx, &item, "discard", "discarded", None, None, &now)?;
             tx.commit()?;
             Ok(Receipt {
                 item_id: item.id,
@@ -487,6 +577,201 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
         }
         _ => unreachable!("outcome checked above"),
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ForgetExecution {
+    pub item_id: i64,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removed_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub discard_id: Option<i64>,
+}
+
+fn move_forget_to_discard(
+    tx: &Connection,
+    item: &Item,
+    now: &str,
+    reason: &str,
+    receipt: Option<&str>,
+) -> Result<i64> {
+    tx.execute(
+        "INSERT INTO short_term_discard
+            (information, pen, kind, target_key, target_hash, audience, expiration, created,
+             discarded_at, reason, group_id, receipt)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            item.information,
+            item.pen,
+            item.kind,
+            item.target_key.as_deref(),
+            item.target_hash.as_deref(),
+            item.audience.as_deref(),
+            item.expiration.as_deref(),
+            item.created,
+            now,
+            reason,
+            item.group_id.as_deref(),
+            receipt,
+        ],
+    )?;
+    let discard_id = tx.last_insert_rowid();
+    tx.execute("DELETE FROM short_term WHERE id = ?1", params![item.id])?;
+    Ok(discard_id)
+}
+
+fn forget_refusal(
+    tx: &rusqlite::Transaction<'_>,
+    item: &Item,
+    now: &str,
+    reason: String,
+    receipt: Option<&str>,
+) -> Result<ForgetExecution> {
+    let discard_id = move_forget_to_discard(tx, item, now, &reason, receipt)?;
+    Ok(ForgetExecution {
+        item_id: item.id,
+        status: "refused".to_string(),
+        target_key: item.target_key.clone(),
+        removed_key: None,
+        reason: Some(reason),
+        receipt: receipt.map(str::to_string),
+        discard_id: Some(discard_id),
+    })
+}
+
+pub fn execute_forget(
+    conn: &Connection,
+    caller: &Pen,
+    id: i64,
+    receipt: Option<&str>,
+) -> Result<ForgetExecution> {
+    let receipt_text = receipt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let now = clock::now(&tx)?;
+    let Some(item) = fetch(&tx, id)? else {
+        return Err(Error::Invalid(format!("no such short-term item: {id}")));
+    };
+    let reader = Reader::pen(caller).in_tree(&tx).with_borrowed(&tx);
+    let visible = audience_visible(&reader, &item.pen, item.audience.as_deref());
+    let holder_ok = match item.claimed_by.as_deref() {
+        Some(claimed_by) => holder_allowed(&tx, caller, claimed_by)?,
+        None => false,
+    };
+    if !visible && !holder_ok {
+        return Err(Error::Invalid(format!("no such short-term item: {id}")));
+    }
+    if item.kind != "forget" {
+        return Err(Error::Invalid(format!(
+            "short-term item {} has kind `{}`; short_term_forget executes forget items only",
+            item.id, item.kind
+        )));
+    }
+    if item.status == "filed" {
+        return Err(Error::Invalid(format!(
+            "short-term forget item {} was already executed",
+            item.id
+        )));
+    }
+    if item.status != "pending" {
+        return Err(Error::Invalid(format!(
+            "short-term forget item {} is not pending; claim/execute it from the pending queue",
+            item.id
+        )));
+    }
+    let Some(target_key) = item.target_key.clone() else {
+        let reason = crate::store::short_term::NO_SUCH_TARGET.to_string();
+        let discard_id =
+            move_forget_to_discard(&tx, &item, &now, &reason, receipt_text.as_deref())?;
+        tx.commit()?;
+        return Ok(ForgetExecution {
+            item_id: item.id,
+            status: "discarded".to_string(),
+            target_key: None,
+            removed_key: None,
+            reason: Some(reason),
+            receipt: receipt_text,
+            discard_id: Some(discard_id),
+        });
+    };
+    let Some(current) = crate::store::get(&tx, &target_key)? else {
+        let reason = crate::store::short_term::NO_SUCH_TARGET.to_string();
+        let discard_id =
+            move_forget_to_discard(&tx, &item, &now, &reason, receipt_text.as_deref())?;
+        tx.commit()?;
+        return Ok(ForgetExecution {
+            item_id: item.id,
+            status: "discarded".to_string(),
+            target_key: Some(target_key),
+            removed_key: None,
+            reason: Some(reason),
+            receipt: receipt_text,
+            discard_id: Some(discard_id),
+        });
+    };
+    let requester = Pen::new(&item.pen)?;
+    let current_hash = crate::store::triage::content_hash(&current);
+    if let Err(err) = crate::store::guard_protected_lease(&tx, &target_key, Some(&requester))
+        .and_then(|_| crate::store::may_write(&tx, &target_key, Some(&requester)))
+    {
+        let reason = format!("refused: {err}");
+        let out = forget_refusal(&tx, &item, &now, reason, receipt_text.as_deref())?;
+        tx.commit()?;
+        return Ok(out);
+    }
+    if item.target_hash.as_deref() != Some(current_hash.as_str()) {
+        let expected = item.target_hash.as_deref().unwrap_or("none");
+        let reason = format!(
+            "refused: target changed (expected hash {expected}, current hash {current_hash})"
+        );
+        let out = forget_refusal(&tx, &item, &now, reason, receipt_text.as_deref())?;
+        tx.commit()?;
+        return Ok(out);
+    }
+    let key = Key::new(&target_key)?;
+    if !crate::store::delete::delete_rows(&tx, &key, Some(&requester), true)? {
+        let reason = crate::store::short_term::NO_SUCH_TARGET.to_string();
+        let discard_id =
+            move_forget_to_discard(&tx, &item, &now, &reason, receipt_text.as_deref())?;
+        tx.commit()?;
+        return Ok(ForgetExecution {
+            item_id: item.id,
+            status: "discarded".to_string(),
+            target_key: Some(target_key),
+            removed_key: None,
+            reason: Some(reason),
+            receipt: receipt_text,
+            discard_id: Some(discard_id),
+        });
+    }
+    let receipt_final = receipt_text
+        .clone()
+        .unwrap_or_else(|| format!("forget removed {target_key}"));
+    tx.execute(
+        "UPDATE short_term
+            SET status = 'filed', filed_key = ?1, receipt = ?2, resolved_at = ?3
+          WHERE id = ?4",
+        params![target_key, receipt_final, now, item.id],
+    )?;
+    tx.commit()?;
+    Ok(ForgetExecution {
+        item_id: item.id,
+        status: "removed".to_string(),
+        target_key: Some(target_key.clone()),
+        removed_key: Some(target_key),
+        reason: None,
+        receipt: Some(receipt_final),
+        discard_id: None,
+    })
 }
 
 /// List queue rows visible to `reader`, oldest first. Read-only: no sweep, no visits/audit.

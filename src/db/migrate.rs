@@ -293,6 +293,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0058_short_term_relearning.sql"),
         "short_term_discard: relearn_count and last_relearned_at for the weekly read (#398)",
     ),
+    (
+        59,
+        include_str!("../../migrations/0059_short_term_forget_target.sql"),
+        "short_term_forget_target: expected content hash stored on forget queue and discard rows (#400)",
+    ),
 ];
 
 /// The SQL a new store will run is checked in twice: once as the file `include_str!` reads, and

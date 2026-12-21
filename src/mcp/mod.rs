@@ -316,15 +316,56 @@ mod tests {
             .description
             .clone()
             .expect("description");
-        assert!(upsert.to_lowercase().contains("one topic"), "{upsert}");
+        assert!(
+            upsert.to_lowercase().contains("tightly scoped subject"),
+            "{upsert}"
+        );
         assert!(upsert.to_lowercase().contains("merge"), "{upsert}");
         assert!(upsert.to_lowercase().contains("before saving"), "{upsert}");
         assert!(upsert.to_lowercase().contains("split"), "{upsert}");
         assert!(
-            upsert.to_lowercase().contains("deepen the topic"),
+            !upsert.to_lowercase().contains("deepen the topic"),
             "{upsert}"
         );
         assert!(!upsert.to_lowercase().contains("never grow"), "{upsert}");
+
+        for (name, must) in [
+            ("memory_append", "tightly scoped subject"),
+            ("memory_merge", "same tightly scoped subject"),
+            ("memory_fold", "same tightly scoped subject"),
+        ] {
+            let d = tool(&tools, name).description.clone().expect("description");
+            assert!(d.to_lowercase().contains(must), "{name}: {d}");
+        }
+        let append = tool(&tools, "memory_append")
+            .description
+            .clone()
+            .expect("description");
+        assert!(
+            !append.to_lowercase().contains("cheap verb"),
+            "the old cheap-verb wording is back: {append}"
+        );
+        assert!(
+            !append.to_lowercase().contains("continue a subject"),
+            "the old continue-a-subject wording is back: {append}"
+        );
+        let merge = tool(&tools, "memory_merge")
+            .description
+            .clone()
+            .expect("description");
+        assert!(
+            merge.to_lowercase().contains("never concatenate"),
+            "{merge}"
+        );
+        let fold = tool(&tools, "memory_fold")
+            .description
+            .clone()
+            .expect("description");
+        assert!(
+            fold.to_lowercase()
+                .contains("not for growing a keeper into a page"),
+            "{fold}"
+        );
 
         let upvote = tool(&tools, "memory_upvote")
             .description

@@ -201,6 +201,7 @@ fn routes(
         )
         .route("/record/prune", axum::routing::post(surface::record_prune))
         .route("/remember", axum::routing::post(surface::remember))
+        .route("/forget", axum::routing::post(surface::forget))
         .route(
             "/mail",
             axum::routing::get(surface::mail_index).post(surface::mail_send),
@@ -296,6 +297,10 @@ fn routes(
         .route(
             "/short-term/receipt",
             axum::routing::post(surface::short_term_receipt),
+        )
+        .route(
+            "/short-term/forget",
+            axum::routing::post(surface::short_term_forget),
         )
         .route(
             "/short-term/report",

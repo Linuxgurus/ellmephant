@@ -80,6 +80,32 @@ impl MemoryServer {
     }
 
     #[tool(
+        name = "forget",
+        description = FORGET_DESCRIPTION,
+        annotations(
+            title = "Forget a memory",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn forget(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<ForgetParams>,
+    ) -> std::result::Result<String, String> {
+        let pen = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
+        let out = self
+            .with_store("forget", move |s| s.forget(&p.information, &pen))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(json_ok(
+            serde_json::to_value(&out).map_err(|e| e.to_string())?,
+        ))
+    }
+
+    #[tool(
         name = "record_observe",
         description = RECORD_OBSERVE_DESCRIPTION,
         annotations(

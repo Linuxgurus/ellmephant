@@ -619,8 +619,11 @@ pub struct SudoReleaseParams {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetParams {
-    #[schemars(description = "Memory key. Slug.")]
-    pub key: String,
+    #[schemars(
+        description = "Memory key, or several as an array (`keys` is accepted too). One key returns one memory; several return an array in request order, with per-key errors for misses."
+    )]
+    #[serde(alias = "keys")]
+    pub key: OneOrMany,
     #[schemars(
         description = "Read version `n` instead of the live row — the state that change replaced. `memory_history KEY` lists them. Counts no `visits`: a past state is not the memory."
     )]

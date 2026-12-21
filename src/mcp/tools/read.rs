@@ -7,6 +7,8 @@ use crate::wire::search::Fields;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{tool, tool_router};
 
+const GET_BATCH_LIMIT: usize = 50;
+
 #[tool_router(router = read_tool_router, vis = "pub(crate)")]
 impl MemoryServer {
     #[tool(
@@ -248,7 +250,7 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
 
     #[tool(
         name = "memory_get",
-        description = "Pull one memory whole by `key` — the only read that returns a body. Set `audit: true` to return the body without counting a `visit` (default false): hygiene must not make a memory look used. If it shaped your task, `memory_upvote` it. ★ A MISS IS A CLAIM ABOUT THIS READER IN THIS STORE, NOT ABOUT THE KEY, and the reply says which: it names the store, how many rows you can see, the schema version, and whether the writer connection agrees you cannot see it — and if versions exist for the key it says so, so `no such memory` never means `it was never written`. Do not re-write a memory a miss says is absent until you have read that sentence and the one in `memory_history`.",
+        description = "Pull one memory whole by `key` — the only read that returns a body. Pass one key or an array (`key` or `keys`) to read several in request order. Set `audit: true` to return the body without counting a `visit` (default false): hygiene must not make a memory look used. If it shaped your task, `memory_upvote` it. ★ A MISS IS A CLAIM ABOUT THIS READER IN THIS STORE, NOT ABOUT THE KEY, and the reply says which: it names the store, how many rows you can see, the schema version, and whether the writer connection agrees you cannot see it — and if versions exist for the key it says so, so `no such memory` never means `it was never written`. Do not re-write a memory a miss says is absent until you have read that sentence and the one in `memory_history`.",
         annotations(
             title = "Get memory",
             read_only_hint = true,
@@ -263,13 +265,47 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
         Parameters(p): Parameters<GetParams>,
     ) -> std::result::Result<String, String> {
         let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
-        let key = p.key;
-        let lookup_key = crate::names::Key::new(&key).map_err(|e| e.to_string())?;
-        let audit = p.audit;
-        if let Some(n) = p.version {
+        let (keys, batch) = match p.key {
+            OneOrMany::One(key) => (vec![key], false),
+            OneOrMany::Many(keys) => {
+                if keys.is_empty() {
+                    return Err("memory_get `keys` must name at least one key".into());
+                }
+                if keys.len() > GET_BATCH_LIMIT {
+                    return Err(format!(
+                        "memory_get accepts at most {GET_BATCH_LIMIT} keys per call"
+                    ));
+                }
+                (keys, true)
+            }
+        };
+        if !batch {
+            let key = keys.into_iter().next().expect("one key");
+            let v = self.get_one(&key, p.version, p.audit, reader).await?;
+            return serde_json::to_string(&v).map_err(|e| e.to_string());
+        }
+        let mut out = Vec::with_capacity(keys.len());
+        for key in keys {
+            match self.get_one(&key, p.version, p.audit, reader.clone()).await {
+                Ok(v) => out.push(v),
+                Err(e) => out.push(serde_json::json!({ "key": key, "error": e })),
+            }
+        }
+        serde_json::to_string(&out).map_err(|e| e.to_string())
+    }
+
+    async fn get_one(
+        &self,
+        key: &str,
+        version: Option<i64>,
+        audit: bool,
+        reader: crate::store::audience::Reader,
+    ) -> std::result::Result<serde_json::Value, String> {
+        let lookup_key = crate::names::Key::new(key).map_err(|e| e.to_string())?;
+        if let Some(n) = version {
             let lookup = lookup_key.clone();
             let past = self
-                .with_read("memory_get", reader.clone(), move |s| s.version(&lookup, n))
+                .with_read("memory_get", reader, move |s| s.version(&lookup, n))
                 .await?
                 .ok_or_else(|| format!("no version {n} for {key}"))?;
             let mut v = serde_json::to_value(&past).map_err(|e| e.to_string())?;
@@ -277,7 +313,7 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
                 obj.insert("version".to_string(), serde_json::json!(n));
                 obj.insert("_nudge".to_string(), serde_json::json!(GET_NUDGE));
             }
-            return serde_json::to_string(&v).map_err(|e| e.to_string());
+            return Ok(v);
         }
         let lookup = lookup_key;
         let (mut mem, relation) = match self
@@ -289,11 +325,9 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
             .await
         {
             Ok(found) => found,
-            Err(e) => {
-                return Err(self.explain_miss(&key, e.to_string(), reader.clone()).await);
-            }
+            Err(e) => return Err(self.explain_miss(key, e.to_string(), reader).await),
         };
-        if !audit && let Some(seen) = self.bump_visit(&key) {
+        if !audit && let Some(seen) = self.bump_visit(key) {
             mem.visits = seen;
         }
         tracing::debug!(tool = "memory_get", key = %key, "memory fetched");
@@ -304,7 +338,7 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
                 obj.insert("owner_relation".to_string(), serde_json::json!(walk));
             }
         }
-        serde_json::to_string(&v).map_err(|e| e.to_string())
+        Ok(v)
     }
 
     #[tool(

@@ -518,7 +518,9 @@ SELECT memory_id, distance FROM memory_vec WHERE embedding MATCH ?1 AND k = ?2 O
   `cited_distribution` (visible rows bucketed `zero` / `one` / `two_to_five` / `six_plus`). The
   counts agree with `memory_backlinks`: `sum(top_cited) + cited_tail == cited_total` and
   `cited_total + cited_unresolved == edges`; distribution buckets sum to `memories`.
-- `memory_get` is the **only** read that returns a body, and the way to read a known `key`. Its
+- `memory_get` is the **only** read that returns a body, and the way to read a known `key`. It takes
+  one key as a string or several as an array (`key` or `keys`). One key returns one memory; several
+  return an array in request order, with a `{key, error}` object per miss or invalid key. Its
   result carries a `_nudge` field prompting `memory_upvote` when the memory shaped the task.
   `audit` is a boolean, default `false`; `true` returns the same body and counts no `visits`, so
   a hygiene pass judges a row without making it look used. A `version` read never counts either way.

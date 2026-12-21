@@ -30,13 +30,20 @@ From the store's short-term report verb (`short_term_report`, days = 7 or window
 
 | field | baseline |
 |---|---|
-| `refusals.count` / `refusals.by_size` | |
-| `latency.filed_count` / `latency.p50_s` | |
+| `refusals.count` / `refusals.by_size_bucket` | |
+| `refusals.over_cap_count` / `refusals.accepted_count` / `refusals.rate` | |
+| `latency.filed_count` / `latency.p50_seconds` / `latency.p90_seconds` | |
 | `discard.count` / `discard.by_reason` | |
-| `total_relearned` | |
+| `discard.total_relearned` / `discard.relearned_rows` | |
 | `queue.pending` / `queue.oldest_pending_age_s` | |
 
-At baseline the short-term queue is empty and `total_relearned` is 0.
+From `memory_stats` (short-term encode queue):
+
+| field | baseline |
+|---|---|
+| `short_term_pending` / `short_term_oldest_unencoded_age_s` | |
+
+At baseline the short-term queue is empty and `discard.total_relearned` is 0.
 
 ## Pass/fail thresholds for the week
 
@@ -45,13 +52,13 @@ pre-registered gates:
 
 | dimension | pass | fail signal |
 |---|---|---|
-| shape: large rows | `rows_over_4k` does not increase; `rows_over_8k` stays 0 | `rows_over_4k` grows, or any new row reaches 8k |
+| shape: large rows | `rows_over_4k` and `rows_over_8k` do not increase from baseline | either count grows (a new row crosses 4k or 8k, or an existing row grows past it) |
 | shape: body bytes | `body_chars` growth is explained by new claims, not growth of existing rows | median/p90 body size rises materially above baseline |
 | shape: versions | `versions_per_row_median` does not rise | rows accumulate versions without new claims |
 | links | `outbound_link_pct` does not fall; `dangling` stays 0 | link share falls or dangling appears |
-| refusals | refusal rate ≤ 20% of `remember()` attempts; histogram shows a tunable cap boundary | > 20% refused, or 0% refused with cases just under the cap (cap is a no-op or too tight) |
-| latency | p50 `remember()` → retrievable ≤ `short_term_hold_secs` + one worker cycle (default hold 900s; allow one 300s cycle → 1200s); `oldest_pending_age_s` never exceeds hold + two cycles | p50 above 1200s, or oldest pending grows for hours (worker not running) |
-| relearning | 0 repeated relearns of the same discarded fact; `total_relearned` small relative to discarded count | same fact discarded and remembered again twice or more (wrong discard or cap too tight) |
+| refusals | refusal rate (`refusals.rate` = refusals / all `remember()` attempts) ≤ 20%; histogram shows a tunable cap boundary | > 20% refused, or 0% refused with cases just under the cap (cap is a no-op or too tight) |
+| latency | p50 `remember()` → retrievable ≤ `short_term_hold_secs` + one worker cycle (default hold 900s; allow one 300s cycle → 1200s); `oldest_pending_age_s` never exceeds hold + two cycles; `short_term_oldest_unencoded_age_s` stays within one worker cycle | p50 above 1200s, `short_term_oldest_unencoded_age_s` above one cycle, or oldest pending grows for hours (worker not running) |
+| relearning | 0 repeated relearns of the same discarded fact in the window; `discard.total_relearned` small relative to `discard.count` | same fact discarded and remembered again twice or more (wrong discard or cap too tight) |
 | discard sanity | weekly discard sample has a stated reason per item; decisions look like duplicates/noise/expired, not lost knowledge | discards look like facts the store should have kept |
 
 ## Daily readings
@@ -60,11 +67,13 @@ Collect one snapshot per day (brain schedule; out of band in the sense that the 
 write its own grade):
 
 - `memory_health` — shape and `versions_7d` aggregate.
-- `short_term_report` — discard table count/sample/reasons, relearning matches, refusal
-  histogram and rate, latency p50, queue summary (pending, oldest pending age, groups of one,
-  discarded).
-- receipts are already on every short-term row (`short_term` `filed`/`discarded`); sample
-  them rather than trusting a worker self-report.
+- `memory_stats` — `short_term_pending` and `short_term_oldest_unencoded_age_s`.
+- `short_term_report` — discard table count/sample/reasons, in-window relearning matches
+  (`discard.total_relearned` / `relearned_rows`), refusal histogram and rate, latency p50/p90,
+  queue summary (pending, oldest pending age, groups of one, discarded).
+- receipts are on `short_term.receipt` for filed rows and `short_term_discard.receipt` for
+  discard rows; `short_term_report` samples discard receipts in `discard.sample[].receipt`, so
+  read the rows for the full set rather than trusting a worker self-report.
 
 ## Decision after seven days
 

@@ -11,7 +11,10 @@ use crate::names::Pen;
 use crate::store::audience::Reader;
 use crate::store::{clock, config};
 
-use super::{COLUMNS, Item, age_of, audience_visible, recover_stale, row_to_item, sweep_expired};
+use super::{
+    CLAIM_HOLD_SECS, COLUMNS, Item, age_of, audience_visible, recover_stale, row_to_item,
+    sweep_expired,
+};
 
 pub const DEFAULT_GROUP_LIMIT: usize = 8;
 pub const MAX_GROUP_LIMIT: usize = 50;
@@ -124,8 +127,56 @@ pub struct GroupItem {
 pub struct GroupPull {
     pub group_id: Option<String>,
     pub items: Vec<GroupItem>,
+    /// Read-only wake signal: grouped un-filed claims older than the hold that a pull would recover.
+    pub stale_claims: i64,
+    /// Read-only wake signal: expired pending/grouped items that a pull would sweep to discard.
+    pub expired: i64,
     pub lexical_error: Option<String>,
     pub semantic_error: Option<String>,
+}
+
+fn recovery_counts(conn: &Connection, reader: &Reader, now: &str) -> Result<(i64, i64)> {
+    let threshold: String = conn.query_row(
+        "SELECT datetime(?1, ?2)",
+        params![now, format!("-{CLAIM_HOLD_SECS} seconds")],
+        |r| r.get(0),
+    )?;
+    let stale_rows: Vec<(String, Option<String>)> = {
+        let mut stmt = conn.prepare(
+            "SELECT pen, audience FROM short_term
+              WHERE status = 'grouped'
+                AND kind = 'remember'
+                AND filed_key IS NULL
+                AND claimed_at IS NOT NULL
+                AND claimed_at <= ?1",
+        )?;
+        let rows = stmt.query_map(params![threshold], |r| {
+            Ok((r.get(0)?, r.get::<_, Option<String>>(1)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let stale_claims = stale_rows
+        .into_iter()
+        .filter(|(pen, aud)| audience_visible(reader, pen, aud.as_deref()))
+        .count() as i64;
+    let expired_rows: Vec<(String, Option<String>)> = {
+        let mut stmt = conn.prepare(
+            "SELECT pen, audience FROM short_term
+              WHERE kind = 'remember'
+                AND status IN ('pending', 'grouped')
+                AND expiration IS NOT NULL
+                AND expiration <= ?1",
+        )?;
+        let rows = stmt.query_map(params![now], |r| {
+            Ok((r.get(0)?, r.get::<_, Option<String>>(1)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let expired = expired_rows
+        .into_iter()
+        .filter(|(pen, aud)| audience_visible(reader, pen, aud.as_deref()))
+        .count() as i64;
+    Ok((stale_claims, expired))
 }
 
 fn seed_hold_secs(conn: &Connection, reader: &Reader) -> Result<i64> {
@@ -150,6 +201,16 @@ fn compact_stamp(now: &str) -> String {
     now.chars().filter(char::is_ascii_digit).collect()
 }
 
+pub fn group_peek(
+    conn: &Connection,
+    embedder: Option<&dyn Embedder>,
+    reader: &Reader,
+    limit: usize,
+    max_distance: Option<f32>,
+) -> Result<GroupPull> {
+    select_group(conn, embedder, None, reader, None, limit, max_distance)
+}
+
 pub fn group_pull(
     conn: &Connection,
     embedder: Option<&dyn Embedder>,
@@ -158,7 +219,15 @@ pub fn group_pull(
     limit: usize,
     max_distance: Option<f32>,
 ) -> Result<GroupPull> {
-    group_pull_with(conn, embedder, None, reader, caller, limit, max_distance)
+    select_group(
+        conn,
+        embedder,
+        None,
+        reader,
+        Some(caller),
+        limit,
+        max_distance,
+    )
 }
 
 pub(crate) fn group_pull_with(
@@ -170,11 +239,45 @@ pub(crate) fn group_pull_with(
     limit: usize,
     max_distance: Option<f32>,
 ) -> Result<GroupPull> {
+    select_group(
+        conn,
+        embedder,
+        embedder_error,
+        reader,
+        Some(caller),
+        limit,
+        max_distance,
+    )
+}
+
+fn select_group(
+    conn: &Connection,
+    embedder: Option<&dyn Embedder>,
+    embedder_error: Option<&str>,
+    reader: &Reader,
+    caller: Option<&Pen>,
+    limit: usize,
+    max_distance: Option<f32>,
+) -> Result<GroupPull> {
     let limit = limit.clamp(1, MAX_GROUP_LIMIT);
-    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let tx = rusqlite::Transaction::new_unchecked(
+        conn,
+        if caller.is_some() {
+            rusqlite::TransactionBehavior::Immediate
+        } else {
+            rusqlite::TransactionBehavior::Deferred
+        },
+    )?;
     let now = clock::now(&tx)?;
-    recover_stale(&tx, &now)?;
-    sweep_expired(&tx, &now)?;
+    if caller.is_some() {
+        recover_stale(&tx, &now)?;
+        sweep_expired(&tx, &now)?;
+    }
+    let (stale_claims, expired) = if caller.is_none() {
+        recovery_counts(&tx, reader, &now)?
+    } else {
+        (0, 0)
+    };
     let hold = seed_hold_secs(&tx, reader)?;
     let offset = format!("-{hold} seconds");
     let cutoff: String = tx.query_row("SELECT datetime(?1, ?2)", params![now, offset], |r| {
@@ -202,6 +305,8 @@ pub(crate) fn group_pull_with(
         return Ok(GroupPull {
             group_id: None,
             items: Vec::new(),
+            stale_claims,
+            expired,
             lexical_error: None,
             semantic_error: None,
         });
@@ -389,25 +494,32 @@ pub(crate) fn group_pull_with(
             score: lex_hits.get(&id).copied(),
         });
     }
-    let group_id = format!("stg-{}-{}", seed.id, compact_stamp(&now));
-    for item in &items {
-        let changed = tx.execute(
-            "UPDATE short_term
-                SET status = 'grouped', claimed_at = ?1, claimed_by = ?2, group_id = ?3
-              WHERE id = ?4 AND status = 'pending' AND claimed_at IS NULL AND claimed_by IS NULL",
-            params![now, caller.as_str(), group_id, item.id],
-        )?;
-        if changed != 1 {
-            return Err(Error::Invalid(format!(
-                "short-term item {} changed while grouping; nothing was grouped",
-                item.id
-            )));
+    let group_id = if let Some(caller) = caller {
+        let group_id = format!("stg-{}-{}", seed.id, compact_stamp(&now));
+        for item in &items {
+            let changed = tx.execute(
+                "UPDATE short_term
+                    SET status = 'grouped', claimed_at = ?1, claimed_by = ?2, group_id = ?3
+                  WHERE id = ?4 AND status = 'pending' AND claimed_at IS NULL AND claimed_by IS NULL",
+                params![now, caller.as_str(), group_id, item.id],
+            )?;
+            if changed != 1 {
+                return Err(Error::Invalid(format!(
+                    "short-term item {} changed while grouping; nothing was grouped",
+                    item.id
+                )));
+            }
         }
-    }
+        Some(group_id)
+    } else {
+        None
+    };
     tx.commit()?;
     Ok(GroupPull {
-        group_id: Some(group_id),
+        group_id,
         items,
+        stale_claims,
+        expired,
         lexical_error,
         semantic_error,
     })

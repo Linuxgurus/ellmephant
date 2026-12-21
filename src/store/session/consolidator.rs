@@ -13,6 +13,13 @@ impl Session {
         consolidator::claim(&self.conn, caller)
     }
 
+    pub fn short_term_group_peek(&self, limit: usize) -> Result<GroupPull> {
+        let max_distance = self.default_max_distance();
+        self.encoder.with_optional(|embedder, _embedder_error| {
+            consolidator::group_peek(&self.conn, embedder, &self.reader, limit, max_distance)
+        })
+    }
+
     pub fn short_term_group_pull(&self, caller: &Pen, limit: usize) -> Result<GroupPull> {
         let max_distance = self.default_max_distance();
         let reader = Reader::pen(caller)

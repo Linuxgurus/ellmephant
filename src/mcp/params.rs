@@ -1715,11 +1715,22 @@ seed), pull its pending queue neighbours via lexical `short_term_fts` terms and,
 `status = grouped`, `group_id = stg-<seed id>-<UTC YYYYMMDDHHMMSS>`, `claimed_at = now`, \
 `claimed_by = <proven pen>` in ONE IMMEDIATE transaction. Already claimed/grouped, expired, hidden \
 and `kind = forget` rows are never pulled; the seed always joins alone if no neighbour matches. \
-Returns `{group_id, items, lexical_error, semantic_error}`; `lexical_error` and `semantic_error` \
-are separate fields so \"no neighbours\" and \"lookup failed\" are distinguishable. An empty group \
+Returns `{group_id, items, stale_claims, expired, lexical_error, semantic_error}` (counts are 0 after \
+the pull's recovery/sweep); `lexical_error` and `semantic_error` are separate fields so \"no neighbours\" and \"lookup failed\" are distinguishable. An empty group \
 (no eligible seed) is not an error. Order: `short_term_group_pull` → write memory via \
 `memory_upsert`/`memory_fold` with `origin = \"short_term:<id>\"` → `short_term_receipt` per item. \
 Store verb only: no model/key/prompt/schedule.";
+
+pub(super) const SHORT_TERM_GROUP_PEEK_DESCRIPTION: &str = "\
+READ-ONLY gate for the consolidator script: look for ONE due consolidation group exactly as \
+`short_term_group_pull` would pick it (oldest visible pending `kind = remember` seed past the hold, \
+plus same-`about` / lexical / close-semantic pending neighbours; max_distance is the session \
+default) WITHOUT claiming, recovering, sweeping or changing any row. Returns `{group_id: null, \
+items, stale_claims, expired, lexical_error, semantic_error}`: `items` is empty when no seed is due, \
+while `stale_claims` counts grouped un-filed claims older than the claim hold and `expired` counts \
+expired pending/grouped items — a pull would recover/sweep them. Used by a cheap every-minute gate \
+to decide whether an LLM worker should be woken (items non-empty OR stale_claims>0 OR expired>0); \
+the worker then calls `short_term_group_pull` to recover/sweep, claim and process the group(s).";
 
 pub(super) const SHORT_TERM_GROUP_DESCRIPTION: &str = "\
 Read one short-term consolidation group by `group_id`, visible-scoped and oldest first (`id ASC`), \

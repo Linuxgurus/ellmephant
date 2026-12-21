@@ -81,6 +81,55 @@ pub async fn short_term_group_pull(
     )
 }
 
+pub async fn short_term_group_peek(
+    server: Server,
+    caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+) -> ApiResult<Response> {
+    let params = Params::parse(raw.as_deref());
+    let json = params.json();
+    let limit = params
+        .parse_as::<usize>("limit")
+        .map_err(|msg| ApiError::bad(json, msg))?
+        .unwrap_or(store::consolidator::DEFAULT_GROUP_LIMIT)
+        .clamp(1, store::consolidator::MAX_GROUP_LIMIT);
+    let reader = reader_from(&caller);
+    let out = server
+        .with_read("short_term_group_peek", reader, move |s| {
+            s.short_term_group_peek(limit)
+        })
+        .await
+        .map_err(|e| ApiError::store(json, e))?;
+    present(
+        StatusCode::OK,
+        json,
+        &report(
+            out,
+            |out| json_ok(serde_json::to_value(out).unwrap_or_default()),
+            |out| {
+                let mut text = format!(
+                    "short-term due group preview — {} item(s)\n",
+                    out.items.len()
+                );
+                for item in &out.items {
+                    let via = item.via.as_deref().unwrap_or("seed");
+                    text.push_str(&format!(
+                        "  #{} [{}] {}  {}\n",
+                        item.id, via, item.pen, item.information
+                    ));
+                }
+                if let Some(err) = &out.lexical_error {
+                    text.push_str(&format!("  lexical_error: {err}\n"));
+                }
+                if let Some(err) = &out.semantic_error {
+                    text.push_str(&format!("  semantic_error: {err}\n"));
+                }
+                text
+            },
+        ),
+    )
+}
+
 pub async fn short_term_group(
     server: Server,
     caller: crate::identity::Caller,

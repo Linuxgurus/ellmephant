@@ -46,7 +46,7 @@ pub(crate) fn sizes(text: &str) -> serde_json::Value {
     })
 }
 
-pub(crate) fn record_decision(
+pub(crate) fn record_rewrite_decision(
     conn: &Connection,
     summary: &str,
     detail: &serde_json::Value,
@@ -275,7 +275,7 @@ pub fn split(
         "after_chars": after_chars,
         "outcome": "ok",
     });
-    let record_id = record_decision(
+    let record_id = record_rewrite_decision(
         &tx,
         &format!("split into {} part(s)", keys.len()),
         &detail,
@@ -361,7 +361,7 @@ pub fn rebalance(
         "after_chars": after_chars,
         "outcome": "ok",
     });
-    let record_id = record_decision(
+    let record_id = record_rewrite_decision(
         &tx,
         &format!("rebalance: moved {} line(s)", moved.lines().count()),
         &detail,

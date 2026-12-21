@@ -479,7 +479,7 @@ pub fn merge_into(
         "after_chars": into_after.chars().count(),
         "outcome": "ok",
     });
-    crate::store::consolidator::record_decision(
+    crate::store::consolidator::record_rewrite_decision(
         &tx,
         &format!(
             "merge: integrated {} line(s), rewrote {} body/bodies",
@@ -612,7 +612,7 @@ pub fn fold_into(
         "after_chars": body.chars().count(),
         "outcome": "ok",
     });
-    crate::store::consolidator::record_decision(
+    crate::store::consolidator::record_rewrite_decision(
         &tx,
         &format!("fold: integrated {} line(s)", integrated.len()),
         &detail,

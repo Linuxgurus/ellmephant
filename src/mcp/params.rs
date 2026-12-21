@@ -24,7 +24,8 @@ The scope test: state the scope in one phrase (\"why the word recess\"). If it c
 a topic (`recess`, `hygiene-hygiene`), it is a page — split it by the questions it answers. One \
 tight scope per memory — closely clustered facts, one per line; never a misc/gotchas bucket. A \
 second subject is a second memory linked with `[[…]]`; do not append over time to the same row, \
-because that is how a scope grows with the calendar. Keys are UNDATED addresses — put dates in \
+because that is how a scope grows with the calendar. Name the key for the CLAIM it states, not the broad subject (`a-memory-is-a-nugget-not-a-ledger`, \
+not `recess`) — the subject is the graph. Keys are UNDATED addresses — put dates in \
 `body` or `source`; a date in a NEW key is refused. WRITE in smart-caveman. Before saving, check: \
 self-contained · cohesive · hard-won · linked. Trim junk on edit; never add a second subject. Merge \
 redundant memories of the same scope by hand: weaker is folded into stronger and `memory_delete` \
@@ -197,7 +198,7 @@ pub struct HistoryEraseParams {
 #[serde(deny_unknown_fields)]
 pub struct UpsertParams {
     #[serde(default)]
-    #[schemars(description = "Stable slug. Reuse patches that memory; a new key is created.")]
+    #[schemars(description = "Stable slug naming the CLAIM (what the row says), not the broad subject — a subject is a set of linked memories. Reuse patches that memory; a new key is created.")]
     pub key: Option<String>,
     #[serde(default)]
     #[schemars(description = "One sharp line. Omit to keep the stored one; never empty.")]

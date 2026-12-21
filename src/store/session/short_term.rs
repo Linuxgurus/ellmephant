@@ -60,4 +60,8 @@ impl Session {
     pub fn forget(&self, information: &str, pen: &Pen) -> Result<short_term::ForgetQueued> {
         short_term::forget(&self.conn, information, pen)
     }
+
+    pub fn short_term_report(&self, days: i64, sample_limit: usize) -> Result<short_term::Report> {
+        short_term::report(&self.conn, &self.reader, days, sample_limit)
+    }
 }

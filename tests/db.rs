@@ -58,17 +58,19 @@ fn drop_sent_under(conn: &Connection) {
     // 0052 adds `from_record` and its index; older fixtures drop both.
     let _ = conn.execute("DROP INDEX IF EXISTS memory_from_record", []);
     let _ = conn.execute("ALTER TABLE memory DROP COLUMN from_record", []);
-    let _ = conn.execute("DROP INDEX IF EXISTS short_term_discard_relearn", []);
-    let _ = conn.execute(
-        "ALTER TABLE short_term_discard DROP COLUMN relearn_count",
-        [],
-    );
-    let _ = conn.execute(
-        "ALTER TABLE short_term_discard DROP COLUMN last_relearned_at",
-        [],
-    );
-    let _ = conn.execute("ALTER TABLE short_term DROP COLUMN target_hash", []);
-    let _ = conn.execute("ALTER TABLE short_term_discard DROP COLUMN target_hash", []);
+    // 0054-0058 add the short_term family; older fixtures drop the whole
+    // family (DROP TABLE takes its triggers and FTS shadow tables with it).
+    for table in [
+        "short_term_relearn",
+        "short_term_refusal",
+        "short_term_vec",
+        "short_term_discard_fts",
+        "short_term_fts",
+        "short_term_discard",
+        "short_term",
+    ] {
+        let _ = conn.execute(&format!("DROP TABLE IF EXISTS {table}"), []);
+    }
 }
 
 #[test]

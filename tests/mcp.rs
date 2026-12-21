@@ -1667,6 +1667,83 @@ async fn an_audit_read_returns_the_body_and_counts_no_visit() {
 }
 
 #[tokio::test]
+async fn memory_get_reads_several_keys_in_order_with_per_key_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = MemoryServer::new(session(dir.path())).with_identity("tester");
+
+    let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+    let _handle = tokio::spawn(async move {
+        server
+            .serve(server_io)
+            .await
+            .expect("serve")
+            .waiting()
+            .await
+            .expect("wait");
+    });
+    let client = ().serve(client_io).await.expect("client handshake");
+
+    for (key, body) in [("alpha", "first fact"), ("beta", "second fact")] {
+        call(
+            &client,
+            "memory_upsert",
+            serde_json::json!({ "key": key, "title": key, "body": body }),
+        )
+        .await;
+    }
+    settle(dir.path());
+
+    let batch = call(
+        &client,
+        "memory_get",
+        serde_json::json!({ "keys": ["beta", "missing", "alpha"] }),
+    )
+    .await;
+    assert!(!batch.is_error.unwrap_or(false), "{}", text(&batch));
+    let rows: serde_json::Value = serde_json::from_str(&text(&batch)).expect("json");
+    let rows = rows.as_array().expect("batch is an array");
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["key"], serde_json::json!("beta"));
+    assert_eq!(rows[0]["body"], serde_json::json!("second fact"));
+    assert_eq!(rows[0]["visits"], serde_json::json!(1));
+    assert_eq!(rows[1]["key"], serde_json::json!("missing"));
+    assert!(
+        rows[1]["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no such memory"),
+        "{}",
+        text(&batch)
+    );
+    assert_eq!(rows[2]["key"], serde_json::json!("alpha"));
+    assert_eq!(rows[2]["body"], serde_json::json!("first fact"));
+
+    let audit = call(
+        &client,
+        "memory_get",
+        serde_json::json!({ "key": ["alpha", "beta"], "audit": true }),
+    )
+    .await;
+    assert!(!audit.is_error.unwrap_or(false), "{}", text(&audit));
+    let rows: serde_json::Value = serde_json::from_str(&text(&audit)).expect("json");
+    let rows = rows.as_array().expect("batch is an array");
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row["visits"], serde_json::json!(1));
+    }
+
+    let empty = call(&client, "memory_get", serde_json::json!({ "keys": [] })).await;
+    assert!(empty.is_error.unwrap_or(false), "{}", text(&empty));
+
+    let single = call(&client, "memory_get", serde_json::json!({ "key": "alpha" })).await;
+    assert!(!single.is_error.unwrap_or(false), "{}", text(&single));
+    let single: serde_json::Value = serde_json::from_str(&text(&single)).expect("json");
+    assert_eq!(single["key"], serde_json::json!("alpha"));
+    assert_eq!(single["visits"], serde_json::json!(2));
+    assert!(single.is_object(), "one key still returns one object");
+}
+
+#[tokio::test]
 async fn record_shelf_round_trips_over_the_transport() {
     let dir = tempfile::tempdir().unwrap();
     let server = MemoryServer::new(session(dir.path())).with_identity("tester");

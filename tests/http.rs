@@ -2195,6 +2195,73 @@ async fn whois_answers_on_both_doors() {
 }
 
 #[tokio::test]
+async fn the_pen_authority_audit_and_freeze_round_trip_on_the_doors() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let watch = Arc::new(LockWatch::new());
+    let shared = Arc::new(Mutex::new(session(dir.path())));
+    let mcp = MemoryServer::with_watch(Arc::clone(&shared), Arc::clone(&watch));
+    let state = HttpState::new(
+        Paths::from_root(dir.path()),
+        Config::default(),
+        Arc::clone(&watch),
+        Instant::now(),
+    )
+    .with_write_token(Some("tok".into()));
+    let app = http_router(
+        MemoryServer::with_watch(Arc::clone(&shared), Arc::clone(&watch)),
+        "127.0.0.1",
+        state,
+    );
+    let service = mcp_peer(mcp).await;
+
+    tool(
+        service.peer(),
+        "memory_upsert",
+        json!({ "key": "mine", "title": "Mine", "body": "the facts" }),
+    )
+    .await;
+    let audit = tool(service.peer(), "who_can", json!({ "key": "mine" })).await;
+    let audit: serde_json::Value = serde_json::from_str(&audit).unwrap();
+    assert_eq!(audit["owner"], json!("tester"), "{audit}");
+    assert_eq!(audit["commons"], json!(false), "{audit}");
+    let writers: Vec<&str> = audit["writers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(writers, vec!["estate", "tester"], "{audit}");
+
+    let frozen = tool(service.peer(), "pen_freeze", json!({ "pen": "tester" })).await;
+    assert!(frozen.contains("frozen_at"), "{frozen}");
+    let refused = tool(
+        service.peer(),
+        "memory_upsert",
+        json!({ "key": "mine", "title": "Mine", "body": "changed" }),
+    )
+    .await;
+    assert!(refused.contains("frozen"), "{refused}");
+    let read = tool(service.peer(), "memory_get", json!({ "key": "mine" })).await;
+    assert!(read.contains("the facts"), "reads still work: {read}");
+
+    let (status, body, _) = get(&app, "/who_can?key=mine&format=json").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let over_http: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(over_http["writers"], json!(["estate"]), "{body}");
+
+    let unfrozen = tool(service.peer(), "pen_unfreeze", json!({ "pen": "tester" })).await;
+    assert!(unfrozen.contains("unfrozen"), "{unfrozen}");
+    let written = tool(
+        service.peer(),
+        "memory_upsert",
+        json!({ "key": "mine", "title": "Mine", "body": "changed" }),
+    )
+    .await;
+    assert!(written.contains("\"status\":\"updated\""), "{written}");
+}
+
+#[tokio::test]
 async fn pen_mint_creates_a_child_under_the_caller() {
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();

@@ -85,11 +85,23 @@ pub fn rotate(paths: &Paths, cfg: &Config, name: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn declare(paths: &Paths, cfg: &Config, name: &str, namespace: &str, id: &str) -> Result<()> {
+    paths.ensure()?;
+    let conn = db::open_with(paths, cfg)?;
+    let pen = Pen::new(name)?;
+    let declared = store::declare_external_id(&conn, &pen, namespace, id)?;
+    println!(
+        "  declared  {name}: {} `{}` (declared {}, not proven)",
+        declared.namespace, declared.name, declared.declared
+    );
+    Ok(())
+}
+
 pub fn tree(paths: &Paths, cfg: &Config) -> Result<()> {
     paths.ensure()?;
     let conn = db::open_with(paths, cfg)?;
     let mut stmt = conn.prepare(
-        "SELECT p.name, coalesce(q.name, ''), coalesce(p.ceased_at, '')
+        "SELECT p.name, coalesce(q.name, ''), coalesce(p.ceased_at, ''), coalesce(p.frozen_at, '')
            FROM pen p LEFT JOIN pen q ON q.id = p.parent_id
           ORDER BY p.name COLLATE NOCASE",
     )?;
@@ -98,17 +110,23 @@ pub fn tree(paths: &Paths, cfg: &Config) -> Result<()> {
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
             r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
         ))
     })?;
     let mut roots = 0;
     for row in rows {
-        let (name, parent, ceased) = row?;
-        let tomb = if ceased.is_empty() { "" } else { "  (retired)" };
+        let (name, parent, ceased, frozen) = row?;
+        let mut marks = String::new();
+        if !ceased.is_empty() {
+            marks.push_str("  (retired)");
+        } else if !frozen.is_empty() {
+            marks.push_str("  (frozen)");
+        }
         if parent.is_empty() {
             roots += 1;
-            println!("  {name:<12} (root){tomb}");
+            println!("  {name:<12} (root){marks}");
         } else {
-            println!("  {name:<12} ← {parent}{tomb}");
+            println!("  {name:<12} ← {parent}{marks}");
         }
     }
     println!("{roots} root(s) — one root is the invariant");

@@ -43,6 +43,7 @@ pub mod visibility;
 
 mod fork;
 mod memory;
+mod pen_authority;
 mod pen_life;
 mod telemetry;
 mod write;
@@ -54,6 +55,10 @@ use crate::names::{Audience, Key, Pen};
 pub use delete::delete;
 pub use fork::{Seeded, load_tree_at_boot, seed_parent, set_parent};
 pub use memory::{Summary, Unowned, all, get, get_by_id, keys, summaries, unowned};
+pub use pen_authority::{
+    ExternalId, Frozen, WhoCan, declare_external_id, ensure_writable, external_ids, freeze,
+    is_frozen, unfreeze, who_can,
+};
 pub use pen_life::{
     History, Minted, PenEvent, RetirePreview, Rows, Whois, adopt, assign, disclaim,
     ensure_name_uniqueness, may_act_as, mint, pen_events, retire, retire_preview, transfer, whois,

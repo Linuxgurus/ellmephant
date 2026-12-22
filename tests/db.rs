@@ -231,6 +231,8 @@ fn a_v4_store_gains_the_project_tables_on_open() {
     conn.execute("ALTER TABLE memory DROP COLUMN edited_by", [])
         .unwrap();
     conn.execute("DROP TABLE IF EXISTS config", []).unwrap();
+    conn.execute("DROP TABLE IF EXISTS pen_external_id", [])
+        .unwrap();
     conn.execute("DROP TABLE pen", []).unwrap();
     conn.execute("DROP TABLE IF EXISTS active_sudo", [])
         .unwrap();
@@ -345,6 +347,8 @@ fn a_v5_store_gets_bare_keys_and_typed_edges() {
     )
     .unwrap();
     drop_sent_under(&conn);
+    conn.execute("DROP TABLE IF EXISTS pen_external_id", [])
+        .unwrap();
     conn.pragma_update(None, "user_version", 5).unwrap();
     conn.execute("DROP TABLE encode_queue", []).unwrap();
     conn.execute("DROP TABLE memory_version", []).unwrap();
@@ -524,6 +528,8 @@ fn a_v20_store_gains_the_pen_registry_on_open() {
     )
     .unwrap();
     drop_sent_under(&conn);
+    conn.execute("DROP TABLE IF EXISTS pen_external_id", [])
+        .unwrap();
     conn.execute("PRAGMA user_version = 20", []).unwrap();
     drop(conn);
 
@@ -623,6 +629,12 @@ fn a_ghost_pen_called_anonymous_is_repaired_not_preserved() {
     )
     .unwrap();
     drop_sent_under(&conn);
+    conn.execute("DROP TABLE IF EXISTS pen_external_id", [])
+        .unwrap();
+    conn.execute("ALTER TABLE pen DROP COLUMN frozen_by", [])
+        .unwrap();
+    conn.execute("ALTER TABLE pen DROP COLUMN frozen_at", [])
+        .unwrap();
     conn.pragma_update(None, "user_version", 24).unwrap();
     drop(conn);
 

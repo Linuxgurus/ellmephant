@@ -112,6 +112,10 @@ Consequences worth knowing before you write one:
 - **An ancestor may no longer publish what it cannot read.** `publish=true` releases a private row to
   the commons; releasing words you have never seen is a leak with extra steps, so it is refused unless
   the audience includes you.
+- **Recall semantics under ancestry are stated, not inferred.** Ancestry grants write reach and a
+  `subtree:` share reaches down the branch; it does **not** let a parent read a `pen:<child>` row.
+  The answer to "does a parent's read reach a child's private row?" is no by default. A row that an
+  ancestor should read is addressed with `subtree:<ancestor>` or names the ancestor beside the child.
 
 ### The root still sees everything
 
@@ -123,3 +127,23 @@ anyone the estate asks"*, not *"private"*.
 Nothing here is encryption. The row is plaintext in the file, in the snapshot and in the off-cluster
 copy, and it is embedded in a shared vector index: the tier protects against another **agent using the
 tools**, and against nothing else.
+
+## Freezing a pen
+
+`pen_freeze` (MCP) / `POST /pen/freeze` stops a pen writing while its rows still answer every reader
+they did before. It is reversible and distinct from `retire`: the credential and the rows remain, and
+`pen_unfreeze` restores writes. The caller may freeze itself or one of its descendants; `whois`
+reports `frozen_at` and `frozen_by`. `who_can` audits one memory row and lists the live pens that may
+write it, with frozen pens excluded.
+
+## Declared external names
+
+A pen's names in other systems are **declared, not proven**. Provisioning records them in
+`pen_external_id`, unique per `(namespace, name)` so one external account cannot name two pens:
+
+```console
+$ ellmephant pen declare james forge:git.vn.linuxguru.net jblack
+```
+
+`whois` reports these under `identities`. There is no runtime verb: a pen that could name another's
+forge account could mis-attribute work in every tool that consumes the mapping.

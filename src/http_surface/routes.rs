@@ -16,6 +16,21 @@ pub const ROUTES: &[Route] = &[
         tool: "whois",
     },
     Route {
+        method: "GET",
+        path: "/who_can",
+        tool: "who_can",
+    },
+    Route {
+        method: "POST",
+        path: "/pen/freeze",
+        tool: "pen_freeze",
+    },
+    Route {
+        method: "POST",
+        path: "/pen/unfreeze",
+        tool: "pen_unfreeze",
+    },
+    Route {
         method: "POST",
         path: "/pen/mint",
         tool: "pen_mint",

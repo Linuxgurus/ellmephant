@@ -47,7 +47,7 @@ impl MemoryServer {
 
     #[tool(
         name = "whois",
-        description = "Look up one pen and its relationship to the pen asking. Returns `name`, `kind` (`self`/`finger`), `parent`, `created`, `ceased` (the tombstone of a retired pen), `owns` (how many rows it answers for) and `relation` — a walk in single letters from YOU to it: `ME` for yourself, `P` parent, `PP` grandparent, `C` child, `S` sibling, `PS` uncle, `SC` nephew, `PSC` cousin, with an English word in quotes only where English is exact. `relation: null` means no common root. A name is an address, never a permission; this is what the address is attached to.",
+        description = "Look up one pen and its relationship to the pen asking. Returns `name`, `kind` (`self`/`finger`), `parent`, `created`, `ceased` (the tombstone of a retired pen), `frozen_at`/`frozen_by`, `identities` (declared external names), `owns` (how many rows it answers for) and `relation` — a walk in single letters from YOU to it: `ME` for yourself, `P` parent, `PP` grandparent, `C` child, `S` sibling, `PS` uncle, `SC` nephew, `PSC` cousin, with an English word in quotes only where English is exact. `relation: null` means no common root. A name is an address, never a permission; this is what the address is attached to.",
         annotations(
             title = "Who is this pen",
             read_only_hint = true,
@@ -68,6 +68,83 @@ impl MemoryServer {
         let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let facts = self
             .with_read("whois", reader, move |s| s.whois(&viewer, &lookup))
+            .await?;
+        Ok(json_ok(
+            serde_json::to_value(&facts).map_err(|e| e.to_string())?,
+        ))
+    }
+
+    #[tool(
+        name = "pen_freeze",
+        description = "Freeze a pen: it can no longer write, while its rows still answer every reader they did before. The caller may freeze itself or a descendant. Freezing is distinct from retirement: the credential and the rows remain, an ancestor can unfreeze it, and reads are unaffected. Use this for containment before a terminal retire.",
+        annotations(
+            title = "Freeze a pen",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn pen_freeze(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<FreezeParams>,
+    ) -> std::result::Result<String, String> {
+        let caller = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
+        let target = crate::names::Pen::new(&p.pen).map_err(|e| e.to_string())?;
+        let frozen = self
+            .with_store("pen_freeze", move |s| s.freeze(&caller, &target))
+            .await?;
+        Ok(json_ok(
+            serde_json::to_value(&frozen).map_err(|e| e.to_string())?,
+        ))
+    }
+
+    #[tool(
+        name = "pen_unfreeze",
+        description = "Unfreeze a frozen pen: it may write again. The caller may unfreeze itself or a descendant. Refused for a retired pen, which is terminal.",
+        annotations(
+            title = "Unfreeze a pen",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn pen_unfreeze(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<FreezeParams>,
+    ) -> std::result::Result<String, String> {
+        let caller = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
+        let target = crate::names::Pen::new(&p.pen).map_err(|e| e.to_string())?;
+        let for_store = target.clone();
+        self.with_store("pen_unfreeze", move |s| s.unfreeze(&caller, &for_store))
+            .await?;
+        Ok(json_ok(
+            serde_json::json!({ "pen": target, "status": "unfrozen" }),
+        ))
+    }
+
+    #[tool(
+        name = "who_can",
+        description = "Audit which pens may currently write one memory row: its owner, ancestors, and holders of a live borrowed authority, with frozen pens excluded. Returns `key`, `owner` (or null for the commons), `commons`, and `writers` sorted by name. Read-only.",
+        annotations(
+            title = "Who can write this row",
+            read_only_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn who_can(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<WhoCanParams>,
+    ) -> std::result::Result<String, String> {
+        let key = crate::names::Key::new(&p.key).map_err(|e| e.to_string())?;
+        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
+        let facts = self
+            .with_read("who_can", reader, move |s| s.who_can(&key))
             .await?;
         Ok(json_ok(
             serde_json::to_value(&facts).map_err(|e| e.to_string())?,

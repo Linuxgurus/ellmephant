@@ -313,6 +313,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0062_config_granted_by.sql"),
         "config: durable granted_by grantor, NULL for legacy rows (#276)",
     ),
+    (
+        63,
+        include_str!("../../migrations/0063_pen_authority.sql"),
+        "pen freeze and declared external identities (#109/#131)",
+    ),
 ];
 
 /// The SQL a new store will run is checked in twice: once as the file `include_str!` reads, and

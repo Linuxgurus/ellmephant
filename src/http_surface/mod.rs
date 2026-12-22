@@ -153,6 +153,7 @@ struct FrontMatter {
     private: Option<bool>,
     audience: Option<String>,
     keep_until: Option<String>,
+    recheck_by: Option<String>,
     from_record: Option<i64>,
     force: Option<bool>,
     body: String,
@@ -197,6 +198,7 @@ fn front_matter(text: &str) -> Result<FrontMatter, String> {
             }
             "Audience" => out.audience = Some(value.to_string()),
             "Keep-Until" => out.keep_until = Some(value.to_string()),
+            "Recheck-By" => out.recheck_by = Some(value.to_string()),
             "From-Record" => {
                 out.from_record =
                     Some(value.parse::<i64>().map_err(|_| {
@@ -249,6 +251,7 @@ fn memory_patch_text(text: &str) -> Result<(store::Patch, Option<String>), Strin
             audience,
             keep_until: fm.keep_until,
             from_record: fm.from_record,
+            recheck_by: fm.recheck_by,
             version_note: fm.version_note,
             expected_version: None,
             force: fm.force.unwrap_or(false),
@@ -271,6 +274,8 @@ struct MemoryJson {
     private: Option<bool>,
     audience: Option<String>,
     keep_until: Option<String>,
+    #[serde(default)]
+    recheck_by: Option<String>,
     from_record: Option<i64>,
     expected_version: Option<i64>,
     force: Option<bool>,
@@ -297,6 +302,7 @@ fn memory_patch_json(bytes: &[u8]) -> Result<(store::Patch, Option<String>), Str
             audience,
             keep_until: m.keep_until,
             from_record: m.from_record,
+            recheck_by: m.recheck_by,
             version_note: m.version_note,
             expected_version: m.expected_version,
             force: m.force.unwrap_or(false),
@@ -317,6 +323,8 @@ struct ProjectJson {
     preload: Option<Vec<String>>,
     start_date: Option<String>,
     end_date: Option<String>,
+    #[serde(default)]
+    recheck_by: Option<String>,
 }
 
 impl ProjectJson {
@@ -332,6 +340,7 @@ impl ProjectJson {
             preload: self.preload,
             start_date: self.start_date,
             end_date: self.end_date,
+            recheck_by: self.recheck_by,
         }
     }
 }
@@ -354,6 +363,7 @@ fn project_patch_text(text: &str) -> Result<project::Patch, String> {
         preload: None,
         start_date: None,
         end_date: None,
+        recheck_by: fm.recheck_by,
     })
 }
 
@@ -608,6 +618,8 @@ mod config;
 pub use config::*;
 mod claim;
 pub use claim::*;
+mod consistency;
+pub use consistency::*;
 mod write;
 pub use write::*;
 mod boot;

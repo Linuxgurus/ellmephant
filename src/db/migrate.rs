@@ -315,7 +315,12 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
     ),
     (
         63,
-        include_str!("../../migrations/0063_pen_authority.sql"),
+        include_str!("../../migrations/0063_consistency.sql"),
+        "consistency: recheck_by on memory/project, edge author/time on memory_link",
+    ),
+    (
+        64,
+        include_str!("../../migrations/0064_pen_authority.sql"),
         "pen freeze and declared external identities (#109/#131)",
     ),
 ];

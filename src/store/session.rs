@@ -13,6 +13,7 @@ use crate::store::{self, Memory, claim, encode, links, maintain, project};
 
 mod channel;
 mod config;
+mod consistency;
 mod consolidator;
 mod encode_batch;
 mod history;

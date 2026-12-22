@@ -63,6 +63,8 @@ pub struct Project {
     pub start_date: String,
     #[serde(default)]
     pub end_date: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recheck_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -176,6 +178,13 @@ pub fn upsert(conn: &Connection, p: &Project, preload: Option<&[String]>) -> Res
     let owner = encode_owners(&p.owner)?;
     let start_date = date_field(&p.start_date, "start_date")?;
     let end_date = date_field(&p.end_date, "end_date")?;
+    let recheck_by = match p.recheck_by.as_deref() {
+        Some(raw) => {
+            let value = crate::store::consistency::normalize_recheck(raw)?;
+            (!value.is_empty()).then_some(value)
+        }
+        None => None,
+    };
     let ended = ENDED_STATUSES.contains(&status.as_str());
     if !end_date.is_empty() && !ended {
         return Err(Error::Project(format!(
@@ -187,14 +196,15 @@ pub fn upsert(conn: &Connection, p: &Project, preload: Option<&[String]>) -> Res
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "INSERT INTO project (key, title, goal, state, status, owner, tags, created, updated,
-                              start_date, end_date)
+                              start_date, end_date, recheck_by)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
                  COALESCE(NULLIF(?8, ''), datetime('now')),
                  COALESCE(NULLIF(?9, ''), datetime('now')),
                  CASE WHEN ?10 <> '' THEN ?10
                       WHEN ?5 <> 'todo' THEN datetime('now')
                       ELSE '' END,
-                 CASE WHEN ?12 THEN COALESCE(NULLIF(?11, ''), datetime('now')) ELSE '' END)
+                 CASE WHEN ?12 THEN COALESCE(NULLIF(?11, ''), datetime('now')) ELSE '' END,
+                 ?13)
          ON CONFLICT(key) DO UPDATE SET
              title = excluded.title,
              goal = excluded.goal,
@@ -210,7 +220,8 @@ pub fn upsert(conn: &Connection, p: &Project, preload: Option<&[String]>) -> Res
              end_date = CASE WHEN ?12
                              THEN COALESCE(NULLIF(?11, ''), NULLIF(project.end_date, ''),
                                            datetime('now'))
-                             ELSE '' END",
+                             ELSE '' END,
+             recheck_by = excluded.recheck_by",
         params![
             key,
             p.title,
@@ -224,6 +235,7 @@ pub fn upsert(conn: &Connection, p: &Project, preload: Option<&[String]>) -> Res
             start_date,
             end_date,
             ended,
+            recheck_by,
         ],
     )?;
     if let Some(keys) = preload {
@@ -308,6 +320,7 @@ pub struct Patch {
     pub preload: Option<Vec<String>>,
     pub start_date: Option<String>,
     pub end_date: Option<String>,
+    pub recheck_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -371,8 +384,14 @@ fn merged_with(existing: Option<&Project>, key: &str, patch: &Patch) -> Result<P
             owner: patch.owner.clone().unwrap_or_default(),
             tags: patch.tags.clone().unwrap_or_default(),
             start_date: patch.start_date.clone().unwrap_or_default(),
+            recheck_by: patch.recheck_by.clone().filter(|v| !v.trim().is_empty()),
             ..Default::default()
         });
+    };
+    let recheck_by = match &patch.recheck_by {
+        Some(value) if value.trim().is_empty() => None,
+        Some(value) => Some(value.clone()),
+        None => old.recheck_by.clone(),
     };
     Ok(Project {
         key: key.to_string(),
@@ -386,6 +405,7 @@ fn merged_with(existing: Option<&Project>, key: &str, patch: &Patch) -> Result<P
             .start_date
             .clone()
             .unwrap_or_else(|| old.start_date.clone()),
+        recheck_by,
         ..Default::default()
     })
 }
@@ -419,8 +439,7 @@ fn settle_status(
     Ok((status, end_date))
 }
 
-const PROJECT_COLUMNS: &str =
-    "key, title, goal, state, status, owner, tags, created, updated, start_date, end_date";
+const PROJECT_COLUMNS: &str = "key, title, goal, state, status, owner, tags, created, updated, start_date, end_date, recheck_by";
 
 fn row_to_project(r: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
     let tags: String = r.get(6)?;
@@ -437,6 +456,7 @@ fn row_to_project(r: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         updated: r.get(8)?,
         start_date: r.get(9)?,
         end_date: r.get(10)?,
+        recheck_by: r.get(11)?,
     })
 }
 
@@ -653,134 +673,4 @@ pub fn open(conn: &Connection) -> Result<Vec<(String, String, String)>> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn normalize_key_strips_markers_and_slugs() {
-        assert_eq!(normalize_key("chronos"), "chronos");
-        assert_eq!(normalize_key(" Chronos "), "chronos");
-        assert_eq!(normalize_key("prj:chronos"), "chronos");
-        assert_eq!(
-            normalize_key("prj-chronos"),
-            "chronos",
-            "the legacy spelling is accepted on input"
-        );
-        assert_eq!(normalize_key("prj sessions"), "prj-sessions");
-        assert_eq!(normalize_key("  Deep Work  "), "deep-work");
-    }
-
-    #[test]
-    fn choice_defaults_and_rejects() {
-        assert_eq!(choice("", STATUSES, "todo", "status").unwrap(), "todo");
-        assert_eq!(
-            choice(" active ", STATUSES, "todo", "status").unwrap(),
-            "active"
-        );
-        let err = choice("nope", STATUSES, "todo", "status").unwrap_err();
-        assert!(format!("{err}").contains("unknown status"), "{err}");
-    }
-
-    #[test]
-    fn hydrate_parses_its_three_levels_and_refuses_junk() {
-        assert_eq!(Hydrate::parse("").unwrap(), Hydrate::None);
-        assert_eq!(Hydrate::parse(" none ").unwrap(), Hydrate::None);
-        assert_eq!(Hydrate::parse("SNIPPET").unwrap(), Hydrate::Snippet);
-        assert_eq!(Hydrate::parse("full").unwrap(), Hydrate::Full);
-        let err = Hydrate::parse("lots").unwrap_err();
-        assert!(format!("{err}").contains("unknown hydrate"), "{err}");
-    }
-
-    #[test]
-    fn preload_codec_keeps_order_and_drops_noise() {
-        let keys = vec![
-            "boot-note".to_string(),
-            "  Chronos Rules ".to_string(),
-            "boot-note".to_string(),
-            String::new(),
-            "   ".to_string(),
-        ];
-        assert_eq!(encode_preload(&keys).unwrap(), "boot-note,chronos-rules");
-        assert_eq!(encode_preload(&[]).unwrap(), "");
-        assert!(
-            encode_preload(&["prj:chronos".to_string()]).is_err(),
-            "a project marker is not a memory key"
-        );
-        assert_eq!(decode_preload(""), Vec::<String>::new());
-        assert_eq!(
-            decode_preload("a,b"),
-            vec!["a".to_string(), "b".to_string()]
-        );
-    }
-
-    #[test]
-    fn owner_codec_keeps_names_free_and_stores_a_canonical_set() {
-        assert_eq!(
-            encode_owners(&["Wile E. Coyote".to_string()]).unwrap(),
-            "Wile E. Coyote"
-        );
-        assert_eq!(
-            encode_owners(&["James".to_string(), "Cline".to_string()]).unwrap(),
-            "Cline,James"
-        );
-        assert_eq!(
-            encode_owners(&["James".to_string(), "james".to_string()]).unwrap(),
-            "James",
-            "one person, one entry"
-        );
-        assert_eq!(
-            encode_owners(&["".to_string(), "  ".to_string()]).unwrap(),
-            ""
-        );
-        assert_eq!(
-            encode_owners(&[]).unwrap(),
-            "",
-            "no owner recorded is an honest answer"
-        );
-        assert_eq!(
-            decode_owners("Cline,James"),
-            vec!["Cline".to_string(), "James".to_string()]
-        );
-        assert!(decode_owners("").is_empty());
-    }
-
-    #[test]
-    fn a_comma_in_an_owner_name_is_refused() {
-        let err = encode_owners(&["Smith, John".to_string()]).unwrap_err();
-        assert!(format!("{err}").contains("comma"), "{err}");
-        assert_eq!(
-            decode_owners("Smith,John"),
-            vec!["Smith".to_string(), "John".to_string()],
-            "the legacy stored form can only read back trimmed -- the fix is to never write it"
-        );
-    }
-
-    #[test]
-    fn iso_dates_are_shape_checked() {
-        assert!(is_iso_date("2026-10-15"));
-        assert!(
-            is_iso_date("2026-10-15 09:30:00"),
-            "the shape datetime('now') writes"
-        );
-        assert!(!is_iso_date("2026-1-5"), "no zero padding, no lexical sort");
-        assert!(!is_iso_date("15/10/2026"));
-        assert!(
-            !is_iso_date("2026-10-15T09:30:00"),
-            "the stored form is the SQL one"
-        );
-        assert!(!is_iso_date("yesterday"));
-        assert!(!is_iso_date(""));
-        assert_eq!(
-            date_field(" 2026-10-15 ", "start_date").unwrap(),
-            "2026-10-15",
-            "trimmed"
-        );
-        assert_eq!(
-            date_field("", "start_date").unwrap(),
-            "",
-            "empty is 'not said'"
-        );
-        let err = date_field("Sept 3", "start_date").unwrap_err();
-        assert!(format!("{err}").contains("ISO date"), "{err}");
-    }
-}
+mod tests;

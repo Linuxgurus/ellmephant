@@ -265,6 +265,11 @@ pub struct UpsertParams {
     pub keep_until: Option<String>,
     #[serde(default)]
     #[schemars(
+        description = "Soft doubt deadline: an ISO date (`YYYY-MM-DD`) or UTC timestamp (`YYYY-MM-DD HH:MM:SS`). Past it the row still reads, marked `recheck_due`, and appears in the due queue. Advisory only — never hides or deletes. Omit to keep the stored date; an empty string clears it."
+    )]
+    pub recheck_by: Option<String>,
+    #[serde(default)]
+    #[schemars(
         description = "The record shelf row (`record.id`) this memory is being PROMOTED from. Must name an existing record at write time or the write is refused. Stored as `from_record`, echoed in the reply, and kept by this row after the record is later pruned. On merge/fold the keeper keeps its own stamp; two stamps are never merged."
     )]
     pub from_record: Option<i64>,
@@ -304,6 +309,7 @@ impl UpsertParams {
             audience,
             keep_until: self.keep_until,
             from_record: self.from_record,
+            recheck_by: self.recheck_by,
             version_note: self.version_note,
             expected_version: self.expected_version,
             force: self.force.unwrap_or(false),
@@ -1257,6 +1263,11 @@ pub struct ProjectUpsertParams {
         description = "When it ended, ISO `YYYY-MM-DD` — only with status done|aborted (both END a project; `status` says how, this says when). Stamped when omitted, cleared if reopened."
     )]
     pub end_date: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        description = "Soft recheck deadline for the project: ISO date (`YYYY-MM-DD`) or UTC timestamp (`YYYY-MM-DD HH:MM:SS`). Past it the project appears in the due queue. Omit to keep it; an empty string clears it."
+    )]
+    pub recheck_by: Option<String>,
 }
 
 impl ProjectUpsertParams {
@@ -1272,6 +1283,7 @@ impl ProjectUpsertParams {
             preload: self.preload,
             start_date: self.start_date,
             end_date: self.end_date,
+            recheck_by: self.recheck_by,
         }
     }
 }
@@ -1966,4 +1978,72 @@ pub struct ShortTermForgetParams {
     pub id: i64,
     #[schemars(description = "Optional receipt text recorded on the item.")]
     pub receipt: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecheckParams {
+    #[schemars(description = "The memory key to confirm rechecked.")]
+    pub key: String,
+    #[serde(default)]
+    #[schemars(
+        description = "Optional note appended after the date. The version note always names today's date; omitted gives `rechecked <date>, still true`."
+    )]
+    pub note: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        description = "Next recheck deadline (`YYYY-MM-DD` or `YYYY-MM-DD HH:MM:SS`). Omit or pass an empty string to clear the deadline."
+    )]
+    pub recheck_by: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EdgeParams {
+    #[schemars(description = "The memory key the edge starts from (the claim's author row).")]
+    pub from: String,
+    #[schemars(
+        description = "The target key, memory or `prj:<key>` project. It must exist and be visible to the proven pen."
+    )]
+    pub to: String,
+    #[schemars(
+        description = "Typed edge vocabulary: `see`, `supersedes`, `part-of`, `contradicts`."
+    )]
+    pub rel: String,
+    #[serde(default)]
+    #[schemars(
+        description = "Remove this edge instead of asserting it. Same write authority and protected-lease boundary."
+    )]
+    pub remove: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EdgesParams {
+    #[serde(default)]
+    #[schemars(description = "Optional key: only edges touching this key in either direction.")]
+    pub key: Option<String>,
+    #[serde(default)]
+    #[schemars(description = "Optional rel filter: see | supersedes | part-of | contradicts.")]
+    pub rel: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecheckDueParams {}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContradictionsParams {}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiffParams {
+    #[schemars(description = "The memory key whose current text and record are compared.")]
+    pub key: String,
+    #[serde(default)]
+    #[schemars(
+        description = "How many recent versions to place beside current text (default 5, max 50)."
+    )]
+    pub n: Option<usize>,
 }

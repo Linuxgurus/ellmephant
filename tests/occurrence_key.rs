@@ -61,3 +61,42 @@ fn a_compact_timestamped_occurrence_key_is_refused_on_create() {
         allowed.err()
     );
 }
+
+#[test]
+fn force_writes_a_timestamped_key_and_the_legacy_row_stays_patchable() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("store");
+    let embedder = HashEmbedder::new(DIM);
+    let key = "result-20261220-112311-ellmephant-393";
+
+    let forced = common::merge_now(
+        &conn,
+        &embedder,
+        &store::Patch {
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into(key).unwrap()),
+            title: Some("a legacy result row".into()),
+            body: Some("A durable claim that was written with force.".into()),
+            force: true,
+            ..Default::default()
+        },
+    );
+    assert!(forced.is_ok(), "force must override: {:?}", forced.err());
+
+    let patched = common::merge_now(
+        &conn,
+        &embedder,
+        &store::Patch {
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into(key).unwrap()),
+            body: Some("A durable claim that was written with force, corrected.".into()),
+            ..Default::default()
+        },
+    );
+    assert!(
+        patched.is_ok(),
+        "an existing timestamped row stays patchable without force: {:?}",
+        patched.err()
+    );
+}

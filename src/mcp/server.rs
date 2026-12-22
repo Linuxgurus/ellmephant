@@ -181,6 +181,9 @@ fn lock(session: &Arc<Mutex<Session>>) -> crate::error::Result<std::sync::MutexG
 }
 
 #[cfg(feature = "encoder")]
+const ENCODE_BATCH: usize = 8;
+
+#[cfg(feature = "encoder")]
 fn pass(
     session: &Arc<Mutex<Session>>,
     watch: &crate::http::LockWatch,
@@ -192,103 +195,157 @@ fn pass(
     skipped.retain(|_, at| at.elapsed().as_secs() < SKIP_SECS);
     skipped_short.retain(|_, at| at.elapsed().as_secs() < SKIP_SECS);
     let skip_now: std::collections::HashSet<String> = skipped.keys().cloned().collect();
-    let entry = match crate::store::encode::next(idle, &skip_now)? {
-        Some(entry) => Some(entry),
-        None => {
-            let skip: std::collections::HashSet<String> = skipped.keys().cloned().collect();
-            let queued = {
-                let _held = watch.held("memory_encode_refill");
-                let session = lock(session)?;
-                session.refill(&skip)?
-            };
-            if queued > 0 {
-                tracing::info!(
-                    queued,
-                    "encode worker: refilled the queue from what has no vector"
-                );
-            }
-            crate::store::encode::next(idle, &skip_now)?
+    if crate::store::encode::next(idle, &skip_now)?.is_none() {
+        let skip: std::collections::HashSet<String> = skipped.keys().cloned().collect();
+        let queued = {
+            let _held = watch.held("memory_encode_refill");
+            let session = lock(session)?;
+            session.refill(&skip)?
+        };
+        if queued > 0 {
+            tracing::info!(
+                queued,
+                "encode worker: refilled the queue from what has no vector"
+            );
         }
+    }
+    let claims = {
+        let _held = watch.held("memory_encode");
+        let session = lock(session)?;
+        session.claim_encode_batch(&skip_now, ENCODE_BATCH)?
     };
-    if let Some(entry) = entry {
+    if !claims.is_empty() {
         let started = std::time::Instant::now();
-        let claim = {
-            let _held = watch.held("memory_encode");
-            let session = lock(session)?;
-            session.claim_encode(&entry.keyslug)?
-        };
-        let Some(claim) = claim else {
-            return Ok(false);
-        };
-        let captured = claim.doc().to_string();
-        let vector = match encoder.with(|e| e.embed_one(&captured)) {
-            Ok(vector) => vector,
-            Err(err) => {
-                skipped.insert(entry.keyslug.clone(), std::time::Instant::now());
-                tracing::warn!(
-                    keyslug = %entry.keyslug,
-                    error = %err,
-                    skip_secs = SKIP_SECS,
-                    "encode worker: embed failed — entry dropped, retried after the skip window"
-                );
-                return Ok(true);
+        let docs: Vec<String> = claims.iter().map(|c| c.doc().to_string()).collect();
+        let mut embedded: Vec<Option<Vec<f32>>> = Vec::with_capacity(claims.len());
+        match encoder.with(|e| e.embed(&docs)) {
+            Ok(vectors) if vectors.len() == docs.len() => {
+                embedded.extend(vectors.into_iter().map(Some));
             }
-        };
-        let counts = {
-            let _held = watch.held("memory_encode_write");
-            let session = lock(session)?;
-            session.settle_encode(&claim, &vector)?;
-            session.encode_counts()?
-        };
-        skipped.remove(&entry.keyslug);
-        tracing::info!(
-            keyslug = %entry.keyslug,
-            elapsed_ms = started.elapsed().as_millis() as u64,
-            pending = counts.pending,
-            "encode worker: encoded"
-        );
+            _ => {
+                for (claim, doc) in claims.iter().zip(&docs) {
+                    match encoder.with(|e| e.embed_one(doc)) {
+                        Ok(vector) => embedded.push(Some(vector)),
+                        Err(err) => {
+                            skipped.insert(claim.keyslug().to_string(), std::time::Instant::now());
+                            tracing::warn!(
+                                keyslug = %claim.keyslug(),
+                                error = %err,
+                                skip_secs = SKIP_SECS,
+                                "encode worker: embed failed — entry dropped, retried after the skip window"
+                            );
+                            embedded.push(None);
+                        }
+                    }
+                }
+            }
+        }
+        let ready: Vec<(&crate::store::encode::Claim, Vec<f32>)> = claims
+            .iter()
+            .zip(embedded)
+            .filter_map(|(claim, vector)| vector.map(|vector| (claim, vector)))
+            .collect();
+        if !ready.is_empty() {
+            let counts = {
+                let _held = watch.held("memory_encode_write");
+                let session = lock(session)?;
+                for (claim, vector) in &ready {
+                    session.settle_encode(claim, vector)?;
+                }
+                session.encode_counts()?
+            };
+            for (claim, _) in &ready {
+                skipped.remove(claim.keyslug());
+                tracing::info!(
+                    keyslug = %claim.keyslug(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    batch = ready.len(),
+                    pending = counts.pending,
+                    "encode worker: encoded"
+                );
+            }
+        }
         return Ok(true);
     }
 
     let skip_short: std::collections::HashSet<i64> = skipped_short.keys().copied().collect();
-    let Some(candidate) = crate::store::short_term_vec::next_pending(idle, &skip_short)? else {
+    let mut seen_short = skip_short;
+    let mut short_ids = Vec::with_capacity(ENCODE_BATCH);
+    while short_ids.len() < ENCODE_BATCH {
+        let Some(candidate) = crate::store::short_term_vec::next_pending(idle, &seen_short)? else {
+            break;
+        };
+        seen_short.insert(candidate.id);
+        short_ids.push(candidate.id);
+    }
+    if short_ids.is_empty() {
         return Ok(false);
-    };
-    let started = std::time::Instant::now();
+    }
     let pending = {
         let _held = watch.held("short_term_encode");
         let session = lock(session)?;
-        session.claim_short_term(candidate.id)?
-    };
-    let Some(pending) = pending else {
-        return Ok(false);
-    };
-    let information = pending.information.clone();
-    let vector = match encoder.with(|e| e.embed_one(&information)) {
-        Ok(vector) => vector,
-        Err(err) => {
-            skipped_short.insert(pending.id, std::time::Instant::now());
-            tracing::warn!(
-                short_term_id = pending.id,
-                error = %err,
-                skip_secs = SKIP_SECS,
-                "encode worker: short-term embed failed — row left unencoded, retried after the skip window"
-            );
-            return Ok(true);
+        let mut pending = Vec::new();
+        for id in short_ids {
+            if let Some(item) = session.claim_short_term(id)? {
+                pending.push(item);
+            }
         }
+        pending
     };
-    let settled = {
-        let _held = watch.held("short_term_encode_write");
-        let session = lock(session)?;
-        session.settle_short_term(&pending, &vector)?
-    };
-    if settled {
-        skipped_short.remove(&pending.id);
-        tracing::info!(
-            short_term_id = pending.id,
-            elapsed_ms = started.elapsed().as_millis() as u64,
-            "encode worker: encoded short-term"
-        );
+    if pending.is_empty() {
+        return Ok(false);
+    }
+    let started = std::time::Instant::now();
+    let information: Vec<String> = pending.iter().map(|p| p.information.clone()).collect();
+    let mut embedded: Vec<Option<Vec<f32>>> = Vec::with_capacity(pending.len());
+    match encoder.with(|e| e.embed(&information)) {
+        Ok(vectors) if vectors.len() == information.len() => {
+            embedded.extend(vectors.into_iter().map(Some));
+        }
+        _ => {
+            for (item, info) in pending.iter().zip(&information) {
+                match encoder.with(|e| e.embed_one(info)) {
+                    Ok(vector) => embedded.push(Some(vector)),
+                    Err(err) => {
+                        skipped_short.insert(item.id, std::time::Instant::now());
+                        tracing::warn!(
+                            short_term_id = item.id,
+                            error = %err,
+                            skip_secs = SKIP_SECS,
+                            "encode worker: short-term embed failed — row left unencoded, retried after the skip window"
+                        );
+                        embedded.push(None);
+                    }
+                }
+            }
+        }
+    }
+    let ready: Vec<(&crate::store::short_term_vec::Pending, Vec<f32>)> = pending
+        .iter()
+        .zip(embedded)
+        .filter_map(|(item, vector)| vector.map(|vector| (item, vector)))
+        .collect();
+    if !ready.is_empty() {
+        let settled = {
+            let _held = watch.held("short_term_encode_write");
+            let session = lock(session)?;
+            let mut settled = Vec::new();
+            for (item, vector) in &ready {
+                if session.settle_short_term(item, vector)? {
+                    settled.push(item.id);
+                }
+            }
+            settled
+        };
+        for id in settled {
+            skipped_short.remove(&id);
+            tracing::info!(
+                short_term_id = id,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                batch = ready.len(),
+                "encode worker: encoded short-term"
+            );
+        }
     }
     Ok(true)
 }
@@ -383,6 +440,7 @@ impl MemoryServer {
                                     tracing::warn!(error = %err, "encode worker: cannot close the rebuild's books");
                                 }
                             }
+                            continue;
                         }
                         Ok(false) => {}
                         Err(err) => tracing::warn!(error = %err, "encode worker: pass failed"),

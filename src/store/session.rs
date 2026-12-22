@@ -14,6 +14,7 @@ use crate::store::{self, Memory, claim, encode, links, maintain, project};
 mod channel;
 mod config;
 mod consolidator;
+mod encode_batch;
 mod mail;
 mod record;
 mod short_term;

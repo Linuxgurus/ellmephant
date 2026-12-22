@@ -213,6 +213,40 @@ async fn memory_search_short_term_is_reader_scoped() {
 }
 
 #[tokio::test]
+async fn key_and_pattern_searches_skip_short_term_lookup() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = Paths::from_root(dir.path());
+    paths.ensure().expect("paths");
+    let conn = db::open(&paths).expect("open");
+    enqueue(
+        &conn,
+        "gateway public pending",
+        "stet",
+        Some("public"),
+        "pending",
+        None,
+    );
+    seed_memory(
+        &paths,
+        "gateway-note",
+        "Gateway note",
+        "gateway is a pod behind the service",
+    );
+
+    let by_key = mcp_search(&paths, "stet", serde_json::json!({ "key": "gateway-note" })).await;
+    assert!(
+        by_key.get("short_term").is_none(),
+        "exact-key search skips short-term: {by_key}"
+    );
+
+    let by_pattern = mcp_search(&paths, "stet", serde_json::json!({ "pattern": "gateway" })).await;
+    assert!(
+        by_pattern.get("short_term").is_none(),
+        "textless pattern search skips short-term: {by_pattern}"
+    );
+}
+
+#[tokio::test]
 async fn http_memory_search_includes_short_term_items() {
     let dir = tempfile::tempdir().expect("tempdir");
     let paths = Paths::from_root(dir.path());

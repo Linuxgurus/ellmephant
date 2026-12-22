@@ -68,7 +68,7 @@ impl Session {
         if q.key.is_some() {
             return Ok((bundle, None));
         }
-        let limit = q.k.max(1).min(store::reminisce::DEFAULT_LIMIT);
+        let limit = q.k.clamp(1, store::reminisce::DEFAULT_LIMIT);
         let leg = match self.reminisce_short_term(text, limit) {
             Ok(items) => store::reminisce::ShortTermLeg { items, error: None },
             Err(error) => store::reminisce::ShortTermLeg {

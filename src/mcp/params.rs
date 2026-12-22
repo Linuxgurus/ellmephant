@@ -91,8 +91,9 @@ filter the whole store. `created_after`/`created_before` and `updated_after`/`up
 windows over the timestamps (`updated_after` is the \"what changed since I last woke\" filter). Hits \
 carry `key` and `via` (which leg — `semantic`/`lexical`/`both`/`listing` — found the row) by \
 default; `fields` adds more, body never. When a `query` matches unfiled short-term items, a \
-`short_term` section returns them each marked `provisional: true`: an unfiled item is not a claim \
-and may be merged or discarded; when there are none the section is absent. `memory_get` \
+`short_term` section returns them each marked `provisional: true` (up to `k`, capped at 10): an \
+unfiled item is not a claim and may be merged or discarded; when there are none the section is \
+absent. `memory_get` \
 the hit(s) you'll use; a known `key` goes straight there. Nothing fits? Widen — raise `k`, loosen \
 `max_distance`.";
 

@@ -59,6 +59,12 @@ pub(crate) static RULES: &[Rule] = &[
         run: dated_key_gate,
     },
     Rule {
+        name: "occurrence-key",
+        why: "A COMPACT-TIMESTAMPED OCCURRENCE KEY IS AN OCCURRENCE WEARING A MEMORY'S ADDRESS (measured 2026-12-22: 24 handoff-/result- rows, ~52 KB in one day). The dated-key gate matches an ISO date only; handoff-YYYYMMDD-HHMMSS-..., failed-handoff-..., result-... carry the timestamp without dashes and walked past it. Refuse a NEW key in those families, naming record_append and force: true. Create-only: a legacy row stays patchable.",
+        phase: Phase::Pre,
+        run: occurrence_key_gate,
+    },
+    Rule {
         name: "banner",
         why: "★ A ROW THAT OPENS `SUPERSEDED` IS AN ANNOTATED WRONG ANSWER, NOT A SUPERSEDED ONE \
               (#257). Search quotes an excerpt, so the banner is the one part of the body no reader \
@@ -214,6 +220,16 @@ fn dated_key_gate(ctx: &WriteCtx<'_>) -> Result<()> {
     }
     if let Some(date) = key::date_in_key(ctx.key) {
         return Err(Error::Invalid(key::refusal(ctx.key, date)));
+    }
+    Ok(())
+}
+
+fn occurrence_key_gate(ctx: &WriteCtx<'_>) -> Result<()> {
+    if ctx.patch.force || ctx.existing.is_some() {
+        return Ok(());
+    }
+    if let Some(family) = key::occurrence_in_key(ctx.key) {
+        return Err(Error::Invalid(key::occurrence_refusal(ctx.key, family)));
     }
     Ok(())
 }
@@ -493,6 +509,7 @@ mod tests {
             vec![
                 "shape",
                 "dated-key",
+                "occurrence-key",
                 "banner",
                 "contradiction",
                 "actor-not-credit"

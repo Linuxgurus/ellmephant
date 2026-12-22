@@ -53,3 +53,71 @@ mod tests {
         assert!(msg.contains("body") && msg.contains("source"), "{msg}");
     }
 }
+
+fn compact_ts() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"\d{8}-\d{6}").expect("compact timestamp regex"))
+}
+
+pub fn occurrence_in_key(key: &str) -> Option<&'static str> {
+    let base = key.strip_prefix("failed-").unwrap_or(key);
+    let family = if base.starts_with("handoff-") {
+        "handoff"
+    } else if base.starts_with("result-") {
+        "result"
+    } else {
+        return None;
+    };
+    let rest = base.split_once('-').map(|x| x.1).unwrap_or("");
+    if compact_ts().find(rest).map(|m| m.start()) == Some(0) {
+        Some(family)
+    } else {
+        None
+    }
+}
+
+pub fn occurrence_refusal(key: &str, family: &str) -> String {
+    format!(
+        "{} is a {} occurrence with a compact timestamp in its key ({}-YYYYMMDD-HHMMSS-...). An occurrence happened once and belongs on the record shelf, not in memory. Call record_append(source=dispatch, kind=run, summary=..., detail=...). If a durable CLAIM came out of it, write that claim under an undated subject key; the handoff key is not the subject. force: true writes this key anyway if you really mean a memory.",
+        key, family, family
+    )
+}
+
+#[cfg(test)]
+mod occurrence_tests {
+    use super::*;
+
+    #[test]
+    fn finds_a_compact_timestamped_occurrence_key() {
+        assert_eq!(
+            occurrence_in_key("handoff-20261117-045620-measure-head"),
+            Some("handoff")
+        );
+        assert_eq!(
+            occurrence_in_key("failed-handoff-20261220-121847-fix"),
+            Some("handoff")
+        );
+        assert_eq!(
+            occurrence_in_key("result-20261220-112311-ellmephant-393"),
+            Some("result")
+        );
+        assert_eq!(
+            occurrence_in_key("handoff-20261117-045620"),
+            Some("handoff")
+        );
+        assert_eq!(occurrence_in_key("handoff-memory-spec"), None);
+        assert_eq!(
+            occurrence_in_key("handoff-ownership-and-spine-pen-delete"),
+            None
+        );
+        assert_eq!(occurrence_in_key("resulting-shape"), None);
+        assert_eq!(occurrence_in_key("handoff-2026-11-17-045620"), None);
+    }
+
+    #[test]
+    fn the_occurrence_refusal_names_the_record_shelf() {
+        let msg = occurrence_refusal("handoff-20261117-045620-x", "handoff");
+        assert!(msg.contains("record_append("), "{}", msg);
+        assert!(msg.contains("force: true"), "{}", msg);
+    }
+}

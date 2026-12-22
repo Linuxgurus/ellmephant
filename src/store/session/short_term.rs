@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use super::Session;
 use crate::error::Result;
 use crate::names::Pen;
+use crate::search::{Bundle, Query};
 use crate::store;
 use crate::store::short_term;
 
@@ -49,6 +50,36 @@ impl Session {
             }
         }
         Ok(items)
+    }
+
+    pub fn search_with_short_term(
+        &self,
+        q: &Query,
+    ) -> Result<(Bundle, Option<store::reminisce::ShortTermLeg>)> {
+        let bundle = self.search(q)?;
+        let Some(text) = q
+            .text
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        else {
+            return Ok((bundle, None));
+        };
+        if q.key.is_some() {
+            return Ok((bundle, None));
+        }
+        let limit = q.k.max(1).min(store::reminisce::DEFAULT_LIMIT);
+        let leg = match self.reminisce_short_term(text, limit) {
+            Ok(items) => store::reminisce::ShortTermLeg { items, error: None },
+            Err(error) => store::reminisce::ShortTermLeg {
+                items: Vec::new(),
+                error: Some(format!("short-term lookup failed: {error}")),
+            },
+        };
+        if leg.items.is_empty() && leg.error.is_none() {
+            return Ok((bundle, None));
+        }
+        Ok((bundle, Some(leg)))
     }
 }
 

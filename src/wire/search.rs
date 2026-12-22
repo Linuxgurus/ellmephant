@@ -3,6 +3,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::search::{Bundle, Hit};
+use crate::store::reminisce::ShortTermLeg;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -181,6 +182,8 @@ struct SearchEnvelope<'a> {
     cols: Vec<&'static str>,
     hits: crate::wire::Rows<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    short_term: Option<&'a ShortTermLeg>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     semantic: Option<crate::wire::Rows<serde_json::Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     lexical: Option<crate::wire::Rows<serde_json::Value>>,
@@ -191,6 +194,14 @@ struct SearchEnvelope<'a> {
 }
 
 pub fn to_wire_json(bundle: &Bundle, fields: &Fields) -> crate::error::Result<String> {
+    to_wire_json_with_short_term(bundle, fields, None)
+}
+
+pub fn to_wire_json_with_short_term(
+    bundle: &Bundle,
+    fields: &Fields,
+    short_term: Option<&ShortTermLeg>,
+) -> crate::error::Result<String> {
     let marked = bundle.hits.iter().any(|h| h.superseded_by.is_some())
         || bundle
             .semantic
@@ -258,6 +269,7 @@ pub fn to_wire_json(bundle: &Bundle, fields: &Fields) -> crate::error::Result<St
     crate::wire::to_json(&SearchEnvelope {
         cols,
         hits: crate::wire::Rows::new(hits),
+        short_term,
         semantic,
         lexical,
         search,

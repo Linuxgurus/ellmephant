@@ -169,15 +169,20 @@ pub(crate) fn log_search(
     query: Option<&str>,
     expand: u8,
     bundle: &Bundle,
+    short_term: Option<&crate::store::reminisce::ShortTermLeg>,
     response_bytes: usize,
     elapsed_ms: u64,
 ) {
     let semantic_candidates = bundle.search.as_ref().map(|m| m.semantic_candidates);
     let lexical_candidates = bundle.search.as_ref().map(|m| m.lexical_candidates);
+    let short_term_hits = short_term.map_or(0, |leg| leg.items.len());
+    let short_term_error = short_term.and_then(|leg| leg.error.as_deref());
     tracing::info!(
         query = query.unwrap_or("-"),
         expand,
         hits = bundle.hits.len(),
+        short_term_hits,
+        ?short_term_error,
         neighbors = bundle.neighbors.len(),
         ?semantic_candidates,
         ?lexical_candidates,
@@ -192,6 +197,17 @@ pub(crate) fn log_search(
             via = hit.via.name(),
             distance = ?hit.distance,
             "  hit"
+        );
+    }
+    for item in short_term
+        .map(|leg| leg.items.as_slice())
+        .unwrap_or_default()
+    {
+        tracing::info!(
+            short_term_id = item.id,
+            pen = %item.pen,
+            about = %item.about,
+            "  provisional"
         );
     }
 }

@@ -38,7 +38,7 @@ wrappers over the same `Session`. This adds a door; it does not move one.
 | `GET /bootstrap` | the boot payload in one read | **implemented** |
 | `GET /stats`, `GET /dupes`, `GET /projects` | the read surfaces | **implemented** |
 | `GET /memory/{key}`, `GET /memory/{key}/backlinks` | one memory, body included | **implemented** |
-| `GET /search?q=&k=&tag=` | the query surface | **implemented** |
+| `GET /search?q=&k=&tag=` | the query surface; matching unfiled short-term items ride in `short_term` marked `provisional: true` | **implemented** |
 | `GET /reminisce?query=&limit=&k=` | short-term first, marked provisional | **implemented** |
 | `POST /memory`, `DELETE /memory/{key}`, `POST /memory/{key}/merge` | writes | **implemented** |
 | `POST /memory/{key}/upvote`, `POST /project` | writes | **implemented** |

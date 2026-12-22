@@ -431,6 +431,9 @@ fn plan_pair(key_a: &str, key_b: &str) -> dupes::DupePair {
         title_b: key_b.to_string(),
         distance: 0.01,
         class: dupes::Class::Duplicate,
+        shared_identifiers: Vec::new(),
+        title_jaccard: 0.0,
+        same_mechanism: Vec::new(),
     }
 }
 
@@ -733,4 +736,133 @@ fn keeper_created_tiebreak_is_older_and_key_tiebreak_is_smaller() {
         "{}",
         plan.steps[0].reason
     );
+}
+
+fn pair_titled(
+    conn: &rusqlite::Connection,
+    embedder: &HashEmbedder,
+    a: (&str, &str, &str),
+    b: (&str, &str, &str),
+) {
+    let (key_a, title_a, body_a) = a;
+    let (key_b, title_b, body_b) = b;
+    let (a, _) = common::add_now(conn, embedder, &memory(key_a, title_a, body_a)).unwrap();
+    let (b, _) = common::add_now(conn, embedder, &memory(key_b, title_b, body_b)).unwrap();
+    common::in_tx(conn, |tx| {
+        vec::upsert(tx, a, "memory", key_a, &[1.0, 0.0, 0.0, 0.0]).unwrap();
+        vec::upsert(tx, b, "memory", key_b, &[1.0, 0.0, 0.0, 0.0]).unwrap();
+    });
+}
+
+#[test]
+fn shared_identifiers_with_no_shared_lines_make_a_paraphrase_and_the_plan_refuses_it() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(4);
+    let body_a = "The repair calls POST /pulls/{n}/reviews/{id} and hit a 422.\nUse memory_dupes --plan after checking src/store/dupes.rs.";
+    let body_b = "Measured on a separate probe: POST /pulls/{n}/reviews/{id} accepted the shape.\nThe --plan flag plus src/store/dupes.rs decide the audit.";
+    pair_titled(
+        &conn,
+        &embedder,
+        ("review-route-repair", "review-route-repair", body_a),
+        ("endpoint-measurement", "endpoint-measurement", body_b),
+    );
+
+    let pairs = dupes::find(&conn, &Reader::everything(), 0.05, 50).unwrap();
+    assert_eq!(pairs.len(), 1, "{pairs:?}");
+    let pair = &pairs[0];
+    assert_eq!(pair.class, dupes::Class::Paraphrase, "{pair:?}");
+    assert_eq!(
+        pair.shared_identifiers,
+        vec![
+            "--plan".to_string(),
+            "POST /pulls/{n}/reviews/{id}".to_string(),
+            "src/store/dupes.rs".to_string()
+        ],
+        "{pair:?}"
+    );
+    assert!(pair.title_jaccard < 0.5, "{pair:?}");
+    assert!(!pair.same_mechanism.is_empty(), "{pair:?}");
+    assert!(
+        pair.same_mechanism[0].contains("shared identifiers"),
+        "{pair:?}"
+    );
+
+    let plan = dupes::plan(&conn, &pairs).unwrap();
+    assert!(plan.steps.is_empty(), "{plan:?}");
+    assert_eq!(plan.refused.len(), 1, "{plan:?}");
+    assert_eq!(plan.refused[0].class, dupes::Class::Paraphrase);
+    assert!(plan.refused[0].reason.contains("paraphrase"), "{plan:?}");
+}
+
+#[test]
+fn title_token_jaccard_at_or_above_half_makes_a_paraphrase() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(4);
+    let title_a = "forgejo-review-event-is-approved-not-approve";
+    let title_b = "forgejo-review-event-must-be-approved-not-approve";
+    pair_titled(
+        &conn,
+        &embedder,
+        (
+            "review-event-a",
+            title_a,
+            "First note explains the review flow differently.",
+        ),
+        (
+            "review-event-b",
+            title_b,
+            "Second record restates the pending draft behavior in other words.",
+        ),
+    );
+
+    let pairs = dupes::find(&conn, &Reader::everything(), 0.05, 50).unwrap();
+    assert_eq!(pairs.len(), 1, "{pairs:?}");
+    let pair = &pairs[0];
+    assert_eq!(pair.class, dupes::Class::Paraphrase, "{pair:?}");
+    assert!(
+        pair.shared_identifiers.len() < 2,
+        "the title signal alone raised this pair: {pair:?}"
+    );
+    assert!((pair.title_jaccard - 0.6667).abs() < 0.001, "{pair:?}");
+    assert!(
+        pair.same_mechanism
+            .iter()
+            .any(|r| r.contains("title token Jaccard")),
+        "{pair:?}"
+    );
+}
+
+#[test]
+fn one_shared_identifier_and_low_title_overlap_stays_distinct() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(4);
+    pair_titled(
+        &conn,
+        &embedder,
+        (
+            "offsite-retention",
+            "offsite-retention",
+            "backups are verified by opening a copy in src/backup.rs, never by the copy existing.",
+        ),
+        (
+            "offsite-schedule",
+            "offsite-schedule",
+            "the offsite job runs at 04:30 and writes src/backup.rs with the id count it verified.",
+        ),
+    );
+
+    let pairs = dupes::find(&conn, &Reader::everything(), 0.05, 50).unwrap();
+    assert_eq!(pairs.len(), 1, "{pairs:?}");
+    let pair = &pairs[0];
+    assert_eq!(pair.class, dupes::Class::Distinct, "{pair:?}");
+    assert_eq!(pair.shared_identifiers, vec!["src/backup.rs".to_string()]);
+    assert!(pair.title_jaccard < 0.5, "{pair:?}");
+    assert!(pair.same_mechanism.is_empty(), "{pair:?}");
+
+    let plan = dupes::plan(&conn, &pairs).unwrap();
+    assert!(plan.steps.is_empty());
+    assert_eq!(plan.refused[0].class, dupes::Class::Distinct);
 }

@@ -7,7 +7,9 @@ use crate::error::Result;
 use crate::index::vec::{self, Knn};
 
 mod facts;
+mod signals;
 use self::facts::*;
+use self::signals::pair_signals;
 
 pub const DEFAULT_MAX_DISTANCE: f32 = 0.05;
 
@@ -23,6 +25,9 @@ pub struct DupePair {
     pub title_b: String,
     pub distance: f32,
     pub class: Class,
+    pub shared_identifiers: Vec<String>,
+    pub title_jaccard: f64,
+    pub same_mechanism: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -31,6 +36,7 @@ pub enum Class {
     Duplicate,
     Series,
     Artifact,
+    Paraphrase,
     Distinct,
 }
 
@@ -40,6 +46,7 @@ impl Class {
             Class::Duplicate => "duplicate",
             Class::Series => "series",
             Class::Artifact => "artifact",
+            Class::Paraphrase => "paraphrase",
             Class::Distinct => "distinct",
         }
     }
@@ -124,13 +131,17 @@ fn find_with_facts(
                 a: fact_a,
                 b: fact_b,
             };
+            let signals = pair_signals(&view);
             pairs.push(DupePair {
                 key_a: fact_a.key.clone(),
                 title_a: fact_a.title.clone(),
                 key_b: fact_b.key.clone(),
                 title_b: fact_b.title.clone(),
                 distance,
-                class: classify_view(&view),
+                class: classify_view_with_signals(&view, &signals),
+                shared_identifiers: signals.shared_identifiers,
+                title_jaccard: signals.title_jaccard,
+                same_mechanism: signals.same_mechanism,
             });
         }
     }
@@ -263,6 +274,9 @@ fn refusal(pair: &DupePair, class: Class) -> Refusal {
         Class::Artifact => "a verbatim capture: collapsing is safe only into ONE row that CITES the \
                             source (SHA, issue or URL). Cite it first, then merge — and never merge \
                             a capture into a lesson that already carries it."
+            .to_string(),
+        Class::Paraphrase => "a paraphrase: same mechanism restated in different words. Read both \
+                              and fold them by hand; never merge automatically."
             .to_string(),
         Class::Distinct => "close by embedding, different in content: a false positive, not a merge \
                             candidate."

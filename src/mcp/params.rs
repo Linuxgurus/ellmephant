@@ -37,7 +37,10 @@ never be empty. A new key needs both a `title` and a `body`. The reply's \
 the store's encode worker, so a semantic search straight after a write may not see it yet. Nothing on \
 the ROW records encoding state — the queue holds the work and the index holds the result, by design. \
 The same reply carries `body_chars` (stored body length) and `links` (only the `[[...]]` edges this \
-write created, project targets as `prj:key`; empty when none). \
+write created, project targets as `prj:key`; empty when none). On a CREATE the reply also carries \
+`near`: up to three visible existing rows whose stored vectors sit within cosine distance 0.10 of \
+the new document, each as `{key, distance, title}` (empty when nothing is near). It is an advisory \
+receipt naming what matched, never a refusal and never a change to the write; updates omit it. \
 PROVENANCE: pass `from_record: <record id>` when promoting a record-shelf row to a memory; the id \
 must name an existing record at write time, is stored in the `from_record` column, echoed in the \
 reply, and survives later pruning of the record. On merge/fold the keeper keeps its OWN \
@@ -66,9 +69,17 @@ Find duplicate *candidates*: memory pairs whose documents sit closer than a tigh
 merging. **Every pair carries a `class`, and distance cannot decide it**: `duplicate` (near-identical \
 bodies — a keeper/loser plan is safe), `series` (both keys are dated steps of one series: NEVER merge \
 — each row is the only record of its day), `artifact` (both bodies are verbatim captures with a \
-recoverable source — collapse into ONE row that cites it), `distinct` (close by embedding, different \
-by content: report and move on). `plan: true` returns the merge plan instead: keeper/absorbed steps \
-for `duplicate` only, and a refusal with its reason for every other pair. ★ The reply carries `see_also`, naming the store's adjudication note: read that key BEFORE opening two bodies. `class` is a hint, not a verdict, and `distinct` is where real duplicates hide. ★ Detection is global, reporting is per reader: a pair is invisible unless you can see BOTH rows, because a duplicate involving a private row belongs to that pen alone — never to another reader, not even redacted. The reply states `scope_info` (`over the N rows you can see`); an empty list means no visible pair, never that the store is clean.";
+recoverable source — collapse into ONE row that cites it), `paraphrase` (same mechanism restated: \
+shared identifiers with ~0 line overlap, or title token Jaccard >= 0.5 — read both and fold by hand, \
+never merge), `distinct` (close by embedding, different by content: report and move on). Each pair \
+carries `shared_identifiers`, `title_jaccard` and `same_mechanism` as separate signals, never a \
+blended score. `plan: true` returns the merge plan instead: keeper/absorbed steps for `duplicate` \
+only, and a refusal with its reason for every other pair. ★ The reply carries `see_also`, naming the \
+store's adjudication note: read that key BEFORE opening two bodies. `class` is a hint, not a verdict, \
+and `distinct` is where real duplicates hide. ★ Detection is global, reporting is per reader: a pair \
+is invisible unless you can see BOTH rows, because a duplicate involving a private row belongs to \
+that pen alone — never to another reader, not even redacted. The reply states `scope_info` (`over the \
+N rows you can see`); an empty list means no visible pair, never that the store is clean.";
 
 pub(crate) const DUPES_LIMIT: usize = 50;
 
@@ -189,6 +200,11 @@ pub struct HistoryEraseParams {
         description = "Erase the history of EVERY key whose memory row is gone — the pile a delete leaves behind. One transaction; reports how many keys and versions went."
     )]
     pub orphans: Option<bool>,
+    #[serde(default)]
+    #[schemars(
+        description = "Retention policy: keep the newest N versions per key and erase the rest. N must be at least 1; live rows are checked for ownership and protected leases, and refused keys are reported."
+    )]
+    pub keep: Option<usize>,
     #[serde(default)]
     #[schemars(
         description = "REQUIRED and must be true. This is the store's only act that destroys text: versions are not backed up anywhere else, and nothing can restore them afterwards."
@@ -902,7 +918,8 @@ pub struct ConfigDefineParams {
         description = "Who may WRITE the value: an audience — `pen:<name>`, `subtree:<name>`, or a \
                        comma-separated list, up to 8. NOT `public`: a value anyone can write is not \
                        configuration. You may only name addresses you can reach (yourself, a pen \
-                       below you, or anything under the root)."
+                       below you, or anything under the root). On an existing item, rewriting this \
+                       audience is limited to its grantor, an ancestor of that grantor, or root."
     )]
     pub set_audience: String,
     #[schemars(

@@ -86,6 +86,16 @@ fn load(conn: &Connection, key: &str) -> Result<Option<Item>> {
     .map_err(Error::from)
 }
 
+fn stored_authority(conn: &Connection, key: &str) -> Result<(Option<i64>, Option<i64>)> {
+    conn.query_row(
+        "SELECT granted_by, owner FROM config WHERE key = ?1",
+        params![key],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()?
+    .ok_or_else(|| Error::NotFound(format!("config `{key}` is absent")))
+}
+
 pub fn get(conn: &Connection, reader: &Reader, key: &str) -> Result<Option<Item>> {
     let key = normalize_key(key)?;
     Ok(load(conn, &key)?.filter(|item| reader.sees(&item.read_audience)))
@@ -154,6 +164,51 @@ impl<'a> ConfigGuard<'a> {
             ),
         };
         Err(Error::Forbidden(message))
+    }
+
+    fn has_acl_authority(&self, conn: &Connection, old: &Item) -> Result<bool> {
+        if self.reader.is_root() {
+            return Ok(true);
+        }
+        let Some(me) = self.reader.pen_name() else {
+            return Ok(false);
+        };
+        let me = Pen::new(me)?;
+        let Some(me_id) = pen::id(conn, &me)? else {
+            return Ok(false);
+        };
+        let (granted_by, owner) = stored_authority(conn, &old.key)?;
+        let target_id = match granted_by {
+            Some(id) => id,
+            None => {
+                if !self.reader.sees(&old.set_audience) {
+                    return Ok(false);
+                }
+                let Some(owner_id) = owner else {
+                    return Ok(false);
+                };
+                owner_id
+            }
+        };
+        if me_id == target_id {
+            return Ok(true);
+        }
+        pen::is_below(conn, me_id, target_id)
+    }
+
+    fn authorize_acl_change(&self, conn: &Connection, old: &Item, who: Option<&Pen>) -> Result<()> {
+        if self.has_acl_authority(conn, old)? {
+            return Ok(());
+        }
+        if !self.reader.sees(&old.set_audience) {
+            return self.authorize(old, WriteVerb::Redefine, who);
+        }
+        let who = who.map(Pen::as_str).unwrap_or_default();
+        Err(Error::Forbidden(format!(
+            "{} may not change `set_audience` for `{}`: only its grantor, an ancestor of that \
+             grantor, or root may rewrite the ACL",
+            who, old.key
+        )))
     }
 
     fn may_address(&self, conn: &Connection, name: &Pen) -> Result<bool> {
@@ -314,22 +369,31 @@ pub fn define(conn: &Connection, reader: &Reader, spec: ConfigSpec<'_>) -> Resul
         }
     }
 
+    let actor = spec.who.and_then(|w| pen::id(conn, w).ok().flatten());
+    let mut granted_by = actor;
     if let Some(old) = load(conn, &key)? {
-        guard.authorize(&old, WriteVerb::Redefine, spec.who)?;
+        let acl_changed = !old.set_audience.same(&set_aud);
+        if acl_changed {
+            guard.authorize_acl_change(conn, &old, spec.who)?;
+        } else {
+            guard.authorize(&old, WriteVerb::Redefine, spec.who)?;
+            granted_by = stored_authority(conn, &key)?.0;
+        }
     }
 
-    let owner = spec.who.and_then(|w| pen::id(conn, w).ok().flatten());
     conn.execute(
-        "INSERT INTO config (key, value, set_audience, read_audience, owner, updated_at, source)
-         VALUES (?1, ?2, ?3, ?4, ?5, datetime('now'), ?6)
+        "INSERT INTO config
+            (key, value, set_audience, read_audience, owner, updated_at, source, granted_by)
+         VALUES (?1, ?2, ?3, ?4, ?5, datetime('now'), ?6, ?7)
          ON CONFLICT (key) DO UPDATE
             SET value = ?2,
                 set_audience = ?3,
                 read_audience = ?4,
                 owner = ?5,
                 updated_at = datetime('now'),
-                source = ?6",
-        params![key, value, set_aud, read_aud, owner, source],
+                source = ?6,
+                granted_by = ?7",
+        params![key, value, set_aud, read_aud, actor, source, granted_by],
     )?;
     load(conn, &key)?
         .ok_or_else(|| Error::NotFound(format!("config `{key}` vanished while writing it")))

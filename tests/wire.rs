@@ -251,7 +251,7 @@ fn dupes_envelopes_keep_field_order() {
     assert_eq!(
         ellmephant::wire::dupes::to_wire_json(&[]).unwrap(),
         concat!(
-            r#"{"cols":["key_a","title_a","key_b","title_b","distance","class"],"count":0,"#,
+            r#"{"cols":["key_a","title_a","key_b","title_b","distance","class","shared_identifiers","title_jaccard","same_mechanism"],"count":0,"#,
             r#""pairs":[],"see_also":"dupes-class-is-a-body-distance-hint-not-a-verdict"}"#
         )
     );
@@ -420,6 +420,9 @@ fn identifier_quotes_are_escaped_in_links_projects_and_dupes() {
         title_b: weird.into(),
         distance: 0.012_345,
         class: Class::Artifact,
+        shared_identifiers: vec![weird.into()],
+        title_jaccard: 0.0,
+        same_mechanism: vec![weird.into()],
     }];
     let value: serde_json::Value =
         serde_json::from_str(&ellmephant::wire::dupes::to_wire_json(&pairs).unwrap())
@@ -428,6 +431,9 @@ fn identifier_quotes_are_escaped_in_links_projects_and_dupes() {
     assert_eq!(value["pairs"][0][1], serde_json::json!(weird));
     assert_eq!(value["pairs"][0][4], serde_json::json!(0.0123));
     assert_eq!(value["pairs"][0][5], serde_json::json!("artifact"));
+    assert_eq!(value["pairs"][0][6][0], serde_json::json!(weird));
+    assert_eq!(value["pairs"][0][7], serde_json::json!(0.0));
+    assert_eq!(value["pairs"][0][8][0], serde_json::json!(weird));
 
     let plan = MergePlan {
         steps: vec![PlanEntry {

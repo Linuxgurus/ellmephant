@@ -63,7 +63,17 @@ pub fn plan_to_wire_json_scoped(
 }
 
 #[derive(Serialize)]
-struct PairRow<'a>(&'a str, &'a str, &'a str, &'a str, f64, &'static str);
+struct PairRow<'a>(
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    f64,
+    &'static str,
+    &'a [String],
+    f64,
+    &'a [String],
+);
 
 #[derive(Serialize)]
 struct PairsEnvelope<'a> {
@@ -90,14 +100,31 @@ pub fn to_wire_json_scoped(pairs: &[DupePair], scope_info: Option<&ReportScope>)
                 &p.title_b,
                 crate::wire::wire_distance(p.distance),
                 p.class.as_str(),
+                &p.shared_identifiers,
+                round4(p.title_jaccard),
+                &p.same_mechanism,
             )
         })
         .collect();
     crate::wire::to_json(&PairsEnvelope {
-        cols: &["key_a", "title_a", "key_b", "title_b", "distance", "class"],
+        cols: &[
+            "key_a",
+            "title_a",
+            "key_b",
+            "title_b",
+            "distance",
+            "class",
+            "shared_identifiers",
+            "title_jaccard",
+            "same_mechanism",
+        ],
         count: pairs.len(),
         scope_info,
         pairs: crate::wire::Rows::new(rows),
         see_also: ADJUDICATION_KEY,
     })
+}
+
+fn round4(v: f64) -> f64 {
+    (v * 10_000.0).round() / 10_000.0
 }

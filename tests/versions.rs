@@ -1,4 +1,4 @@
-use ellmephant::names::Key;
+use ellmephant::names::{Key, Pen};
 mod common;
 
 use common::{count, temp_store};
@@ -168,5 +168,181 @@ fn a_version_carries_why_the_change_was_made() -> Result<()> {
     };
     common::merge_now(&conn, &embedder, &note_only)?;
     assert_eq!(store::version::history(&conn, "noted")?.len(), 1);
+    Ok(())
+}
+
+fn register_pen(conn: &rusqlite::Connection, name: &str) {
+    conn.execute(
+        "INSERT OR IGNORE INTO pen (name, kind) VALUES (?1, 'self')",
+        rusqlite::params![name],
+    )
+    .expect("seed pen");
+}
+
+#[test]
+fn retention_keeps_the_newest_n_and_drops_the_old_rows() -> Result<()> {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+
+    common::add_now(&conn, &embedder, &memory("keep", "Kept", "firstword"))?;
+    for body in [
+        "secondword",
+        "thirdword",
+        "fourthword",
+        "fifthword",
+        "sixthword",
+    ] {
+        common::add_now(&conn, &embedder, &memory("keep", "Kept", body))?;
+    }
+    assert_eq!(count(&conn, "SELECT count(*) FROM memory_version"), 5);
+
+    let report = store::version::erase_older_than(&conn, 3, None)?;
+    assert_eq!(report.keep, 3);
+    assert_eq!(report.keys_pruned, 1);
+    assert_eq!(report.versions_erased, 2);
+    assert_eq!(report.versions_remaining, 3);
+    assert!(report.bytes_erased > 0, "the report says how much went");
+    assert!(report.refused.is_empty());
+
+    let hist = store::version::history(&conn, "keep")?;
+    assert_eq!(hist.iter().map(|v| v.n).collect::<Vec<_>>(), vec![3, 4, 5]);
+    assert!(store::version::read(&conn, "keep", 1)?.is_none());
+    assert!(store::version::read(&conn, "keep", 2)?.is_none());
+    assert_eq!(
+        store::version::read(&conn, "keep", 5)?.expect("newest")["body"],
+        "fifthword"
+    );
+    assert!(
+        store::version::search(&conn, "firstword", 10)?.is_empty(),
+        "the dropped version left the history index"
+    );
+    assert!(
+        !store::version::search(&conn, "fourthword", 10)?.is_empty(),
+        "the retained version is still searchable"
+    );
+    Ok(())
+}
+
+#[test]
+fn retention_refuses_to_drop_keep_zero_or_the_last_state() -> Result<()> {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+
+    common::add_now(&conn, &embedder, &memory("gone", "Gone", "one"))?;
+    common::add_now(&conn, &embedder, &memory("gone", "Gone", "two"))?;
+    common::add_now(&conn, &embedder, &memory("gone", "Gone", "three"))?;
+    assert!(store::delete(&conn, &Key::new("gone").unwrap(), None)?);
+    assert_eq!(count(&conn, "SELECT count(*) FROM memory_version"), 3);
+
+    let err = store::version::erase_older_than(&conn, 0, None).unwrap_err();
+    assert!(err.to_string().contains("at least 1"), "{err}");
+    assert_eq!(count(&conn, "SELECT count(*) FROM memory_version"), 3);
+
+    let report = store::version::erase_older_than(&conn, 1, None)?;
+    assert_eq!(report.keys_pruned, 1);
+    assert_eq!(report.versions_erased, 2);
+    assert_eq!(report.versions_remaining, 1);
+    let hist = store::version::history(&conn, "gone")?;
+    assert_eq!(hist.len(), 1);
+    assert_eq!(hist[0].n, 3, "the newest state of the orphan is kept");
+    assert_eq!(
+        store::version::read(&conn, "gone", 3)?.expect("newest")["body"],
+        "three"
+    );
+    Ok(())
+}
+
+#[test]
+fn retention_applies_row_ownership_while_orphans_remain_prunable() -> Result<()> {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    register_pen(&conn, "stet");
+    register_pen(&conn, "cline");
+
+    let mut owned = memory("owned", "Owned", "v1");
+    owned.asserted_by = Some(Pen::new("stet").unwrap());
+    common::add_now(&conn, &embedder, &owned)?;
+    for body in ["v2", "v3", "v4"] {
+        let patch = Patch {
+            key: Some(Key::new("owned").unwrap()),
+            body: Some(body.into()),
+            acted_by: Some(Pen::new("stet").unwrap()),
+            ..Default::default()
+        };
+        common::merge_now(&conn, &embedder, &patch)?;
+    }
+    common::add_now(&conn, &embedder, &memory("orphan", "Orphan", "o1"))?;
+    for body in ["o2", "o3", "o4"] {
+        common::add_now(&conn, &embedder, &memory("orphan", "Orphan", body))?;
+    }
+    assert!(store::delete(&conn, &Key::new("orphan").unwrap(), None)?);
+
+    let cline = Pen::new("cline").unwrap();
+    let report = store::version::erase_older_than(&conn, 1, Some(&cline))?;
+    assert_eq!(report.keys_pruned, 1, "only the orphan row is pruned");
+    assert_eq!(report.refused.len(), 1);
+    assert_eq!(report.refused[0].key, "owned");
+    assert_eq!(report.refused[0].owner.as_deref(), Some("stet"));
+    assert_eq!(
+        store::version::history(&conn, "owned")?.len(),
+        3,
+        "the refused live row keeps every version"
+    );
+    assert_eq!(
+        store::version::history(&conn, "orphan")?.len(),
+        1,
+        "an orphan keeps its newest state"
+    );
+
+    let stet = Pen::new("stet").unwrap();
+    let report = store::version::erase_older_than(&conn, 1, Some(&stet))?;
+    assert_eq!(report.keys_pruned, 1);
+    assert_eq!(report.versions_erased, 2);
+    assert!(report.refused.is_empty());
+    let hist = store::version::history(&conn, "owned")?;
+    assert_eq!(hist.len(), 1);
+    assert_eq!(hist[0].n, 3, "newest version of the live row is kept");
+    Ok(())
+}
+
+#[test]
+fn retention_honours_a_protected_lease() -> Result<()> {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+    register_pen(&conn, "stet");
+    let stet = Pen::new("stet").unwrap();
+
+    let mut vault = memory("vault", "Vault", "v1");
+    vault.asserted_by = Some(stet.clone());
+    vault.tags = vec![store::PROTECTED.to_string()];
+    common::add_now(&conn, &embedder, &vault)?;
+    store::claim::acquire(&conn, "vault", &stet, None).expect("lease");
+    for body in ["v2", "v3", "v4"] {
+        let patch = Patch {
+            key: Some(Key::new("vault").unwrap()),
+            body: Some(body.into()),
+            acted_by: Some(stet.clone()),
+            ..Default::default()
+        };
+        common::merge_now(&conn, &embedder, &patch)?;
+    }
+    store::claim::release(&conn, "vault", &stet).expect("release");
+
+    let report = store::version::erase_older_than(&conn, 1, Some(&stet))?;
+    assert_eq!(report.keys_pruned, 0);
+    assert_eq!(report.refused.len(), 1);
+    assert!(report.refused[0].reason.contains("PROTECTED"));
+    assert_eq!(store::version::history(&conn, "vault")?.len(), 3);
+
+    store::claim::acquire(&conn, "vault", &stet, None).expect("lease");
+    let report = store::version::erase_older_than(&conn, 1, Some(&stet))?;
+    assert_eq!(report.keys_pruned, 1);
+    assert_eq!(report.versions_erased, 2);
+    assert!(report.refused.is_empty());
+    assert_eq!(store::version::history(&conn, "vault")?.len(), 1);
     Ok(())
 }

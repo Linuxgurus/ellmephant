@@ -71,7 +71,10 @@ document; the store's encode worker indexes it a moment later, so a `GET /search
 write may not see it. The row's `encode_hash` reads `encode_pending` until the worker settles it. The
 write's reply carries `queued: true|false` to say what happened, plus `body_chars` (the stored
 body's length) and `links` (only the `[[...]]` edges this write created, project targets as
-`prj:key`; empty when none).
+`prj:key`; empty when none). On a CREATE the reply also carries `near`: up to three visible existing
+rows whose stored vectors sit within cosine distance 0.10 of the new document, each as
+`{key, distance, title}` (empty when nothing is near). It is an advisory receipt naming what
+matched, never a refusal and never a change to the write; updates omit it.
 
 **A body shaped like a run receipt is refused.** `POST /memory` (and `memory_upsert`) returns a
 `400`-class error if the body carries three time-of-day timestamps, or one plus two run markers

@@ -58,6 +58,12 @@ impl MemoryServer {
             "body_chars": outcome.body_chars,
             "links": outcome.links,
         });
+        if outcome.created {
+            let reader =
+                crate::mcp::context::reader_of(&ctx, self.declared.as_deref(), &self.paths);
+            let near = self.near_receipt(outcome.key.as_str(), reader).await;
+            reply["near"] = serde_json::json!(near);
+        }
         if let Some(id) = outcome.from_record {
             reply["from_record"] = serde_json::json!(id);
         }

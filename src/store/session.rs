@@ -16,6 +16,7 @@ mod config;
 mod consolidator;
 mod history;
 mod mail;
+mod near;
 mod record;
 mod short_term;
 

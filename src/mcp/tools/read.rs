@@ -186,17 +186,22 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
         let log_query = p.query.clone();
         let expand = p.expand.unwrap_or(0);
         let started = std::time::Instant::now();
-        let bundle = self
+        let (bundle, short_term) = self
             .with_read("memory_search", reader.clone(), move |s| {
                 let q = query_from(p, s.default_k(), s.default_max_distance(), wants_usage);
-                s.search(&q)
+                s.search_with_short_term(&q)
             })
             .await?;
-        let json = crate::wire::search::to_wire_json(&bundle, &fields)?;
+        let json = crate::wire::search::to_wire_json_with_short_term(
+            &bundle,
+            &fields,
+            short_term.as_ref(),
+        )?;
         log_search(
             log_query.as_deref(),
             expand,
             &bundle,
+            short_term.as_ref(),
             json.len(),
             started.elapsed().as_millis() as u64,
         );

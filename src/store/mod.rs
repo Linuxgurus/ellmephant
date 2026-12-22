@@ -20,6 +20,7 @@ pub mod key;
 pub mod links;
 pub mod mail;
 pub mod maintain;
+pub mod near;
 pub mod pen;
 pub mod project;
 pub mod record;

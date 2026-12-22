@@ -14,6 +14,7 @@ pub async fn upsert(
     let scope = authorize(&state, &headers, json)?;
     let bytes = body_bytes(body).await.map_err(|e| ApiError::bad(json, e))?;
     let (patch, as_pen) = parse_patch(&headers, &bytes).map_err(|e| ApiError::bad(json, e))?;
+    let reader = caller.reader();
     let caller = caller
         .pen()
         .map_err(|r| refusal_response(json, r, StatusCode::UNAUTHORIZED))?
@@ -32,7 +33,7 @@ pub async fn upsert(
     {
         Ok(out) => match out.conflict {
             Some(current) => conflict_response(json, scope, out.key.to_string(), current),
-            None => stored_response(server, json, scope, wait, out).await,
+            None => stored_response(server, json, scope, wait, out, reader).await,
         },
         Err(e) => Err(ApiError::store(json, e)),
     }
@@ -79,6 +80,7 @@ async fn stored_response(
     scope: Scope,
     wait: bool,
     out: store::MergeOutcome,
+    reader: store::audience::Reader,
 ) -> ApiResult<Response> {
     let key = out.key.clone();
     let mut result = serde_json::json!({
@@ -88,6 +90,10 @@ async fn stored_response(
         "body_chars": out.body_chars,
         "links": out.links,
     });
+    if out.created {
+        let near = server.near_receipt(out.key.as_str(), reader).await;
+        result["near"] = serde_json::json!(near);
+    }
     if let Some(id) = out.from_record {
         result["from_record"] = serde_json::json!(id);
     }
@@ -238,6 +244,9 @@ pub async fn history_erase(
     let params = Params::parse(raw.as_deref());
     let ask_key = params.get("key").map(ToString::to_string);
     let ask_orphans = matches!(params.get("orphans"), Some("true") | Some("1"));
+    let ask_keep = params
+        .parse_as::<usize>("keep")
+        .map_err(|e| ApiError::bad(true, e))?;
     let ask_confirm = matches!(params.get("confirm"), Some("true") | Some("1"));
     let json = true;
     let scope = authorize(&state, &headers, json)?;
@@ -247,9 +256,9 @@ pub async fn history_erase(
             "this destroys text and nothing can restore it: pass confirm=true",
         ));
     }
-    proven_pen(&caller, json)?;
-    match (ask_key, ask_orphans) {
-        (Some(key), false) => {
+    let pen = proven_pen(&caller, json)?;
+    match (ask_key, ask_orphans, ask_keep) {
+        (Some(key), false, None) => {
             let lookup = crate::names::Key::new(&key).map_err(|e| ApiError::store(json, e))?;
             match server
                 .with_store("memory_history_erase", move |s| s.erase_history(&lookup))
@@ -276,7 +285,7 @@ pub async fn history_erase(
                 Err(e) => Err(ApiError::store(json, e)),
             }
         }
-        (None, true) => match server
+        (None, true, None) => match server
             .with_store("memory_history_erase", move |s| s.erase_orphan_history())
             .await
         {
@@ -307,9 +316,51 @@ pub async fn history_erase(
             }
             Err(e) => Err(ApiError::store(json, e)),
         },
+        (None, false, Some(keep)) => {
+            let actor = pen.clone();
+            match server
+                .with_store("memory_history_erase", move |s| {
+                    s.erase_older_history(keep, &actor)
+                })
+                .await
+            {
+                Ok(out) => {
+                    let keys = out.keys_pruned;
+                    let versions = out.versions_erased;
+                    tracing::info!(
+                        area = scope.area,
+                        keep,
+                        keys,
+                        versions,
+                        refused = out.refused.len(),
+                        "old history erased over http"
+                    );
+                    present(
+                        StatusCode::OK,
+                        json,
+                        &report(
+                            out,
+                            |out: &store::version::Retention| {
+                                json_ok(serde_json::to_value(out).unwrap_or_default())
+                            },
+                            |out: &store::version::Retention| {
+                                format!(
+                                    "kept newest {} version(s) per key; erased {} version(s) across {} key(s); {} refused",
+                                    out.keep,
+                                    out.versions_erased,
+                                    out.keys_pruned,
+                                    out.refused.len()
+                                )
+                            },
+                        ),
+                    )
+                }
+                Err(e) => Err(ApiError::store(json, e)),
+            }
+        }
         _ => Err(ApiError::bad(
             json,
-            "pass exactly one of key=<slug> or orphans=true",
+            "pass exactly one of key=<slug>, orphans=true, or keep=<n>",
         )),
     }
 }

@@ -1,0 +1,1 @@
+ALTER TABLE config ADD COLUMN granted_by INTEGER REFERENCES pen(id);

@@ -9,10 +9,13 @@ fn wire_is_a_positional_pair_table() {
         title_b: "B".into(),
         distance: 0.012_345,
         class: Class::Duplicate,
+        shared_identifiers: vec!["--plan".into()],
+        title_jaccard: 0.5,
+        same_mechanism: vec!["shared identifiers: --plan".into()],
     }];
     let wire = crate::wire::dupes::to_wire_json(&pairs).unwrap();
     assert!(wire.starts_with(
-        "{\"cols\":[\"key_a\",\"title_a\",\"key_b\",\"title_b\",\"distance\",\"class\"]"
+        "{\"cols\":[\"key_a\",\"title_a\",\"key_b\",\"title_b\",\"distance\",\"class\",\"shared_identifiers\",\"title_jaccard\",\"same_mechanism\"]"
     ));
     assert!(wire.contains("\"count\":1"));
     assert!(
@@ -20,7 +23,9 @@ fn wire_is_a_positional_pair_table() {
         "{wire}"
     );
     assert!(
-        wire.contains("[\"a\",\"A\",\"b\",\"B\",0.0123,\"duplicate\"]"),
+        wire.contains(
+            "[\"a\",\"A\",\"b\",\"B\",0.0123,\"duplicate\",[\"--plan\"],0.5,[\"shared identifiers: --plan\"]]"
+        ),
         "{wire}"
     );
     assert!(

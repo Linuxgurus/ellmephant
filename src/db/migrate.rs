@@ -310,7 +310,12 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
     ),
     (
         62,
-        include_str!("../../migrations/0062_consistency.sql"),
+        include_str!("../../migrations/0062_config_granted_by.sql"),
+        "config: durable granted_by grantor, NULL for legacy rows (#276)",
+    ),
+    (
+        63,
+        include_str!("../../migrations/0063_consistency.sql"),
         "consistency: recheck_by on memory/project, edge author/time on memory_link",
     ),
 ];

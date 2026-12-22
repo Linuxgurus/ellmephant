@@ -66,9 +66,14 @@ Find duplicate *candidates*: memory pairs whose documents sit closer than a tigh
 merging. **Every pair carries a `class`, and distance cannot decide it**: `duplicate` (near-identical \
 bodies — a keeper/loser plan is safe), `series` (both keys are dated steps of one series: NEVER merge \
 — each row is the only record of its day), `artifact` (both bodies are verbatim captures with a \
-recoverable source — collapse into ONE row that cites it), `distinct` (close by embedding, different \
-by content: report and move on). `plan: true` returns the merge plan instead: keeper/absorbed steps \
-for `duplicate` only, and a refusal with its reason for every other pair. ★ The reply carries `see_also`, naming the store's adjudication note: read that key BEFORE opening two bodies. `class` is a hint, not a verdict, and `distinct` is where real duplicates hide.";
+recoverable source — collapse into ONE row that cites it), `paraphrase` (same mechanism restated: \
+shared identifiers with ~0 line overlap, or title token Jaccard >= 0.5 — read both and fold by hand, \
+never merge), `distinct` (close by embedding, different by content: report and move on). Each pair \
+carries `shared_identifiers`, `title_jaccard` and `same_mechanism` as separate signals, never a \
+blended score. `plan: true` returns the merge plan instead: keeper/absorbed steps for `duplicate` \
+only, and a refusal with its reason for every other pair. ★ The reply carries `see_also`, naming the \
+store's adjudication note: read that key BEFORE opening two bodies. `class` is a hint, not a verdict, \
+and `distinct` is where real duplicates hide.";
 
 pub(crate) const DUPES_LIMIT: usize = 50;
 

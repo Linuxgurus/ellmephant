@@ -90,7 +90,7 @@ fn find_with_facts(
     max_distance: f32,
     limit: usize,
 ) -> Result<(Vec<DupePair>, HashMap<String, RowFacts>)> {
-    let rows = load_visible_facts(conn, reader)?;
+    let rows = load_facts(conn)?;
     if rows.len() < 2 {
         return Ok((
             Vec::new(),
@@ -124,6 +124,9 @@ fn find_with_facts(
             let (Some(fact_a), Some(fact_b)) = (rows.get(&lo), rows.get(&hi)) else {
                 continue;
             };
+            if !reader.sees(&fact_a.audience) || !reader.sees(&fact_b.audience) {
+                continue;
+            }
             let view = PairView {
                 a: fact_a,
                 b: fact_b,

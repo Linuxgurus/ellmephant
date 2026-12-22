@@ -6,6 +6,7 @@ use rusqlite::Connection;
 use super::signals::PairSignals;
 use super::{Class, DUPLICATE_OVERLAP};
 use crate::error::{Error, Result};
+use crate::names::Audience;
 
 // ── Facts: one row, loaded once, keyed by slug ────────────────────────────────────────────────
 
@@ -21,6 +22,7 @@ pub(super) enum Marker {
 pub(super) struct RowFacts {
     pub(super) key: String,
     pub(super) title: String,
+    pub(super) audience: Audience,
     pub(super) body: String,
     text: String,
     rev: Option<(u32, String)>,
@@ -75,6 +77,7 @@ pub(super) fn facts_from(
     RowFacts {
         key,
         title,
+        audience: Audience::public(),
         body,
         text,
         rev,
@@ -89,19 +92,16 @@ pub(super) fn facts_from(
     }
 }
 
-pub(super) fn load_visible_facts(
-    conn: &Connection,
-    reader: &crate::store::audience::Reader,
-) -> Result<HashMap<i64, RowFacts>> {
-    let (predicate, binds) = reader.sql();
-    let mut stmt = conn.prepare(&format!(
+pub(super) fn load_facts(conn: &Connection) -> Result<HashMap<i64, RowFacts>> {
+    let scope = crate::store::audience::Scope::all_live();
+    let rows = scope.rows(
+        conn,
         "SELECT m.id, m.key, m.title, m.body, m.updated, m.created, m.visits, \
                 (SELECT count(*) FROM memory_link l \
-                  WHERE l.to_key = m.key AND l.to_type = 'memory') AS edges \
-           FROM memory m WHERE {predicate}"
-    ))?;
-    let rows = stmt
-        .query_map(rusqlite::params_from_iter(binds.iter()), |r| {
+                  WHERE l.to_key = m.key AND l.to_type = 'memory') AS edges, \
+                m.audience \
+           FROM memory m WHERE {pred}",
+        |r| {
             let id: i64 = r.get(0)?;
             let key: String = r.get(1)?;
             let title: String = r.get(2)?;
@@ -110,13 +110,12 @@ pub(super) fn load_visible_facts(
             let created: String = r.get(5)?;
             let visits: i64 = r.get(6)?;
             let edges: i64 = r.get(7)?;
-            Ok((
-                id,
-                facts_from(key, title, body, updated, created, visits, edges),
-            ))
-        })?
-        .collect::<rusqlite::Result<HashMap<_, _>>>()?;
-    Ok(rows)
+            let mut facts = facts_from(key, title, body, updated, created, visits, edges);
+            facts.audience = r.get(8)?;
+            Ok((id, facts))
+        },
+    )?;
+    Ok(rows.into_iter().collect())
 }
 
 pub(super) fn load_facts_for_keys(
@@ -135,7 +134,8 @@ pub(super) fn load_facts_for_keys(
     let mut stmt = conn.prepare(&format!(
         "SELECT m.key, m.title, m.body, m.updated, m.created, m.visits, \
                 (SELECT count(*) FROM memory_link l \
-                  WHERE l.to_key = m.key AND l.to_type = 'memory') AS edges \
+                  WHERE l.to_key = m.key AND l.to_type = 'memory') AS edges, \
+                m.audience \
            FROM memory m WHERE m.key IN ({placeholders})"
     ))?;
     let rows = stmt
@@ -147,10 +147,9 @@ pub(super) fn load_facts_for_keys(
             let created: String = r.get(4)?;
             let visits: i64 = r.get(5)?;
             let edges: i64 = r.get(6)?;
-            Ok((
-                key.clone(),
-                facts_from(key, title, body, updated, created, visits, edges),
-            ))
+            let mut facts = facts_from(key.clone(), title, body, updated, created, visits, edges);
+            facts.audience = r.get(7)?;
+            Ok((key, facts))
         })?
         .collect::<rusqlite::Result<HashMap<_, _>>>()?;
     Ok(rows)

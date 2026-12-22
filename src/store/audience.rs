@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension as _};
+use serde::Serialize;
 
 use crate::names::{Audience, Pen};
 
@@ -142,6 +143,35 @@ pub struct Reader {
     down: Vec<String>,
     borrowed: Vec<String>,
     all: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReportScope {
+    pub reader: String,
+    pub sees_all: bool,
+    pub rows: i64,
+    pub statement: String,
+}
+
+impl ReportScope {
+    pub fn of(conn: &Connection, reader: &Reader) -> crate::error::Result<Self> {
+        let rows = reader.scope().count(conn, "memory", "")?;
+        Ok(Self::with_rows(reader, rows))
+    }
+
+    pub fn with_rows(reader: &Reader, rows: i64) -> Self {
+        let label = match reader.pen_name() {
+            Some(name) => name.to_string(),
+            None if reader.is_maintenance() => "maintenance".to_string(),
+            None => crate::identity::ANONYMOUS.to_string(),
+        };
+        Self {
+            reader: label,
+            sees_all: reader.is_maintenance(),
+            rows,
+            statement: format!("over the {rows} rows you can see"),
+        }
+    }
 }
 
 impl Reader {

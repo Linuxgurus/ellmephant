@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
 use crate::names::{Key, Pen};
-use crate::store::audience::Reader;
+use crate::store::audience::{Reader, ReportScope};
 use crate::store::visibility::{AudienceResolver, AudienceRow};
 use crate::store::{Memory, clock};
 
@@ -59,6 +59,7 @@ pub struct ListRow {
 pub struct List {
     pub scope: &'static str,
     pub scope_note: &'static str,
+    pub scope_info: ReportScope,
     pub stale_filter: Option<bool>,
     pub total: usize,
     pub returned: usize,
@@ -286,6 +287,7 @@ pub fn list(conn: &Connection, reader: &Reader, stale: Option<bool>, limit: usiz
     Ok(List {
         scope: SCOPE,
         scope_note: SCOPE_NOTE,
+        scope_info: ReportScope::of(conn, reader)?,
         stale_filter: stale,
         total,
         returned,

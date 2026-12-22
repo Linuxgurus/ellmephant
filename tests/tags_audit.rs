@@ -106,8 +106,10 @@ fn collisions_are_visible_scoped() {
         [],
     )
     .unwrap();
-    add(&conn, "seen-1", &["hands"], "tester", "");
-    add(&conn, "seen-2", &["hand"], "tester", "");
+    add(&conn, "seen-1", &["cats"], "tester", "");
+    add(&conn, "seen-2", &["cat"], "tester", "");
+    add(&conn, "seen-3", &["hands"], "tester", "");
+    add(&conn, "seen-4", &["hand"], "tester", "");
     add(&conn, "hidden-1", &["hands"], "other", "pen:other");
 
     let visible = tags::collisions(
@@ -115,14 +117,36 @@ fn collisions_are_visible_scoped() {
         &Reader::pen(&ellmephant::names::Pen::new("tester").unwrap()),
     )
     .unwrap();
-    let hands = visible
+    let cats = visible
+        .pairs
+        .iter()
+        .find(|p| (p.a == "cats" && p.b == "cat") || (p.a == "cat" && p.b == "cats"))
+        .unwrap();
+    assert_eq!(cats.a_count, 1);
+    assert_eq!(cats.b_count, 1);
+    assert!(
+        !visible
+            .pairs
+            .iter()
+            .any(|p| (p.a == "hands" && p.b == "hand") || (p.a == "hand" && p.b == "hands")),
+        "a collision involving a row tester cannot see is absent, not redacted"
+    );
+    assert_eq!(visible.scope_info.rows, 4);
+    assert_eq!(visible.scope_info.statement, "over the 4 rows you can see");
+
+    let other = tags::collisions(
+        &conn,
+        &Reader::pen(&ellmephant::names::Pen::new("other").unwrap()),
+    )
+    .unwrap();
+    let hands = other
         .pairs
         .iter()
         .find(|p| (p.a == "hands" && p.b == "hand") || (p.a == "hand" && p.b == "hands"))
         .unwrap();
     assert_eq!(hands.a_count, 1);
-    assert_eq!(hands.b_count, 1);
-    assert!(!hands.a_keys.contains(&"hidden-1".to_string()));
+    assert_eq!(hands.b_count, 2);
+    assert!(hands.b_keys.contains(&"hidden-1".to_string()));
 }
 
 #[test]

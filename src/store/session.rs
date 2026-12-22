@@ -134,6 +134,9 @@ impl Session {
     pub fn reader(&self) -> &store::audience::Reader {
         &self.reader
     }
+    pub fn scope_info(&self) -> Result<store::audience::ReportScope> {
+        store::audience::ReportScope::of(&self.conn, &self.reader)
+    }
 
     pub(crate) fn resolver(&self) -> store::visibility::AudienceResolver<'_> {
         store::visibility::AudienceResolver::new(&self.reader)

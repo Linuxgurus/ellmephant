@@ -116,6 +116,7 @@ impl Session {
     }
 
     pub fn channel_gate(&self, pen: &Pen, class: channel::Class) -> Result<()> {
+        crate::store::ensure_writable(&self.conn, pen)?;
         channel::gate(&self.conn, pen, class)
     }
 

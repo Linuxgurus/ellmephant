@@ -75,6 +75,9 @@ pub fn add(conn: &Connection, mem: &Memory) -> Result<(i64, Key)> {
     let now = crate::store::clock::now(conn)?;
     let existing =
         get(conn, &key)?.filter(|m| crate::store::clock::live(m.keep_until.as_deref(), &now));
+    if let Some(author) = &mem.asserted_by {
+        super::pen_authority::ensure_writable(conn, author)?;
+    }
     may_write(conn, &key, None)?;
     rules::check_addressed_author(conn, &key, &mem, existing.as_ref())?;
     let (id, key, _, _) = add_impl(conn, &mem, None, None)?;
@@ -117,6 +120,9 @@ pub(in crate::store) fn may_write(
     key: &str,
     caller: Option<&Pen>,
 ) -> Result<()> {
+    if let Some(caller) = caller {
+        super::pen_authority::ensure_writable(conn, caller)?;
+    }
     let row: Option<(Option<i64>, Audience)> = conn
         .query_row(
             "SELECT owner, audience FROM memory WHERE key = ?1",
@@ -362,9 +368,7 @@ pub(in crate::store) fn merge_in_tx(
         next: None,
     };
     rules::run(rules::Phase::Pre, &ctx)?;
-    if existing.is_some() {
-        may_write(conn, &key, writer)?;
-    }
+    may_write(conn, &key, writer)?;
 
     let (mem, created) = document(&ctx)?;
     let after = rules::WriteCtx {

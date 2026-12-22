@@ -318,6 +318,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0063_consistency.sql"),
         "consistency: recheck_by on memory/project, edge author/time on memory_link",
     ),
+    (
+        64,
+        include_str!("../../migrations/0064_pen_authority.sql"),
+        "pen freeze and declared external identities (#109/#131)",
+    ),
 ];
 
 /// The SQL a new store will run is checked in twice: once as the file `include_str!` reads, and

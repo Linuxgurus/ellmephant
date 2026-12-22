@@ -254,6 +254,18 @@ impl Session {
         store::whois(&self.conn, viewer, pen)
     }
 
+    pub fn freeze(&self, caller: &Pen, target: &Pen) -> Result<store::Frozen> {
+        store::freeze(&self.conn, target, caller)
+    }
+
+    pub fn unfreeze(&self, caller: &Pen, target: &Pen) -> Result<()> {
+        store::unfreeze(&self.conn, target, caller)
+    }
+
+    pub fn who_can(&self, key: &Key) -> Result<store::WhoCan> {
+        store::who_can(&self.conn, &self.reader, key)
+    }
+
     pub fn owner_relation(&self, mem: &Memory) -> Option<String> {
         let viewer = Pen::new(self.reader.pen_name()?).ok()?;
         let owner = mem.owner.as_ref()?;

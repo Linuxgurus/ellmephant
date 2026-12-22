@@ -552,6 +552,22 @@ pub struct WhoisParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct FreezeParams {
+    #[schemars(
+        description = "The pen to freeze or unfreeze. The caller or one of its ancestors may."
+    )]
+    pub pen: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WhoCanParams {
+    #[schemars(description = "Memory key to audit.")]
+    pub key: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct MintParams {
     #[schemars(
         description = "Name of the pen to create. A name is SPENT once minted: a retired pen keeps its name, so a minting parent must generate a unique one (a hash suffix is the obvious way: `finger-9f3a1c`)."

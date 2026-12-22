@@ -416,6 +416,151 @@ pub async fn whois(
     }
 }
 
+pub async fn pen_freeze(
+    State(state): State<HttpState>,
+    server: Server,
+    caller: crate::identity::Caller,
+    headers: HeaderMap,
+    RawQuery(raw): RawQuery,
+    body: Body,
+) -> ApiResult<Response> {
+    let json = Params::parse(raw.as_deref()).json();
+    let scope = authorize(&state, &headers, json)?;
+    let caller = match caller
+        .pen_or("refused: freezing needs a proven pen — send `X-Stet-From` and `X-Stet-Auth`")
+    {
+        Ok(name) => name.clone(),
+        Err(r) => return Err(refusal_response(json, r, StatusCode::UNAUTHORIZED)),
+    };
+    let bytes = match body_bytes(body).await {
+        Ok(b) => b,
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    #[derive(serde::Deserialize)]
+    struct Ask {
+        pen: String,
+    }
+    let ask: Ask = match serde_json::from_slice(&bytes) {
+        Ok(a) => a,
+        Err(e) => return Err(ApiError::bad(json, format!("bad JSON: {e}"))),
+    };
+    let target =
+        crate::names::Pen::new(&ask.pen).map_err(|e| ApiError::bad(json, e.to_string()))?;
+    match server
+        .with_store("pen_freeze", move |s| s.freeze(&caller, &target))
+        .await
+    {
+        Ok(frozen) => {
+            tracing::info!(area = scope.area, pen = %frozen.pen, "pen frozen over http");
+            present(
+                StatusCode::OK,
+                json,
+                &viewed(&frozen, |f| {
+                    format!(
+                        "frozen {} at {} by {}
+",
+                        f.pen, f.frozen_at, f.frozen_by
+                    )
+                }),
+            )
+        }
+        Err(e) => Err(ApiError::store(json, e)),
+    }
+}
+
+pub async fn pen_unfreeze(
+    State(state): State<HttpState>,
+    server: Server,
+    caller: crate::identity::Caller,
+    headers: HeaderMap,
+    RawQuery(raw): RawQuery,
+    body: Body,
+) -> ApiResult<Response> {
+    let json = Params::parse(raw.as_deref()).json();
+    authorize(&state, &headers, json)?;
+    let caller = proven_pen(&caller, json)?;
+    let bytes = match body_bytes(body).await {
+        Ok(b) => b,
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    #[derive(serde::Deserialize)]
+    struct Ask {
+        pen: String,
+    }
+    let ask: Ask = match serde_json::from_slice(&bytes) {
+        Ok(a) => a,
+        Err(e) => return Err(ApiError::bad(json, format!("bad JSON: {e}"))),
+    };
+    let target =
+        crate::names::Pen::new(&ask.pen).map_err(|e| ApiError::bad(json, e.to_string()))?;
+    let for_store = target.clone();
+    match server
+        .with_store("pen_unfreeze", move |s| s.unfreeze(&caller, &for_store))
+        .await
+    {
+        Ok(()) => present(
+            StatusCode::OK,
+            json,
+            &report(
+                target,
+                |pen| serde_json::json!({ "pen": pen, "status": "unfrozen" }).to_string(),
+                |pen| {
+                    format!(
+                        "unfrozen {pen}
+"
+                    )
+                },
+            ),
+        ),
+        Err(e) => Err(ApiError::store(json, e)),
+    }
+}
+
+pub async fn who_can(
+    server: Server,
+    caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+) -> ApiResult<Response> {
+    let json = Params::parse(raw.as_deref()).json();
+    let params = Params::parse(raw.as_deref());
+    let key = params
+        .get("key")
+        .ok_or_else(|| ApiError::bad(json, "who_can needs `key`".to_string()))?;
+    let key = crate::names::Key::new(key).map_err(|e| ApiError::bad(json, e.to_string()))?;
+    match server
+        .with_read("who_can", reader_from(&caller), move |s| s.who_can(&key))
+        .await
+    {
+        Ok(facts) => present(
+            StatusCode::OK,
+            json,
+            &report(
+                facts,
+                |facts| {
+                    serde_json::to_value(facts)
+                        .unwrap_or(serde_json::Value::Null)
+                        .to_string()
+                },
+                |facts| {
+                    let writers = facts
+                        .writers
+                        .iter()
+                        .map(|p| p.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!(
+                        "{}\nowner {}\nwriters {}\n",
+                        facts.key,
+                        facts.owner.as_deref().unwrap_or("(commons)"),
+                        writers
+                    )
+                },
+            ),
+        ),
+        Err(e) => Err(ApiError::store(json, e)),
+    }
+}
+
 pub async fn whoami(caller: crate::identity::Caller) -> ApiResult<Response> {
     let (doc, text) = match caller.denied() {
         None => match caller.proven() {

@@ -117,6 +117,15 @@ pub enum PenCommand {
         #[arg(value_name = "NAME")]
         name: String,
     },
+    /// Declare a pen's name in another system: NAME NAMESPACE ID (declared, not proven).
+    Declare {
+        #[arg(value_name = "NAME")]
+        name: String,
+        #[arg(value_name = "NAMESPACE")]
+        namespace: String,
+        #[arg(value_name = "ID")]
+        id: String,
+    },
     /// Print the shape and the root count.
     Tree,
     /// A sudoers policy: `weak` may borrow `powerful` for at most `secs`.
@@ -255,6 +264,11 @@ pub fn run(cli: Cli) -> Result<()> {
                 pen::mint(&paths, &cfg, &name, &parent, &kind)
             }
             PenCommand::Rotate { name } => pen::rotate(&paths, &cfg, &name),
+            PenCommand::Declare {
+                name,
+                namespace,
+                id,
+            } => pen::declare(&paths, &cfg, &name, &namespace, &id),
             PenCommand::Tree => pen::tree(&paths, &cfg),
             PenCommand::Grant {
                 powerful,

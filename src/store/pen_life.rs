@@ -230,6 +230,9 @@ pub struct Whois {
     pub parent: Option<Pen>,
     pub created: String,
     pub ceased: Option<String>,
+    pub frozen_at: Option<String>,
+    pub frozen_by: Option<Pen>,
+    pub identities: Vec<super::pen_authority::ExternalId>,
     pub relation: Option<String>,
     pub owns: i64,
     pub descendants: i64,
@@ -248,26 +251,31 @@ fn parent_name(conn: &Connection, parent_id: Option<i64>) -> Result<Option<Pen>>
 }
 
 pub fn whois(conn: &Connection, viewer: &Pen, name: &Pen) -> Result<Whois> {
-    let row: Option<PenFacts> = conn
+    let row: Option<(PenFacts, Option<String>, Option<i64>)> = conn
         .query_row(
-            "SELECT id, name, kind, parent_id, created, ceased_at FROM pen
+            "SELECT id, name, kind, parent_id, created, ceased_at, frozen_at, frozen_by FROM pen
               WHERE lower(name) = lower(?1)
               ORDER BY CASE WHEN name = ?1 THEN 0 ELSE 1 END, id
               LIMIT 1",
             params![name],
             |r| {
                 Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
+                    (
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ),
+                    r.get(6)?,
+                    r.get(7)?,
                 ))
             },
         )
         .optional()?;
-    let Some((id, stored_name, kind, parent_id, created, ceased)) = row else {
+    let Some(((id, stored_name, kind, parent_id, created, ceased), frozen_at, frozen_by)) = row
+    else {
         return Err(Error::Invalid(format!("no pen named {name}")));
     };
     let stored_name = Pen::new(&stored_name)?;
@@ -287,12 +295,20 @@ pub fn whois(conn: &Connection, viewer: &Pen, name: &Pen) -> Result<Whois> {
             ceased: ceased.clone(),
         })?
         .len() as i64;
+    let frozen_by = match frozen_by {
+        Some(id) => parent_name(conn, Some(id))?,
+        None => None,
+    };
+    let identities = super::pen_authority::external_ids(conn, id)?;
     Ok(Whois {
         name: stored_name.clone(),
         kind,
         parent,
         created,
         ceased,
+        frozen_at,
+        frozen_by,
+        identities,
         relation: relation::relation(conn, viewer, &stored_name)?.map(|k| k.gloss()),
         owns,
         descendants,
@@ -345,6 +361,7 @@ pub fn mint(conn: &Connection, caller: &Pen, name: &Pen, kind: &str) -> Result<M
             "{caller} has been retired: a pen that has ceased cannot create pens"
         )));
     }
+    super::pen_authority::ensure_writable(conn, caller)?;
     name.ensure_ascii()?;
     if name.is(crate::identity::ANONYMOUS) {
         return Err(Error::Invalid(format!(
@@ -387,6 +404,7 @@ pub fn mint(conn: &Connection, caller: &Pen, name: &Pen, kind: &str) -> Result<M
 }
 
 pub fn may_act_as(conn: &Connection, proven: &Pen, claimed: &Pen) -> Result<()> {
+    super::pen_authority::ensure_writable(conn, proven)?;
     if proven.is(claimed.as_str()) {
         return Ok(());
     }
@@ -410,6 +428,11 @@ pub fn may_act_as(conn: &Connection, proven: &Pen, claimed: &Pen) -> Result<()> 
     if claimed_ceased.is_some() {
         return Err(Error::Invalid(format!(
             "{claimed} has been retired: a ceased pen cannot be credited for new work"
+        )));
+    }
+    if super::pen_authority::is_frozen(conn, claimed)? {
+        return Err(Error::Invalid(format!(
+            "{claimed} is frozen: it cannot be credited for new work while frozen"
         )));
     }
     if !pen::PenTree::new(conn).is_below(proven_id, claimed_id)? {

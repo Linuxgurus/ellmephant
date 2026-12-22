@@ -14,6 +14,7 @@ pub async fn upsert(
     let scope = authorize(&state, &headers, json)?;
     let bytes = body_bytes(body).await.map_err(|e| ApiError::bad(json, e))?;
     let (patch, as_pen) = parse_patch(&headers, &bytes).map_err(|e| ApiError::bad(json, e))?;
+    let reader = caller.reader();
     let caller = caller
         .pen()
         .map_err(|r| refusal_response(json, r, StatusCode::UNAUTHORIZED))?
@@ -32,7 +33,7 @@ pub async fn upsert(
     {
         Ok(out) => match out.conflict {
             Some(current) => conflict_response(json, scope, out.key.to_string(), current),
-            None => stored_response(server, json, scope, wait, out).await,
+            None => stored_response(server, json, scope, wait, out, reader).await,
         },
         Err(e) => Err(ApiError::store(json, e)),
     }
@@ -79,6 +80,7 @@ async fn stored_response(
     scope: Scope,
     wait: bool,
     out: store::MergeOutcome,
+    reader: store::audience::Reader,
 ) -> ApiResult<Response> {
     let key = out.key.clone();
     let mut result = serde_json::json!({
@@ -88,6 +90,10 @@ async fn stored_response(
         "body_chars": out.body_chars,
         "links": out.links,
     });
+    if out.created {
+        let near = server.near_receipt(out.key.as_str(), reader).await;
+        result["near"] = serde_json::json!(near);
+    }
     if let Some(id) = out.from_record {
         result["from_record"] = serde_json::json!(id);
     }

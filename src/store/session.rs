@@ -15,6 +15,7 @@ mod channel;
 mod config;
 mod consolidator;
 mod mail;
+mod near;
 mod record;
 mod short_term;
 

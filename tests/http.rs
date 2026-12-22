@@ -1191,15 +1191,18 @@ async fn the_two_doors_are_one_core() {
         let (status, http_body, _) = get(&app, uri).await;
         assert_eq!(status, StatusCode::OK, "{uri}: {http_body}");
         let mcp_body = tool(service.peer(), name, args).await;
+        let mut http: serde_json::Value = serde_json::from_str(&http_body).unwrap();
+        let mut mcp: serde_json::Value = serde_json::from_str(&mcp_body).unwrap();
         if name == "memory_stats" {
-            let mut http: serde_json::Value = serde_json::from_str(&http_body).unwrap();
-            let mut mcp: serde_json::Value = serde_json::from_str(&mcp_body).unwrap();
             http.as_object_mut().unwrap().remove("scope");
             mcp.as_object_mut().unwrap().remove("scope");
-            assert_eq!(http, mcp, "{uri} diverged from {name} outside scope");
-        } else {
-            assert_eq!(http_body, mcp_body, "{uri} diverged from {name}");
         }
+        for value in [&mut http, &mut mcp] {
+            if let Some(scope) = value.get_mut("scope_info").and_then(|s| s.as_object_mut()) {
+                scope.remove("reader");
+            }
+        }
+        assert_eq!(http, mcp, "{uri} diverged from {name} outside scope");
     }
 
     let (status, http_body, _) = get(

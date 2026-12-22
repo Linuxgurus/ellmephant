@@ -33,7 +33,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::error::Result;
-use crate::store::audience::Reader;
+use crate::store::audience::{Reader, ReportScope};
 use crate::store::links;
 
 /// The memory that owns this threshold. The row is the store operator's to write; until it
@@ -225,6 +225,7 @@ pub struct Row {
 pub struct Report {
     pub scope: &'static str,
     pub scope_note: &'static str,
+    pub scope_info: ReportScope,
     pub total: usize,
     pub returned: usize,
     pub limit: usize,
@@ -246,6 +247,7 @@ pub fn find_seen(conn: &Connection, reader: &Reader, limit: usize) -> Result<Rep
         ))
     })?;
 
+    let scope_info = ReportScope::with_rows(reader, raw.len() as i64);
     let limit = limit.clamp(1, MAX_LIMIT);
     let mut rows: Vec<Row> = Vec::new();
     let mut skipped_identity = 0;
@@ -272,6 +274,7 @@ pub fn find_seen(conn: &Connection, reader: &Reader, limit: usize) -> Result<Rep
     Ok(Report {
         scope: SCOPE,
         scope_note: SCOPE_NOTE,
+        scope_info,
         total,
         returned: rows.len(),
         limit,

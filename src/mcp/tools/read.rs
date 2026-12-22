@@ -13,7 +13,7 @@ const GET_BATCH_LIMIT: usize = 50;
 impl MemoryServer {
     #[tool(
         name = "memory_unowned",
-        description = "List the rows nobody owns, newest first, with WHY each is ownerless: `disclaimed` (somebody released it — the author is still named, and this is a supported, deliberate state: retiring a descendant can disclaim its rows) or `unrecorded` (no currently existing pen is named as author at all — either a write made with no pen, or a pen that is gone). These are the rows an owner can CLAIM: anyone may adopt an ownerless row. Use it after `memory_stats` says how many; a count without a list gets quoted and never acted on.",
+        description = "List the rows nobody owns, newest first, with WHY each is ownerless: `disclaimed` (somebody released it — the author is still named, and this is a supported, deliberate state: retiring a descendant can disclaim its rows) or `unrecorded` (no currently existing pen is named as author at all — either a write made with no pen, or a pen that is gone). These are the rows an owner can CLAIM: anyone may adopt an ownerless row. Use it after `memory_stats` says how many; a count without a list gets quoted and never acted on. ★ The reply states `scope_info` (`over the N rows you can see`); an empty list is only about your scope.",
         annotations(
             title = "Rows nobody owns",
             read_only_hint = true,
@@ -28,12 +28,15 @@ impl MemoryServer {
     ) -> std::result::Result<String, String> {
         let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let limit = p.limit.unwrap_or(50).clamp(1, 500);
-        let rows = self
-            .with_read("memory_unowned", reader, move |s| s.unowned(limit))
+        let (rows, scope_info) = self
+            .with_read("memory_unowned", reader, move |s| {
+                Ok((s.unowned(limit)?, s.scope_info()?))
+            })
             .await?;
-        Ok(json_ok(
-            serde_json::to_value(&rows).map_err(|e| e.to_string())?,
-        ))
+        Ok(json_ok(serde_json::json!({
+            "scope_info": scope_info,
+            "rows": rows,
+        })))
     }
 
     #[tool(
@@ -450,7 +453,7 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
 
     #[tool(
         name = "memory_dangling",
-        description = "List every BROKEN `[[…]]` edge as a row: the referrer (`from`), the target that resolves to nothing (`to`), and the table it was expected in (`to_type`). ★ Read through the caller's own Reader: an edge is only listed when its REFERRER is visible to you, so a private note's broken links are not reported to anyone else. A target that exists but whose audience excludes you is neither dangling nor healthy — it is absent from this list, and a maintenance reader sees it in `withheld` instead. ★ `memory_stats.dangling` counts DISTINCT MISSING TARGETS, not edges — two bodies pointing at one missing key are `dangling: 1` and TWO rows here, so the count can never tell you which body to repair. Repair by deleting the token, renaming the target, or writing the missing memory; an empty list is the only proof the count is honestly 0.",
+        description = "List every BROKEN `[[…]]` edge as a row: the referrer (`from`), the target that resolves to nothing (`to`), and the table it was expected in (`to_type`). ★ Read through the caller's own Reader: an edge is only listed when its REFERRER is visible to you, so a private note's broken links are not reported to anyone else. A target that exists but whose audience excludes you is neither dangling nor healthy — it is absent from this list, and a maintenance reader sees it in `withheld` instead. ★ `memory_stats.dangling` counts DISTINCT MISSING TARGETS, not edges — two bodies pointing at one missing key are `dangling: 1` and TWO rows here, so the count can never tell you which body to repair. Repair by deleting the token, renaming the target, or writing the missing memory; an empty list is the only proof the count is honestly 0. ★ The reply states `scope_info` (`over the N rows you can see`); an empty list means no visible broken edge, never that the store is clean. Detection runs globally and a finding is shown only to a reader who can see its referrer.",
         annotations(
             title = "Dangling links",
             read_only_hint = true,
@@ -479,7 +482,7 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
 
     #[tool(
         name = "memory_health",
-        description = "One call, five numbers, each carrying its definition: `body_chars`, `log_share` (eight operational-log key prefixes), `dup_pairs` (what `memory_dupes` counts: class `duplicate` only, default cosine distance 0.05 — NOT computed in this call; it is `null` with a `suppressed` line naming `memory_dupes`, the exact finder that returns the pairs), `woven` (one link edge, any direction, with `woven_inbound`/`woven_outbound` beside it) and `cold30` (visible rows older than 30 days that were never read). ★ These numbers are VISIBLE-scoped: they are computed through the caller's own Reader and the response says `scope: \"visible\"`; no store total is reported (shape (a), decided 2026-11-14). `suppressed` names any number that could not be computed — `cold30` is `null`, never `0`, when no visible row is older than 30 days, because `0` would assert 'nothing is cold'; `dup_pairs` is `null`, never `0`, because the finder is budgeted out of this call. Also returns rows, log_chars, dup_pairs_min_distance, cold30_population, tag_distinct, tag_singletons, rows_untagged, edges, edges_per_row and dangling. The shape block reports visible row body distribution (`body_chars_mean`/`body_chars_median`/`body_chars_p90`, `rows_over_2k`/`rows_over_4k`/`rows_over_8k`), versions per row (`versions_per_row_mean`/`versions_per_row_median`), and `outbound_link_pct`; `versions_7d` aggregates consolidator decision records from the last seven days (`rewritten`, `grown`, `split`, `merged`, `rebalanced`, `created`, `discarded`, before/after size medians and p90) with no keys or text. Read-only, no args, no writes.",
+        description = "One call, five numbers, each carrying its definition: `body_chars`, `log_share` (eight operational-log key prefixes), `dup_pairs` (what `memory_dupes` counts: class `duplicate` only, default cosine distance 0.05 — NOT computed in this call; it is `null` with a `suppressed` line naming `memory_dupes`, the exact finder that returns the pairs), `woven` (one link edge, any direction, with `woven_inbound`/`woven_outbound` beside it) and `cold30` (visible rows older than 30 days that were never read). ★ These numbers are VISIBLE-scoped: they are computed through the caller's own Reader and the response says `scope: \"visible\"`; no store total is reported (shape (a), decided 2026-11-14). `suppressed` names any number that could not be computed — `cold30` is `null`, never `0`, when no visible row is older than 30 days, because `0` would assert 'nothing is cold'; `dup_pairs` is `null`, never `0`, because the finder is budgeted out of this call. Also returns rows, log_chars, dup_pairs_min_distance, cold30_population, tag_distinct, tag_singletons, rows_untagged, edges, edges_per_row and dangling. The shape block reports visible row body distribution (`body_chars_mean`/`body_chars_median`/`body_chars_p90`, `rows_over_2k`/`rows_over_4k`/`rows_over_8k`), versions per row (`versions_per_row_mean`/`versions_per_row_median`), and `outbound_link_pct`; `versions_7d` aggregates consolidator decision records from the last seven days (`rewritten`, `grown`, `split`, `merged`, `rebalanced`, `created`, `discarded`, before/after size medians and p90) with no keys or text. `scope_info` states the scope in words (`over the N rows you can see`); these numbers describe that view, never the whole store. Read-only, no args, no writes.",
         annotations(
             title = "Memory health (five numbers)",
             read_only_hint = true,
@@ -510,7 +513,7 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
 
     #[tool(
         name = "memory_stats",
-        description = "Read-only digest of the whole store — counts, size, tag/link shape, top tags, usage (`visits`/`times_useful`), top useful, **top cited** (`top_cited`: the top 10 visible keys by inbound `[[links]]` from visible referrers, with `cited_total` inbound count, `cited_tail` below the cut, `cited_unresolved` edges whose target is missing/expired/hidden, and `cited_distribution` buckets `zero`/`one`/`two_to_five`/`six_plus`; `top_cited` sums + `cited_tail` = `cited_total`, and `cited_total` + `cited_unresolved` = `edges`, and each `top_cited` count agrees with `memory_backlinks`), age, and the ENCODE QUEUE (`encode_pending` documents still owing a vector, `encode_failed` those the encoder gave up on, `encode_oldest_s` how long the oldest has waited; `short_term_pending` unencoded short-term rows that are not expired, `short_term_oldest_unencoded_age_s` how long the oldest such row has waited, `null` when none are pending). A non-empty `encode_pending` is normal — a write schedules its document and returns; a growing `encode_oldest_s` means the worker is not keeping up. ★ Reader-scoped counts are VISIBLE-scoped; `scope` carries `{reader, sees_all}`, and a paired `*_total` field appears only when the store-wide total differs (never hidden content). Store-wide fields (`db_bytes`, `schema`, `encode_pending`, `encode_failed`, `encode_oldest_s`, `short_term_pending`, `short_term_oldest_unencoded_age_s`) stay single-valued. ★ `dangling` is a count of DISTINCT MISSING TARGETS, not edges: `memory_dangling` is the finder that names each broken edge. ★ `linked`/`orphans` follow the edge table PLUS target visibility: an edge to a MISSING key still counts (the row is linked; the target is counted in `dangling`), an edge to a hidden or expired target does NOT (the row is an orphan). `memory_health.woven` is the narrower count (both ends visible, memory link kind only), so linked >= woven and `linked_not_woven` is the difference (its keys in `linked_not_woven_keys`; `linked_not_woven_total` when a total differs) — read `linked_definition`/`orphans_definition` in the reply (soma/ellmephant#372).",
+        description = "Read-only digest of the whole store — counts, size, tag/link shape, top tags, usage (`visits`/`times_useful`), top useful, **top cited** (`top_cited`: the top 10 visible keys by inbound `[[links]]` from visible referrers, with `cited_total` inbound count, `cited_tail` below the cut, `cited_unresolved` edges whose target is missing/expired/hidden, and `cited_distribution` buckets `zero`/`one`/`two_to_five`/`six_plus`; `top_cited` sums + `cited_tail` = `cited_total`, and `cited_total` + `cited_unresolved` = `edges`, and each `top_cited` count agrees with `memory_backlinks`), age, and the ENCODE QUEUE (`encode_pending` documents still owing a vector, `encode_failed` those the encoder gave up on, `encode_oldest_s` how long the oldest has waited; `short_term_pending` unencoded short-term rows that are not expired, `short_term_oldest_unencoded_age_s` how long the oldest such row has waited, `null` when none are pending). A non-empty `encode_pending` is normal — a write schedules its document and returns; a growing `encode_oldest_s` means the worker is not keeping up. ★ Reader-scoped counts are VISIBLE-scoped; `scope` carries `{reader, sees_all}` over the N rows you can see, and a paired `*_total` field appears only when the store-wide total differs (never hidden content). Store-wide fields (`db_bytes`, `schema`, `encode_pending`, `encode_failed`, `encode_oldest_s`, `short_term_pending`, `short_term_oldest_unencoded_age_s`) stay single-valued. ★ `dangling` is a count of DISTINCT MISSING TARGETS, not edges: `memory_dangling` is the finder that names each broken edge. ★ `linked`/`orphans` follow the edge table PLUS target visibility: an edge to a MISSING key still counts (the row is linked; the target is counted in `dangling`), an edge to a hidden or expired target does NOT (the row is an orphan). `memory_health.woven` is the narrower count (both ends visible, memory link kind only), so linked >= woven and `linked_not_woven` is the difference (its keys in `linked_not_woven_keys`; `linked_not_woven_total` when a total differs) — read `linked_definition`/`orphans_definition` in the reply (soma/ellmephant#372).",
         annotations(
             title = "Store stats",
             read_only_hint = true,
@@ -535,7 +538,7 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
 
     #[tool(
         name = "memory_garbage",
-        description = "Rank the rows most likely to be garbage — a REVIEW QUEUE, never a delete list. Read-only, no encoder, one query; its counters are correlated subqueries per row, so this is a sweep-time call, not a hot-path one. ★ The score (0-100) is additive and fully decomposed beside every row (`components`: age, silence, unlinked, isolated, unmaintained, untagged, optional text), so the ranking can be argued with rather than trusted. Signals come from the tables only: upvotes, distinct inbound/outbound links, version snapshots, tags, project preload. Hard exclusions (never returned unless `include_protected`): in a project preload, 5+ votes, 3+ inbound links. Defaults: `min_score` 60, `age_min_days` 21, 0.3 points/day after the floor, `max_votes` 0, `max_in_links` 0. `visits` is returned as evidence and NEVER scored — it counts automation, not interest. `likely_verb` is a proposal (`read` is a complete answer); this call changes nothing. VISIBLE-scoped: `scope: \"visible\"`, and the reply states the true `total` before `limit`.",
+        description = "Rank the rows most likely to be garbage — a REVIEW QUEUE, never a delete list. Read-only, no encoder, one query; its counters are correlated subqueries per row, so this is a sweep-time call, not a hot-path one. ★ The score (0-100) is additive and fully decomposed beside every row (`components`: age, silence, unlinked, isolated, unmaintained, untagged, optional text), so the ranking can be argued with rather than trusted. Signals come from the tables only: upvotes, distinct inbound/outbound links, version snapshots, tags, project preload. Hard exclusions (never returned unless `include_protected`): in a project preload, 5+ votes, 3+ inbound links. Defaults: `min_score` 60, `age_min_days` 21, 0.3 points/day after the floor, `max_votes` 0, `max_in_links` 0. `visits` is returned as evidence and NEVER scored — it counts automation, not interest. `likely_verb` is a proposal (`read` is a complete answer); this call changes nothing. VISIBLE-scoped: `scope: \"visible\"`, `scope_info` states `over the N rows you can see`, and the reply states the true `total` before `limit`; an empty list means no visible nomination, never that the store is clean.",
         annotations(
             title = "Likely garbage (ranked)",
             read_only_hint = true,
@@ -565,7 +568,7 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
 
     #[tool(
         name = "memory_style",
-        description = "Find rows whose BODY is not in the written smart-caveman style — one ruler, shared with the advisory `style` on writes. Read-only, no encoder, no writes. ★ Three rules, each a stated threshold: `glue` (droppable stopwords above 30% of all tokens, judged from 40 tokens up), `filler` (2+ hedge phrases), `markup` (bold `**`, or a line starting `#`). Code spans, blockquotes, quoted speech and `[[links]]` count as evidence, not glue; identity rows (`self:*`, `self-<pen>`, `agent-bootstrap`) are prose by design and are never returned. ★ A row here is a nomination for an EDIT, never a delete: style is authored, not administered. Every row carries a 0-100 `score`, its `reasons` and the `metrics` that produced them, so the number can be argued with. VISIBLE-scoped; `total` is the true count before `limit`.",
+        description = "Find rows whose BODY is not in the written smart-caveman style — one ruler, shared with the advisory `style` on writes. Read-only, no encoder, no writes. ★ Three rules, each a stated threshold: `glue` (droppable stopwords above 30% of all tokens, judged from 40 tokens up), `filler` (2+ hedge phrases), `markup` (bold `**`, or a line starting `#`). Code spans, blockquotes, quoted speech and `[[links]]` count as evidence, not glue; identity rows (`self:*`, `self-<pen>`, `agent-bootstrap`) are prose by design and are never returned. ★ A row here is a nomination for an EDIT, never a delete: style is authored, not administered. Every row carries a 0-100 `score`, its `reasons` and the `metrics` that produced them, so the number can be argued with. VISIBLE-scoped; `scope_info` states `over the N rows you can see` and `total` is the true count before `limit`; an empty list means no visible row over threshold, never that the store is clean.",
         annotations(
             title = "Style drift (ranked)",
             read_only_hint = true,
@@ -613,9 +616,9 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
         let max_distance = p.max_distance.unwrap_or(store::dupes::DEFAULT_MAX_DISTANCE);
         let limit = p.limit.unwrap_or(DUPES_LIMIT);
         if p.plan.unwrap_or(false) {
-            let plan = self
+            let (plan, scope) = self
                 .with_read("memory_dupes", reader.clone(), move |s| {
-                    s.dupes_plan(max_distance, limit)
+                    Ok((s.dupes_plan(max_distance, limit)?, s.scope_info()?))
                 })
                 .await?;
             tracing::info!(
@@ -626,11 +629,12 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
                 max_distance,
                 "dupes plan"
             );
-            return crate::wire::dupes::plan_to_wire_json(&plan).map_err(|e| e.to_string());
+            return crate::wire::dupes::plan_to_wire_json_scoped(&plan, Some(&scope))
+                .map_err(|e| e.to_string());
         }
-        let pairs = self
+        let (pairs, scope) = self
             .with_read("memory_dupes", reader.clone(), move |s| {
-                s.dupes(max_distance, limit)
+                Ok((s.dupes(max_distance, limit)?, s.scope_info()?))
             })
             .await?;
         tracing::info!(
@@ -639,12 +643,12 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
             max_distance,
             "dupes"
         );
-        crate::wire::dupes::to_wire_json(&pairs).map_err(|e| e.to_string())
+        crate::wire::dupes::to_wire_json_scoped(&pairs, Some(&scope)).map_err(|e| e.to_string())
     }
 
     #[tool(
         name = "memory_triage_list",
-        description = "List the latest READ verdict per memory pair from `memory_triage`, newest first. Read-only and VISIBLE-scoped: a pair is listed only while both memories are visible to this caller's Reader; `stale` is recomputed from the current title+body hashes on every call. `stale: true` returns only verdicts whose recorded hashes no longer match the current texts (the pair needs re-reading); `stale: false` only fresh verdicts; omit for both. The reply states the true `total` before `limit`. A rename changes a pair's address, so its old verdict is no longer listed here (rewriting triage keys on rename belongs to #256).",
+        description = "List the latest READ verdict per memory pair from `memory_triage`, newest first. Read-only and VISIBLE-scoped: a pair is listed only while both memories are visible to this caller's Reader; `stale` is recomputed from the current title+body hashes on every call. `stale: true` returns only verdicts whose recorded hashes no longer match the current texts (the pair needs re-reading); `stale: false` only fresh verdicts; omit for both. `scope_info` states `over the N rows you can see`, and the reply states the true `total` before `limit`. A rename changes a pair's address, so its old verdict is no longer listed here (rewriting triage keys on rename belongs to #256).",
         annotations(
             title = "List triage verdicts",
             read_only_hint = true,
@@ -682,7 +686,7 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
 
     #[tool(
         name = "memory_tag_collisions",
-        description = "Audit visible tags for mechanical collisions: groups whose tags differ only by case, singular/plural (`s`/`es`/`ies`), or edit distance <= 1, with counts and row keys. Pure string work, no judgements and no semantic synonyms. Known false friends are reported separately in `excluded` (`todo`/`todos`); double-tagging — a row carrying BOTH tags of a pair — is reported as its own `double_tagged` class, never hidden by a merge. Read-only, VISIBLE-scoped through the caller's Reader.",
+        description = "Audit visible tags for mechanical collisions: groups whose tags differ only by case, singular/plural (`s`/`es`/`ies`), or edit distance <= 1, with counts and row keys. Pure string work, no judgements and no semantic synonyms. Known false friends are reported separately in `excluded` (`todo`/`todos`); double-tagging — a row carrying BOTH tags of a pair — is reported as its own `double_tagged` class, never hidden by a merge. Read-only, VISIBLE-scoped through the caller's Reader; detection runs globally and a collision involving a row you cannot see is absent, never redacted. `scope_info` states `over the N rows you can see`.",
         annotations(
             title = "Find tag collisions",
             read_only_hint = true,

@@ -8,6 +8,7 @@ use crate::embed::projection;
 use crate::error::{Error, Result};
 use crate::index;
 use crate::names::{Audience, Key, Pen};
+use crate::store::audience::ReportScope;
 
 static LINK_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[\[((?:prj:)?[a-z0-9-]+)\]\]").expect("link regex is valid"));
@@ -220,6 +221,7 @@ pub fn group_dangling(rows: Vec<(String, Kind, String)>) -> Result<Vec<Dangling>
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Audit {
+    pub scope_info: ReportScope,
     /// Edges whose target genuinely does not exist. Visible to every reader that can see the
     /// referrer, because a broken link is the one thing the referrer can repair itself.
     pub dangling: Vec<DanglingEdge>,
@@ -261,6 +263,7 @@ pub fn audit(conn: &Connection, reader: &crate::store::audience::Reader) -> Resu
         None
     };
     Ok(Audit {
+        scope_info: ReportScope::of(conn, reader)?,
         dangling: edges(dangling_rows(conn, reader)?),
         withheld,
     })
@@ -293,10 +296,10 @@ fn dangling_rows(
     conn: &Connection,
     reader: &crate::store::audience::Reader,
 ) -> Result<Vec<(String, Kind, String)>> {
-    let scope = reader.scope();
+    let scope = crate::store::audience::Scope::all_live();
     let rows = scope.rows(
         conn,
-        "SELECT l.to_key, l.to_type, m.key FROM memory_link l
+        "SELECT l.to_key, l.to_type, m.key, m.audience FROM memory_link l
            JOIN memory m ON m.id = l.from_id
           WHERE ((l.to_type = 'memory'  AND l.to_key NOT IN (SELECT key FROM memory))
               OR (l.to_type = 'project' AND l.to_key NOT IN (SELECT key FROM project)))
@@ -307,10 +310,15 @@ fn dangling_rows(
                 r.get::<_, String>(0)?,
                 Kind::from_stored(&r.get::<_, String>(1)?),
                 r.get::<_, String>(2)?,
+                r.get::<_, Audience>(3)?,
             ))
         },
     )?;
-    Ok(rows)
+    Ok(rows
+        .into_iter()
+        .filter(|(_, _, _, audience)| reader.sees(audience))
+        .map(|(to_key, to_type, from_key, _)| (to_key, to_type, from_key))
+        .collect())
 }
 
 /// Edges that cross a narrower audience than the referrer's. Today that is exactly "a public body

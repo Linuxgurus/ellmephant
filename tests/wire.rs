@@ -3,6 +3,7 @@
 
 use ellmephant::search::{Bundle, Hit, Neighbor, SearchMeta, Via};
 use ellmephant::store::Memory;
+use ellmephant::store::audience::{Reader, ReportScope};
 use ellmephant::store::dupes::{Class, DupePair, MergePlan, PlanEntry, Refusal};
 use ellmephant::store::garbage::{
     self, Components, Evidence, Report as GarbageReport, Row as GarbageRow,
@@ -12,6 +13,10 @@ use ellmephant::store::project::{Project, Ref, View};
 use ellmephant::store::style::{self, Report as StyleReport, Row as StyleRow, StyleMetrics};
 use ellmephant::wire::search::{Field, Fields};
 
+fn scope_info() -> ReportScope {
+    ReportScope::with_rows(&Reader::anonymous(), 0)
+}
+
 fn styled_report(
     scope: &'static str,
     scope_note: &'static str,
@@ -20,6 +25,7 @@ fn styled_report(
     StyleReport {
         scope,
         scope_note,
+        scope_info: scope_info(),
         total: rows.len(),
         returned: rows.len(),
         limit: style::DEFAULT_LIMIT,
@@ -36,6 +42,7 @@ fn garbage_report(
     GarbageReport {
         scope,
         scope_note,
+        scope_info: scope_info(),
         total: rows.len(),
         returned: rows.len(),
         limit: garbage::DEFAULT_LIMIT,
@@ -118,7 +125,7 @@ fn style_and_garbage_envelopes_keep_field_order() {
     assert_eq!(
         ellmephant::wire::style::to_wire_json(&style).unwrap(),
         concat!(
-            r#"{"scope":"visible","scope_note":"note","total":0,"returned":0,"limit":50,"#,
+            r#"{"scope":"visible","scope_note":"note","scope_info":{"reader":"anonymous","sees_all":false,"rows":0,"statement":"over the 0 rows you can see"},"total":0,"returned":0,"limit":50,"#,
             r#""skipped_identity":0,"cols":["key","title","score","reasons","metrics"],"rows":[]}"#
         )
     );
@@ -127,7 +134,7 @@ fn style_and_garbage_envelopes_keep_field_order() {
     assert_eq!(
         ellmephant::wire::garbage::to_wire_json(&garbage).unwrap(),
         concat!(
-            r#"{"scope":"visible","scope_note":"note","total":0,"returned":0,"limit":50,"#,
+            r#"{"scope":"visible","scope_note":"note","scope_info":{"reader":"anonymous","sees_all":false,"rows":0,"statement":"over the 0 rows you can see"},"total":0,"returned":0,"limit":50,"#,
             r#""include_protected":false,"include_text_classes":false,"cols":["class","key","#,
             r#""title","score","reason","likely_verb","components","evidence"],"rows":[]}"#
         )
@@ -137,22 +144,24 @@ fn style_and_garbage_envelopes_keep_field_order() {
 #[test]
 fn links_envelopes_keep_field_order_and_omit_withheld() {
     let audit = Audit {
+        scope_info: scope_info(),
         dangling: vec![],
         withheld: None,
     };
     assert_eq!(
         ellmephant::wire::links::dangling_to_wire_json(&audit).unwrap(),
-        r#"{"cols":["from","to","to_type"],"targets":0,"dangling":[]}"#
+        r#"{"cols":["from","to","to_type"],"scope_info":{"reader":"anonymous","sees_all":false,"rows":0,"statement":"over the 0 rows you can see"},"targets":0,"dangling":[]}"#
     );
 
     let audit = Audit {
+        scope_info: scope_info(),
         dangling: vec![],
         withheld: Some(vec![]),
     };
     assert_eq!(
         ellmephant::wire::links::dangling_to_wire_json(&audit).unwrap(),
         concat!(
-            r#"{"cols":["from","to","to_type"],"targets":0,"dangling":[],"#,
+            r#"{"cols":["from","to","to_type"],"scope_info":{"reader":"anonymous","sees_all":false,"rows":0,"statement":"over the 0 rows you can see"},"targets":0,"dangling":[],"#,
             r#""withheld":[],"withheld_targets":0}"#
         )
     );
@@ -369,6 +378,7 @@ fn scope_and_identifier_quotes_are_escaped_in_style_and_garbage() {
 fn identifier_quotes_are_escaped_in_links_projects_and_dupes() {
     let weird = "k\"ey\nline\u{1}";
     let audit = Audit {
+        scope_info: scope_info(),
         dangling: vec![DanglingEdge {
             from_key: weird.into(),
             to_key: weird.into(),

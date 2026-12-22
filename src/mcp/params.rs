@@ -68,7 +68,7 @@ bodies — a keeper/loser plan is safe), `series` (both keys are dated steps of 
 — each row is the only record of its day), `artifact` (both bodies are verbatim captures with a \
 recoverable source — collapse into ONE row that cites it), `distinct` (close by embedding, different \
 by content: report and move on). `plan: true` returns the merge plan instead: keeper/absorbed steps \
-for `duplicate` only, and a refusal with its reason for every other pair. ★ The reply carries `see_also`, naming the store's adjudication note: read that key BEFORE opening two bodies. `class` is a hint, not a verdict, and `distinct` is where real duplicates hide.";
+for `duplicate` only, and a refusal with its reason for every other pair. ★ The reply carries `see_also`, naming the store's adjudication note: read that key BEFORE opening two bodies. `class` is a hint, not a verdict, and `distinct` is where real duplicates hide. ★ Detection is global, reporting is per reader: a pair is invisible unless you can see BOTH rows, because a duplicate involving a private row belongs to that pen alone — never to another reader, not even redacted. The reply states `scope_info` (`over the N rows you can see`); an empty list means no visible pair, never that the store is clean.";
 
 pub(crate) const DUPES_LIMIT: usize = 50;
 

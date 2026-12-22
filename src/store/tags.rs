@@ -4,7 +4,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde::Serialize;
 
 use crate::error::{Error, Result};
-use crate::names::Pen;
+use crate::names::{Audience, Pen};
+use crate::store::audience::ReportScope;
 use crate::store::codec;
 
 pub fn normalize(raw: &str) -> Option<String> {
@@ -141,6 +142,7 @@ pub struct FalseFriend {
 pub struct Collisions {
     pub scope: &'static str,
     pub scope_note: &'static str,
+    pub scope_info: ReportScope,
     pub total_tags: usize,
     pub pairs: Vec<CollisionPair>,
     /// A real double-tagging bug, reported as its own class — never hidden by a merge.
@@ -219,15 +221,37 @@ pub fn collisions(
     conn: &Connection,
     reader: &crate::store::audience::Reader,
 ) -> Result<Collisions> {
-    let rows = visible_assignments(conn, reader)?;
+    let scope = crate::store::audience::Scope::all_live();
+    let rows = scope.rows(
+        conn,
+        "SELECT key, tags, audience FROM memory WHERE {pred} ORDER BY key",
+        |r| {
+            let key: String = r.get(0)?;
+            let raw: String = r.get(1)?;
+            let audience: Audience = r.get(2)?;
+            Ok((key, decode(&raw), audience))
+        },
+    )?;
+    let mut visible_rows = 0i64;
+    let mut visible_tags: BTreeSet<String> = BTreeSet::new();
     let mut by_tag: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (key, tags) in rows {
+    let mut audiences: BTreeMap<String, Audience> = BTreeMap::new();
+    for (key, tags, audience) in rows {
+        if reader.sees(&audience) {
+            visible_rows += 1;
+            visible_tags.extend(tags.iter().cloned());
+        }
         for tag in tags {
             by_tag.entry(tag).or_default().insert(key.clone());
         }
+        audiences.insert(key, audience);
     }
     let tags: Vec<String> = by_tag.keys().cloned().collect();
-    let total_tags = tags.len();
+    let total_tags = visible_tags.len();
+    let sees = |keys: &[String]| {
+        keys.iter()
+            .all(|k| audiences.get(k).is_some_and(|a| reader.sees(a)))
+    };
     let mut pairs = Vec::new();
     let mut double_tagged = Vec::new();
     let mut excluded = Vec::new();
@@ -241,13 +265,16 @@ pub fn collisions(
             let a_set = &by_tag[a];
             let b_set = &by_tag[b];
             let both: Vec<String> = a_set.intersection(b_set).cloned().collect();
+            let inputs: Vec<String> = a_set.union(b_set).cloned().collect();
             if is_false_friend(a, b) {
-                excluded.push(FalseFriend {
-                    a: a.clone(),
-                    b: b.clone(),
-                    reason: "false friend: a state word vs the open-work convention; never merged",
-                });
-            } else {
+                if sees(&inputs) {
+                    excluded.push(FalseFriend {
+                        a: a.clone(),
+                        b: b.clone(),
+                        reason: "false friend: a state word vs the open-work convention; never merged",
+                    });
+                }
+            } else if sees(&inputs) {
                 pairs.push(CollisionPair {
                     a: a.clone(),
                     b: b.clone(),
@@ -259,7 +286,7 @@ pub fn collisions(
                     double_tagged: both.clone(),
                 });
             }
-            if !both.is_empty() {
+            if !both.is_empty() && sees(&both) {
                 double_tagged.push(DoubleTagged {
                     tags: [a.clone(), b.clone()],
                     rule,
@@ -272,6 +299,7 @@ pub fn collisions(
         scope: "visible",
         scope_note: "Counts and keys are VISIBLE-scoped through the caller's Reader; the \
 predicates are pure string rules.",
+        scope_info: ReportScope::with_rows(reader, visible_rows),
         total_tags,
         pairs,
         double_tagged,

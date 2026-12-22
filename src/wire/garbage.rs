@@ -1,6 +1,7 @@
 use serde::Serialize;
 
 use crate::error::Result;
+use crate::store::audience::ReportScope;
 use crate::store::garbage::{Components, Evidence, Report};
 
 #[derive(Serialize)]
@@ -19,6 +20,7 @@ struct GarbageRow<'a>(
 struct GarbageEnvelope<'a> {
     scope: &'a str,
     scope_note: &'a str,
+    scope_info: &'a ReportScope,
     total: usize,
     returned: usize,
     limit: usize,
@@ -50,6 +52,7 @@ pub fn to_wire_json(report: &Report) -> Result<String> {
     crate::wire::to_json(&GarbageEnvelope {
         scope: report.scope,
         scope_note: report.scope_note,
+        scope_info: &report.scope_info,
         total: report.total,
         returned: report.returned,
         limit: report.limit,

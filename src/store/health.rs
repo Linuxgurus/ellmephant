@@ -2,7 +2,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::error::Result;
-use crate::store::audience::Reader;
+use crate::store::audience::{Reader, ReportScope};
 use crate::store::stats;
 
 pub const SCOPE: &str = "visible";
@@ -80,6 +80,7 @@ pub struct WeeklyVersions {
 pub struct Health {
     pub scope: &'static str,
     pub scope_note: &'static str,
+    pub scope_info: ReportScope,
 
     pub rows: i64,
     pub body_chars: i64,
@@ -149,6 +150,7 @@ pub fn compute_seen(conn: &Connection, reader: &Reader) -> Result<Health> {
     Ok(Health {
         scope: SCOPE,
         scope_note: SCOPE_NOTE,
+        scope_info: ReportScope::with_rows(reader, s.memories),
         rows: s.memories,
         body_chars: s.body_chars,
         log_chars: measures.log_chars,

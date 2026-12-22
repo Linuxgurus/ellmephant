@@ -58,6 +58,12 @@ impl MemoryServer {
             "body_chars": outcome.body_chars,
             "links": outcome.links,
         });
+        if outcome.created {
+            let reader =
+                crate::mcp::context::reader_of(&ctx, self.declared.as_deref(), &self.paths);
+            let near = self.near_receipt(outcome.key.as_str(), reader).await;
+            reply["near"] = serde_json::json!(near);
+        }
         if let Some(id) = outcome.from_record {
             reply["from_record"] = serde_json::json!(id);
         }
@@ -156,7 +162,7 @@ impl MemoryServer {
 
     #[tool(
         name = "memory_history_erase",
-        description = "Erase HISTORY — the versions a delete keeps. This is the store's only act that destroys text: `memory_delete` snapshots the row and keeps its versions, so every deleted key still holds its body in full, and a hygiene sweep reduces ROWS while the BYTES stay. \n\n`orphans: true` erases every key whose memory row is gone (the pile that grows by itself), in one transaction, and reports how many keys and versions went. `key: <slug>` erases one, and only if its row is already gone — a live row's history is the only copy of what it said, so delete first, then erase. \n\n`confirm: true` is required: nothing can restore this.",
+        description = "Erase HISTORY — the versions a delete keeps. This is the store's only act that destroys text: `memory_delete` snapshots the row and keeps its versions, so every deleted key still holds its body in full, and a hygiene sweep reduces ROWS while the BYTES stay. \n\n`orphans: true` erases every key whose memory row is gone (the pile that grows by itself), in one transaction, and reports how many keys and versions went. `key: <slug>` erases one, and only if its row is already gone — a live row's history is the only copy of what it said, so delete first, then erase. `keep: <n>` applies retention: keeps the newest N per key and erases older versions, never below 1; live rows need write authority (owner, ancestor, or allowed audience) and an unheld protected lease is refused per key, reported in `refused`. \n\n`confirm: true` is required: nothing can restore this.",
         annotations(
             title = "Erase memory history",
             read_only_hint = false,
@@ -176,8 +182,8 @@ impl MemoryServer {
             );
         }
         let pen = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        match (p.key, p.orphans.unwrap_or(false)) {
-            (Some(key), false) => {
+        match (p.key, p.orphans.unwrap_or(false), p.keep) {
+            (Some(key), false, None) => {
                 let key = crate::names::Key::new(&key).map_err(|e| e.to_string())?;
                 let done = self
                     .with_store("memory_history_erase", move |s| {
@@ -190,7 +196,7 @@ impl MemoryServer {
                     "versions_erased": done.1,
                 })))
             }
-            (None, true) => {
+            (None, true, None) => {
                 let (keys, versions) = self
                     .with_store("memory_history_erase", move |s| s.erase_orphan_history())
                     .await?;
@@ -201,8 +207,26 @@ impl MemoryServer {
                     "versions_erased": versions,
                 })))
             }
+            (None, false, Some(keep)) => {
+                let actor = pen.clone();
+                let report = self
+                    .with_store("memory_history_erase", move |s| {
+                        s.erase_older_history(keep, &actor)
+                    })
+                    .await?;
+                tracing::info!(
+                    tool = "memory_history_erase",
+                    keep,
+                    keys = report.keys_pruned,
+                    versions = report.versions_erased,
+                    refused = report.refused.len(),
+                    pen = %pen,
+                    "old history erased"
+                );
+                Ok(json_ok(serde_json::to_value(report).map_err(|e| e.to_string())?))
+            }
             _ => Err(
-                "pass exactly one of `key` (one deleted key) or `orphans: true` (all of them)"
+                "pass exactly one of `key` (one deleted key), `orphans: true` (all of them), or `keep: N` (retain newest N per key)"
                     .to_string(),
             ),
         }

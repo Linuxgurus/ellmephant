@@ -152,6 +152,7 @@ mod real {
     }
 
     const CHUNK_OVERLAP: usize = 64;
+    const FORWARD_BATCH: usize = 8;
 
     impl Qwen3Embedder {
         pub fn load(dir: &Path, opts: &Options<'_>) -> Result<Self> {
@@ -212,6 +213,18 @@ mod real {
             })
         }
 
+        fn finish_vector(&self, vector: &mut [f32]) -> Result<()> {
+            if vector.len() != self.dim {
+                return Err(Error::Model(format!(
+                    "model produced dim {} but {} is configured",
+                    vector.len(),
+                    self.dim
+                )));
+            }
+            l2_normalize(vector);
+            Ok(())
+        }
+
         fn forward_ids(&self, ids: &[u32]) -> Result<Vec<f32>> {
             let len = ids.len();
             if len == 0 {
@@ -231,16 +244,102 @@ mod real {
                 .and_then(|t| t.to_dtype(DType::F32))
                 .map_err(|e| candle(e, "pool last token"))?;
             let mut vector: Vec<f32> = pooled.to_vec1().map_err(|e| candle(e, "read vector"))?;
-
-            if vector.len() != self.dim {
-                return Err(Error::Model(format!(
-                    "model produced dim {} but {} is configured",
-                    vector.len(),
-                    self.dim
-                )));
-            }
-            l2_normalize(&mut vector);
+            self.finish_vector(&mut vector)?;
             Ok(vector)
+        }
+
+        fn forward_batch(&self, sequences: &[&[u32]]) -> Result<Vec<Vec<f32>>> {
+            if sequences.is_empty() {
+                return Ok(Vec::new());
+            }
+            let mut out = Vec::with_capacity(sequences.len());
+            for batch in sequences.chunks(FORWARD_BATCH) {
+                if batch.iter().any(|seq| seq.is_empty()) {
+                    return Err(Error::Config("empty tokenization".into()));
+                }
+                let width = batch.iter().map(|seq| seq.len()).max().unwrap_or(0);
+                let mut flat = vec![0u32; batch.len() * width];
+                for (row, seq) in batch.iter().enumerate() {
+                    flat[row * width..row * width + seq.len()].copy_from_slice(seq);
+                }
+                let input = Tensor::from_vec(flat, (batch.len(), width), &self.device)
+                    .map_err(|e| candle(e, "input tensor"))?;
+
+                let mut model = self.model.clone();
+                let hidden = model
+                    .forward(&input, 0)
+                    .map_err(|e| candle(e, "qwen3 forward"))?;
+
+                for (row, seq) in batch.iter().enumerate() {
+                    let pooled = hidden
+                        .narrow(0, row, 1)
+                        .and_then(|t| t.narrow(1, seq.len() - 1, 1))
+                        .and_then(|t| t.flatten_all())
+                        .and_then(|t| t.to_dtype(DType::F32))
+                        .map_err(|e| candle(e, "pool last token"))?;
+                    let mut vector: Vec<f32> =
+                        pooled.to_vec1().map_err(|e| candle(e, "read vector"))?;
+                    self.finish_vector(&mut vector)?;
+                    out.push(vector);
+                }
+            }
+            Ok(out)
+        }
+
+        fn embed_tokenized(&self, tokenized: &[Vec<u32>]) -> Result<Vec<Vec<f32>>> {
+            if tokenized.is_empty() {
+                return Ok(Vec::new());
+            }
+            let ranges: Vec<Vec<(usize, usize)>> = tokenized
+                .iter()
+                .map(|ids| super::chunk_ranges(ids.len(), self.max_len, CHUNK_OVERLAP))
+                .collect();
+            let total: usize = ranges.iter().map(Vec::len).sum();
+            if total == 0 {
+                return Err(Error::Config("empty tokenization".into()));
+            }
+            let sequences: Vec<&[u32]> = ranges
+                .iter()
+                .enumerate()
+                .flat_map(|(ti, rs)| {
+                    rs.iter()
+                        .map(move |&(start, end)| &tokenized[ti][start..end])
+                })
+                .collect();
+            let vectors = if sequences.len() == 1 {
+                vec![self.forward_ids(sequences[0])?]
+            } else {
+                self.forward_batch(&sequences)?
+            };
+
+            let mut outputs = Vec::with_capacity(tokenized.len());
+            let mut cursor = 0;
+            for rs in &ranges {
+                if rs.len() == 1 {
+                    outputs.push(vectors[cursor].clone());
+                    cursor += 1;
+                    continue;
+                }
+                let mut sum = vec![0.0f32; self.dim];
+                let mut weight_total = 0.0f32;
+                for &(start, end) in rs {
+                    let vector = &vectors[cursor];
+                    cursor += 1;
+                    let weight = (end - start) as f32;
+                    for (acc, value) in sum.iter_mut().zip(vector) {
+                        *acc += value * weight;
+                    }
+                    weight_total += weight;
+                }
+                if weight_total > 0.0 {
+                    for value in &mut sum {
+                        *value /= weight_total;
+                    }
+                }
+                l2_normalize(&mut sum);
+                outputs.push(sum);
+            }
+            Ok(outputs)
         }
 
         fn embed_text(&self, text: &str) -> Result<Vec<f32>> {
@@ -248,27 +347,9 @@ mod real {
             if ids.is_empty() {
                 return Err(Error::Config("empty tokenization".into()));
             }
-            let ranges = super::chunk_ranges(ids.len(), self.max_len, CHUNK_OVERLAP);
-            if ranges.len() == 1 {
-                return self.forward_ids(&ids);
-            }
-            let mut sum = vec![0.0f32; self.dim];
-            let mut weight_total = 0.0f32;
-            for (start, end) in ranges {
-                let vector = self.forward_ids(&ids[start..end])?;
-                let weight = (end - start) as f32;
-                for (acc, value) in sum.iter_mut().zip(vector) {
-                    *acc += value * weight;
-                }
-                weight_total += weight;
-            }
-            if weight_total > 0.0 {
-                for value in &mut sum {
-                    *value /= weight_total;
-                }
-            }
-            l2_normalize(&mut sum);
-            Ok(sum)
+            let mut out = self.embed_tokenized(&[ids])?;
+            out.pop()
+                .ok_or_else(|| Error::Config("empty embed batch".into()))
         }
 
         pub fn instruction(&self) -> &str {
@@ -286,7 +367,18 @@ mod real {
         }
 
         fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-            texts.iter().map(|t| self.embed_text(t)).collect()
+            if texts.is_empty() {
+                return Ok(Vec::new());
+            }
+            let mut tokenized = Vec::with_capacity(texts.len());
+            for text in texts {
+                let ids = tokenize::encode(&self.tokenizer, text)?;
+                if ids.is_empty() {
+                    return Err(Error::Config("empty tokenization".into()));
+                }
+                tokenized.push(ids);
+            }
+            self.embed_tokenized(&tokenized)
         }
 
         fn embed_query(&self, text: &str) -> Result<Vec<f32>> {

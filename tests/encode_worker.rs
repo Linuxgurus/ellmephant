@@ -330,6 +330,109 @@ fn many_writers_and_one_worker_converge_without_drift() {
 }
 
 #[test]
+fn the_worker_embeds_pending_memories_in_batches() {
+    let (_dir, paths) = common::temp_store();
+    let cfg = Config {
+        model: MODEL.to_string(),
+        dim: DIM,
+        ..Config::default()
+    };
+    let spec = Spec::from_config(&cfg, &paths);
+    let counting = Arc::new(Mutex::new(Vec::<usize>::new()));
+    struct Counting(Arc<Mutex<Vec<usize>>>);
+    impl Embedder for Counting {
+        fn dim(&self) -> usize {
+            DIM
+        }
+        fn model_id(&self) -> &str {
+            MODEL
+        }
+        fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+            self.0.lock().unwrap().push(texts.len());
+            ellmephant::embed::HashEmbedder::new(DIM).embed(texts)
+        }
+    }
+
+    let session = Session::open(paths.clone(), cfg, spec)
+        .expect("open store")
+        .with_embedder(Box::new(Counting(Arc::clone(&counting))));
+    let shared = Arc::new(Mutex::new(session));
+    for n in 0..12 {
+        shared
+            .lock()
+            .unwrap()
+            .memory_merge(&patch(&format!("doc-{n}"), &format!("body {n}")))
+            .expect("write");
+    }
+
+    let server = MemoryServer::with_watch(Arc::clone(&shared), Arc::new(LockWatch::new()));
+    let mut worker = server.spawn_encode_worker(Duration::from_millis(5));
+    let idle = db::open_read_only(&paths).expect("read the store");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ellmephant::store::encode::pending(&idle).expect("queue") > 0
+        || ellmephant::index::vec::count(&idle).expect("vectors") < 12
+    {
+        assert!(Instant::now() < deadline, "the worker did not drain");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    worker.stop();
+
+    let sizes = counting.lock().unwrap().clone();
+    assert!(
+        sizes.len() < 12,
+        "the worker embedded one document per call: {sizes:?}"
+    );
+    assert!(
+        sizes.iter().any(|&n| n > 1),
+        "no call carried more than one document: {sizes:?}"
+    );
+    assert_eq!(
+        sizes.iter().sum::<usize>(),
+        12,
+        "every document was embedded once"
+    );
+}
+
+#[test]
+#[ignore = "needs downloaded Qwen3 weights (ELLMEPHANT_TEST_MODEL_DIR)"]
+fn the_real_encoder_batches_without_changing_vectors() {
+    use ellmephant::embed::qwen3::{Options, Qwen3Embedder};
+
+    let dir = std::env::var("ELLMEPHANT_TEST_MODEL_DIR")
+        .expect("set ELLMEPHANT_TEST_MODEL_DIR to a flat weights dir");
+    let cfg = Config::default();
+    let embedder = Qwen3Embedder::load(
+        std::path::Path::new(&dir),
+        &Options::new(cfg.dim, "cpu", "bf16", ""),
+    )
+    .expect("load the real encoder");
+    let texts = vec![
+        "short text".to_string(),
+        "a medium length document with several words about logs and clusters".to_string(),
+        "alpha ".repeat(700),
+    ];
+    let batch = embedder.embed(&texts).expect("batched embed");
+    assert_eq!(batch.len(), texts.len());
+    for (index, (text, batched)) in texts.iter().zip(&batch).enumerate() {
+        let single = embedder.embed_one(text).expect("single embed");
+        let cosine = dot(&single, batched);
+        assert!(
+            cosine > 0.9999,
+            "document {index}: batched cosine {cosine} differs from single"
+        );
+        let max_diff = single
+            .iter()
+            .zip(batched)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_diff < 1e-4,
+            "document {index}: batched component diff {max_diff} differs from single"
+        );
+    }
+}
+
+#[test]
 #[ignore = "needs downloaded Qwen3 weights (ELLMEPHANT_TEST_MODEL_DIR)"]
 fn the_worker_drives_the_real_encoder() {
     use ellmephant::embed::qwen3::{Options, Qwen3Embedder};

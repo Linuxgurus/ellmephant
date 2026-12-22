@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 use rusqlite::Connection;
 
+use super::signals::PairSignals;
 use super::{Class, DUPLICATE_OVERLAP};
 use crate::error::{Error, Result};
 
@@ -20,7 +21,7 @@ pub(super) enum Marker {
 pub(super) struct RowFacts {
     pub(super) key: String,
     pub(super) title: String,
-    body: String,
+    pub(super) body: String,
     text: String,
     rev: Option<(u32, String)>,
     capture: bool,
@@ -188,23 +189,21 @@ struct ClassRule {
     name: &'static str,
     why: &'static str,
     class: Class,
-    matches: fn(&PairView<'_>) -> bool,
+    matches: fn(&PairView<'_>, &PairSignals) -> bool,
 }
 
-/// Ordered class rules. First rule whose `matches` holds names the pair; no match is `Distinct`.
-/// A new class is one row here plus a test — never another arm in a chain.
 const CLASS_TABLE: &[ClassRule] = &[
     ClassRule {
         name: "series",
         why: "both keys carry the same dated-series marker: each row is the only record of its day",
         class: Class::Series,
-        matches: |v| matches!((v.a.marker, v.b.marker), (Some(a), Some(b)) if a == b),
+        matches: |v, _| matches!((v.a.marker, v.b.marker), (Some(a), Some(b)) if a == b),
     },
     ClassRule {
         name: "artifact",
         why: "verbatim capture(s): both are captures, or one is and the other repeats its content",
         class: Class::Artifact,
-        matches: |v| {
+        matches: |v, _| {
             let (art_a, art_b) = (v.a.artifact(), v.b.artifact());
             (art_a && art_b) || (art_a != art_b && same_content(&v.a.body, &v.b.body))
         },
@@ -213,13 +212,25 @@ const CLASS_TABLE: &[ClassRule] = &[
         name: "duplicate",
         why: "same content: exact, line-subset or token overlap >= 0.85",
         class: Class::Duplicate,
-        matches: |v| same_content(&v.a.body, &v.b.body),
+        matches: |v, _| same_content(&v.a.body, &v.b.body),
+    },
+    ClassRule {
+        name: "paraphrase",
+        why: "same mechanism restated: shared identifiers with ~0 line overlap, or title Jaccard >= 0.5",
+        class: Class::Paraphrase,
+        matches: |_, s| s.paraphrase(),
     },
 ];
 
+#[cfg(test)]
 pub(super) fn classify_view(view: &PairView<'_>) -> Class {
+    let signals = super::signals::pair_signals(view);
+    classify_view_with_signals(view, &signals)
+}
+
+pub(super) fn classify_view_with_signals(view: &PairView<'_>, signals: &PairSignals) -> Class {
     for rule in CLASS_TABLE {
-        if (rule.matches)(view) {
+        if (rule.matches)(view, signals) {
             return rule.class;
         }
         let _ = (rule.name, rule.why);

@@ -192,7 +192,10 @@ impl MemoryServer {
                        reach (itself, a pen below it, or anything under the root's break-glass), and \
                        an EXISTING item may only be redefined by a caller who could already WRITE it \
                        (its `set_audience`, not its `read_audience` — so a writer can republish a row \
-                       it cannot read; that follows from write implying read). `subtree:` is the \
+                       it cannot read; that follows from write implying read), and changing an \
+                       existing item's `set_audience` itself is limited to its grantor, an ancestor \
+                       of that grantor, or root; a value-only redefinition preserves the grantor. \
+                       `subtree:` is the \
                        WIDEST grant this permits: one word hands the right to every descendant. \
                        `set_audience` may NOT be `public` — a value anyone can write is a shared \
                        scratchpad. `source` is REQUIRED: the reason belongs on the row. Returns the \

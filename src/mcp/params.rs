@@ -915,7 +915,8 @@ pub struct ConfigDefineParams {
         description = "Who may WRITE the value: an audience — `pen:<name>`, `subtree:<name>`, or a \
                        comma-separated list, up to 8. NOT `public`: a value anyone can write is not \
                        configuration. You may only name addresses you can reach (yourself, a pen \
-                       below you, or anything under the root)."
+                       below you, or anything under the root). On an existing item, rewriting this \
+                       audience is limited to its grantor, an ancestor of that grantor, or root."
     )]
     pub set_audience: String,
     #[schemars(

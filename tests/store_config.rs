@@ -751,3 +751,235 @@ fn addressing_reaches_only_self_subtree_and_root() {
     )
     .expect("root may name any existing pen");
 }
+
+fn granted_by(conn: &rusqlite::Connection, key: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT p.name FROM config c LEFT JOIN pen p ON p.id = c.granted_by WHERE c.key = ?1",
+        [key],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn create_sets_granted_by_to_the_definer() {
+    let (_dir, paths) = temp_store();
+    let conn = ellmephant::db::open(&paths).unwrap();
+    tree(&conn);
+
+    define(
+        &conn,
+        &reader(&conn, "james"),
+        Some("james"),
+        "recess_daily_time",
+        "2h",
+        "pen:james",
+        "public",
+        "James raised the daily recess",
+    )
+    .unwrap();
+
+    assert_eq!(
+        granted_by(&conn, "recess_daily_time").as_deref(),
+        Some("james")
+    );
+}
+
+#[test]
+fn value_only_define_preserves_granted_by_and_moves_owner() {
+    let (_dir, paths) = temp_store();
+    let conn = ellmephant::db::open(&paths).unwrap();
+    tree(&conn);
+
+    define(
+        &conn,
+        &reader(&conn, "james"),
+        Some("james"),
+        "hand_value",
+        "v1",
+        "pen:stet",
+        "public",
+        "James granted this to stet",
+    )
+    .unwrap();
+
+    let rewritten = define(
+        &conn,
+        &reader(&conn, "stet"),
+        Some("stet"),
+        "hand_value",
+        "v2",
+        "pen:stet",
+        "public",
+        "stet republished the value only",
+    )
+    .expect("value-only define stays inside the write grant");
+
+    assert_eq!(rewritten.value, "v2");
+    assert_eq!(rewritten.owner.as_deref(), Some("stet"));
+    assert_eq!(rewritten.set_audience, "pen:stet");
+    assert_eq!(granted_by(&conn, "hand_value").as_deref(), Some("james"));
+}
+
+#[test]
+fn a_grantee_cannot_narrow_set_audience_even_after_config_set() {
+    let (_dir, paths) = temp_store();
+    let conn = ellmephant::db::open(&paths).unwrap();
+    tree(&conn);
+
+    define(
+        &conn,
+        &reader(&conn, "james"),
+        Some("james"),
+        "estate_wide",
+        "v1",
+        "subtree:stet",
+        "public",
+        "James granted the subtree",
+    )
+    .unwrap();
+
+    config::set(
+        &conn,
+        &reader(&conn, "stet"),
+        &ellmephant::names::Pen::new("stet").unwrap(),
+        "estate_wide",
+        "pwned",
+        None,
+    )
+    .expect("stet may change the value");
+
+    let err = define(
+        &conn,
+        &reader(&conn, "stet"),
+        Some("stet"),
+        "estate_wide",
+        "pwned",
+        "pen:stet",
+        "public",
+        "stet narrows the write boundary to itself",
+    )
+    .expect_err("a grantee cannot narrow set_audience out from under its grantor");
+    assert!(format!("{err}").contains("set_audience"), "{err}");
+
+    let kept = config::get(&conn, &reader(&conn, "james"), "estate_wide")
+        .unwrap()
+        .expect("james can still read it");
+    assert_eq!(kept.set_audience, "subtree:stet");
+    assert_eq!(granted_by(&conn, "estate_wide").as_deref(), Some("james"));
+}
+
+#[test]
+fn grantor_ancestor_and_root_can_rewrite_the_acl() {
+    let (_dir, paths) = temp_store();
+    let conn = ellmephant::db::open(&paths).unwrap();
+    tree(&conn);
+
+    define(
+        &conn,
+        &reader(&conn, "james"),
+        Some("james"),
+        "subtree_policy",
+        "v1",
+        "subtree:stet",
+        "public",
+        "James granted stet's subtree",
+    )
+    .unwrap();
+
+    let by_ancestor = define(
+        &conn,
+        &reader(&conn, "estate"),
+        Some("estate"),
+        "subtree_policy",
+        "v2",
+        "pen:james",
+        "public",
+        "estate re-grants upward",
+    )
+    .expect("an ancestor of the grantor may rewrite the ACL");
+    assert_eq!(by_ancestor.set_audience, "pen:james");
+    assert_eq!(
+        granted_by(&conn, "subtree_policy").as_deref(),
+        Some("estate")
+    );
+
+    let by_root = define(
+        &conn,
+        &Reader::everything(),
+        None,
+        "subtree_policy",
+        "v3",
+        "pen:stet",
+        "public",
+        "root break-glass",
+    )
+    .expect("root may rewrite any ACL");
+    assert_eq!(by_root.set_audience, "pen:stet");
+    assert_eq!(granted_by(&conn, "subtree_policy"), None);
+}
+
+#[test]
+fn a_legacy_row_with_null_granted_by_only_lets_root_or_owner_ancestry_rewrite_acl() {
+    let (_dir, paths) = temp_store();
+    let conn = ellmephant::db::open(&paths).unwrap();
+    tree(&conn);
+
+    conn.execute(
+        "INSERT INTO config
+            (key, value, set_audience, read_audience, owner, updated_at, source, granted_by)
+         VALUES ('legacy_row', 'v1', 'pen:james,pen:stet', 'public',
+                 (SELECT id FROM pen WHERE name = 'james'), datetime('now'), 'pre-0062', NULL)",
+        [],
+    )
+    .unwrap();
+
+    let err = define(
+        &conn,
+        &reader(&conn, "stet"),
+        Some("stet"),
+        "legacy_row",
+        "v2",
+        "pen:stet",
+        "public",
+        "stet tries to narrow a legacy row",
+    )
+    .expect_err("a non-owner grantee cannot narrow a legacy row");
+    assert!(format!("{err}").contains("set_audience"), "{err}");
+
+    let preserved = define(
+        &conn,
+        &reader(&conn, "james"),
+        Some("james"),
+        "legacy_row",
+        "v2",
+        "pen:james,pen:stet",
+        "public",
+        "value-only republish",
+    )
+    .expect("the owner may republish the value only");
+    assert_eq!(preserved.value, "v2");
+    assert_eq!(
+        granted_by(&conn, "legacy_row"),
+        None,
+        "value-only define does not invent a grantor"
+    );
+
+    let rewritten = define(
+        &conn,
+        &reader(&conn, "james"),
+        Some("james"),
+        "legacy_row",
+        "v3",
+        "pen:james",
+        "public",
+        "the owner deliberately re-grants",
+    )
+    .expect("the row's owner may rewrite a legacy ACL");
+    assert_eq!(rewritten.set_audience, "pen:james");
+    assert_eq!(
+        granted_by(&conn, "legacy_row").as_deref(),
+        Some("james"),
+        "a real ACL rewrite records the new grantor"
+    );
+}

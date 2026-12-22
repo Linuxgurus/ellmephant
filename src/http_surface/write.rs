@@ -197,11 +197,11 @@ pub async fn history_search(
     let reader = reader_from(&caller);
     match server
         .with_read("memory_history_search", reader, move |s| {
-            s.history_search(&phrase, limit)
+            Ok((s.history_search(&phrase, limit)?, s.scope_info()?))
         })
         .await
     {
-        Ok(hits) => {
+        Ok((hits, scope_info)) => {
             let rows: Vec<serde_json::Value> = hits
                 .iter()
                 .map(|h| {
@@ -224,9 +224,20 @@ pub async fn history_search(
                 StatusCode::OK,
                 true,
                 &report(
-                    rows,
-                    |rows| json_ok(serde_json::json!({ "hits": rows })),
-                    |rows| format!("{} past state(s) matched", rows.len()),
+                    (rows, scope_info),
+                    |(rows, scope_info)| {
+                        json_ok(serde_json::json!({
+                            "scope_info": scope_info,
+                            "hits": rows,
+                        }))
+                    },
+                    |(rows, scope_info)| {
+                        format!(
+                            "scope — {}\n{} past state(s) matched",
+                            scope_info.statement,
+                            rows.len()
+                        )
+                    },
                 ),
             )
         }

@@ -139,9 +139,9 @@ impl MemoryServer {
         let reader = crate::mcp::context::reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let limit = p.k.unwrap_or(10).clamp(1, 200);
         let query = p.query.clone();
-        let hits = self
+        let (hits, scope_info) = self
             .with_read("memory_history_search", reader, move |s| {
-                s.history_search(&query, limit)
+                Ok((s.history_search(&query, limit)?, s.scope_info()?))
             })
             .await?;
         let rows: Vec<serde_json::Value> = hits
@@ -157,7 +157,10 @@ impl MemoryServer {
                 })
             })
             .collect();
-        Ok(json_ok(serde_json::json!({ "hits": rows })))
+        Ok(json_ok(serde_json::json!({
+            "scope_info": scope_info,
+            "hits": rows,
+        })))
     }
 
     #[tool(

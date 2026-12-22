@@ -315,6 +315,7 @@ fn deleting_a_superseded_key_snapshots_it_and_leaves_a_typed_dangling_edge() {
     assert_eq!(edge.to_type, Kind::Memory);
 
     let wire = ellmephant::wire::links::dangling_to_wire_json(&links::Audit {
+        scope_info: ellmephant::store::audience::ReportScope::with_rows(&Reader::everything(), 0),
         dangling,
         withheld: None,
     })

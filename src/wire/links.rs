@@ -1,6 +1,7 @@
 use serde::Serialize;
 
 use crate::error::Result;
+use crate::store::audience::ReportScope;
 use crate::store::links::{Audit, Backlink, DanglingEdge, Kind};
 
 #[derive(Serialize)]
@@ -15,6 +16,7 @@ impl<'a> EdgeRow<'a> {
 #[derive(Serialize)]
 struct DanglingEnvelope<'a> {
     cols: &'static [&'static str],
+    scope_info: &'a ReportScope,
     targets: usize,
     dangling: crate::wire::Rows<EdgeRow<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -36,6 +38,7 @@ pub fn dangling_to_wire_json(audit: &Audit) -> Result<String> {
     };
     crate::wire::to_json(&DanglingEnvelope {
         cols: &["from", "to", "to_type", "rel"],
+        scope_info: &audit.scope_info,
         targets: dangling_targets(&audit.dangling),
         dangling: crate::wire::Rows::new(rows),
         withheld,

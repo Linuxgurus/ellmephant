@@ -80,18 +80,20 @@ pub async fn unowned(
         .clamp(1, 500);
     match server
         .with_read("memory_unowned", reader_from(&caller), move |s| {
-            s.unowned(limit)
+            Ok((s.unowned(limit)?, s.scope_info()?))
         })
         .await
     {
-        Ok(rows) => present(
+        Ok((rows, scope_info)) => present(
             StatusCode::OK,
             json,
             &report(
-                rows,
-                |rows| serde_json::to_string(rows).unwrap_or_default(),
-                |rows| {
-                    let mut out = String::new();
+                (rows, scope_info),
+                |(rows, scope_info)| {
+                    serde_json::json!({ "scope_info": scope_info, "rows": rows }).to_string()
+                },
+                |(rows, scope_info)| {
+                    let mut out = format!("scope — {}\n", scope_info.statement);
                     for r in rows {
                         out.push_str(&format!(
                             "  {}  {:<12} {:<10} {}\n",
@@ -430,12 +432,12 @@ pub async fn dupes(
     if params.flag("plan") {
         return match server
             .with_read("memory_dupes", reader, move |s| {
-                s.dupes_plan(max_distance, limit)
+                Ok((s.dupes_plan(max_distance, limit)?, s.scope_info()?))
             })
             .await
         {
-            Ok(plan) => {
-                let wire = crate::wire::dupes::plan_to_wire_json(&plan)
+            Ok((plan, scope)) => {
+                let wire = crate::wire::dupes::plan_to_wire_json_scoped(&plan, Some(&scope))
                     .map_err(|e| ApiError::store(json, e))?;
                 present(StatusCode::OK, json, &Table::new("merge plan", wire))
             }
@@ -444,13 +446,13 @@ pub async fn dupes(
     }
     match server
         .with_read("memory_dupes", reader, move |s| {
-            s.dupes(max_distance, limit)
+            Ok((s.dupes(max_distance, limit)?, s.scope_info()?))
         })
         .await
     {
-        Ok(pairs) => {
-            let wire =
-                crate::wire::dupes::to_wire_json(&pairs).map_err(|e| ApiError::store(json, e))?;
+        Ok((pairs, scope)) => {
+            let wire = crate::wire::dupes::to_wire_json_scoped(&pairs, Some(&scope))
+                .map_err(|e| ApiError::store(json, e))?;
             present(StatusCode::OK, json, &Table::new("dupes", wire))
         }
         Err(e) => Err(ApiError::store(json, e)),
@@ -563,7 +565,7 @@ pub async fn triage_list(
                 list,
                 |r| serde_json::to_string(r).unwrap_or_default(),
                 |r| {
-                    let mut out = String::new();
+                    let mut out = format!("scope — {}\n", r.scope_info.statement);
                     for row in &r.rows {
                         out.push_str(&format!(
                             "#{} {} / {} => {} (by {}, stale={})\n",
@@ -605,7 +607,7 @@ pub async fn tag_collisions(
                 collisions,
                 |r| serde_json::to_string(r).unwrap_or_default(),
                 |r| {
-                    let mut out = String::new();
+                    let mut out = format!("scope — {}\n", r.scope_info.statement);
                     for p in &r.pairs {
                         out.push_str(&format!(
                             "{} <-> {} ({}) counts {}:{}\n",

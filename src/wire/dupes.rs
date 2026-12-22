@@ -1,6 +1,7 @@
 use serde::Serialize;
 
 use crate::error::Result;
+use crate::store::audience::ReportScope;
 use crate::store::dupes::{DupePair, MergePlan};
 
 /// The store's adjudication note for a dupe pair: why `class` is a body-distance hint and NEVER a
@@ -22,6 +23,8 @@ struct RefusalRow<'a>(&'a str, &'a str, &'static str, &'a str);
 struct PlanEnvelope<'a> {
     cols: &'static [&'static str],
     count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope_info: Option<&'a ReportScope>,
     plan: crate::wire::Rows<PlanRow<'a>>,
     refused_cols: &'static [&'static str],
     refused_count: usize,
@@ -30,6 +33,13 @@ struct PlanEnvelope<'a> {
 }
 
 pub fn plan_to_wire_json(plan: &MergePlan) -> Result<String> {
+    plan_to_wire_json_scoped(plan, None)
+}
+
+pub fn plan_to_wire_json_scoped(
+    plan: &MergePlan,
+    scope_info: Option<&ReportScope>,
+) -> Result<String> {
     let steps = plan
         .steps
         .iter()
@@ -43,6 +53,7 @@ pub fn plan_to_wire_json(plan: &MergePlan) -> Result<String> {
     crate::wire::to_json(&PlanEnvelope {
         cols: &["keep", "absorb", "reason"],
         count: plan.steps.len(),
+        scope_info,
         plan: crate::wire::Rows::new(steps),
         refused_cols: &["key_a", "key_b", "class", "reason"],
         refused_count: plan.refused.len(),
@@ -68,11 +79,17 @@ struct PairRow<'a>(
 struct PairsEnvelope<'a> {
     cols: &'static [&'static str],
     count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope_info: Option<&'a ReportScope>,
     pairs: crate::wire::Rows<PairRow<'a>>,
     see_also: &'static str,
 }
 
 pub fn to_wire_json(pairs: &[DupePair]) -> Result<String> {
+    to_wire_json_scoped(pairs, None)
+}
+
+pub fn to_wire_json_scoped(pairs: &[DupePair], scope_info: Option<&ReportScope>) -> Result<String> {
     let rows = pairs
         .iter()
         .map(|p| {
@@ -102,6 +119,7 @@ pub fn to_wire_json(pairs: &[DupePair]) -> Result<String> {
             "same_mechanism",
         ],
         count: pairs.len(),
+        scope_info,
         pairs: crate::wire::Rows::new(rows),
         see_also: ADJUDICATION_KEY,
     })

@@ -104,7 +104,15 @@ pub(super) fn list_text(label: &str, wire: &str) -> String {
     };
     match first_table(&value) {
         Some(rows) => {
-            let mut out = format!("{label} — {} row(s)\n", rows.len());
+            let mut out = String::new();
+            if let Some(statement) = value
+                .get("scope_info")
+                .and_then(|s| s.get("statement"))
+                .and_then(|s| s.as_str())
+            {
+                out.push_str(&format!("scope — {statement}\n"));
+            }
+            out.push_str(&format!("{label} — {} row(s)\n", rows.len()));
             for row in rows {
                 let cells: Vec<String> = row
                     .as_array()
@@ -175,7 +183,10 @@ pub(super) fn stats_text(s: &store::stats::Stats) -> String {
     let rows: Vec<(String, String)> = vec![
         (
             "scope".to_string(),
-            format!("{} (sees_all: {})", s.scope.reader, s.scope.sees_all),
+            format!(
+                "{} (sees_all: {}), over the {} rows you can see",
+                s.scope.reader, s.scope.sees_all, s.memories
+            ),
         ),
         ("projects".to_string(), s.projects.to_string()),
         (
@@ -316,7 +327,10 @@ pub(super) fn health_text(h: &store::health::Health) -> String {
         Some(n) => format!("{n:.2}%"),
         None => "null".to_string(),
     };
-    let mut out = format!("ellmephant memory health — scope: {}\n", h.scope);
+    let mut out = format!(
+        "ellmephant memory health — scope: {}, {}\n",
+        h.scope, h.scope_info.statement
+    );
     for (label, value) in [
         ("rows", h.rows.to_string()),
         ("body_chars", h.body_chars.to_string()),

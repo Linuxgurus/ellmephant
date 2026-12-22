@@ -1,3 +1,5 @@
+mod common;
+
 use ellmephant::config::Paths;
 use ellmephant::db;
 use ellmephant::names::{Key, Pen};
@@ -537,5 +539,273 @@ fn retention_runs_without_a_bell() -> Result<()> {
         0,
         "an audit older than the window is dropped at open, with no bell to remember"
     );
+    Ok(())
+}
+
+#[test]
+fn each_pen_sees_only_the_hygiene_findings_it_can_read() -> Result<()> {
+    use ellmephant::embed::HashEmbedder;
+    use ellmephant::store::{dupes, health, links, stats, style, tags};
+
+    let dir = tempfile::tempdir().unwrap();
+    let conn = db::open(&Paths::from_root(dir.path())).unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO pen (name, kind) VALUES ('stet', 'self'), ('james', 'self')",
+        [],
+    )
+    .unwrap();
+    let embedder = HashEmbedder::new(64);
+    let write =
+        |key: &str, body: &str, private: bool, pen: &str, tags: Vec<String>| -> Result<()> {
+            common::merge_now(
+                &conn,
+                &embedder,
+                &store::Patch {
+                    keep_until: None,
+                    key: Some(TryInto::<ellmephant::names::Key>::try_into(key).unwrap()),
+                    title: Some(key.into()),
+                    body: Some(body.into()),
+                    tags: Some(tags),
+                    acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into(pen).unwrap()),
+                    asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into(pen).unwrap()),
+                    private: Some(private),
+                    ..Default::default()
+                },
+            )?;
+            Ok(())
+        };
+
+    write(
+        "public-dup-a",
+        "shared duplicate body",
+        false,
+        "james",
+        vec![],
+    )?;
+    write(
+        "public-dup-b",
+        "shared duplicate body",
+        false,
+        "james",
+        vec![],
+    )?;
+    write("stet-dup", "shared duplicate body", true, "stet", vec![])?;
+    write(
+        "james-public-dup",
+        "james duplicate body",
+        false,
+        "stet",
+        vec![],
+    )?;
+    write("james-dup", "james duplicate body", true, "james", vec![])?;
+    write(
+        "cross-stet",
+        "cross private duplicate body",
+        true,
+        "stet",
+        vec![],
+    )?;
+    write(
+        "cross-james",
+        "cross private duplicate body",
+        true,
+        "james",
+        vec![],
+    )?;
+    write("stet-only", "stet only extra body", true, "stet", vec![])?;
+
+    write(
+        "open-broken",
+        "see [[open-nowhere]]",
+        false,
+        "james",
+        vec![],
+    )?;
+    write("stet-broken", "see [[stet-nowhere]]", true, "stet", vec![])?;
+    write(
+        "james-broken",
+        "see [[james-nowhere]]",
+        true,
+        "james",
+        vec![],
+    )?;
+
+    write(
+        "tag-public-a",
+        "tag public a body",
+        false,
+        "james",
+        vec!["cats".into()],
+    )?;
+    write(
+        "tag-public-b",
+        "tag public b body",
+        false,
+        "james",
+        vec!["cat".into()],
+    )?;
+    write(
+        "tag-stet-a",
+        "tag stet a body",
+        true,
+        "stet",
+        vec!["widgets".into()],
+    )?;
+    write(
+        "tag-stet-b",
+        "tag stet b body",
+        false,
+        "james",
+        vec!["widget".into()],
+    )?;
+    write(
+        "tag-james-a",
+        "tag james a body",
+        true,
+        "james",
+        vec!["gizmos".into()],
+    )?;
+    write(
+        "tag-james-b",
+        "tag james b body",
+        false,
+        "stet",
+        vec!["gizmo".into()],
+    )?;
+
+    let padded = "It is important to note that the thing is really quite simple. \
+        In order to do this, you just need to be aware of the fact that the whole process is \
+        very straightforward and you will be able to get it done in no time at all. It is not \
+        that the work is hard; it is simply that there are many small steps which are only there \
+        because they were always there, and nobody has ever taken the time to ask whether they \
+        are still needed, or whether they could be gone.";
+    write("stet-style", padded, true, "stet", vec!["style".into()])?;
+    write("james-style", padded, true, "james", vec!["style".into()])?;
+
+    let id = |key: &str| -> i64 {
+        conn.query_row("SELECT id FROM memory WHERE key = ?1", [key], |r| r.get(0))
+            .unwrap()
+    };
+    let axis = |i: usize| -> Vec<f32> {
+        let mut v = vec![0.0; 64];
+        v[i] = 1.0;
+        v
+    };
+    common::in_tx(&conn, |tx| {
+        for key in ["public-dup-a", "public-dup-b", "stet-dup"] {
+            ellmephant::index::vec::upsert(tx, id(key), "memory", key, &axis(0)).unwrap();
+        }
+        for key in ["james-public-dup", "james-dup"] {
+            ellmephant::index::vec::upsert(tx, id(key), "memory", key, &axis(1)).unwrap();
+        }
+        for key in ["cross-stet", "cross-james"] {
+            ellmephant::index::vec::upsert(tx, id(key), "memory", key, &axis(2)).unwrap();
+        }
+    });
+
+    let stet = Reader::pen(&ellmephant::names::Pen::new("stet").unwrap());
+    let james = Reader::pen(&ellmephant::names::Pen::new("james").unwrap());
+    let root = Reader::everything();
+
+    let pair_keys = |reader: &Reader| -> Result<Vec<(String, String)>> {
+        let mut out: Vec<(String, String)> = dupes::find(&conn, reader, 0.05, 100)?
+            .into_iter()
+            .map(|p| (p.key_a, p.key_b))
+            .collect();
+        out.sort();
+        Ok(out)
+    };
+    let has = |pairs: &[(String, String)], a: &str, b: &str| {
+        pairs
+            .iter()
+            .any(|(x, y)| (x == a && y == b) || (x == b && y == a))
+    };
+    let stet_pairs = pair_keys(&stet)?;
+    let james_pairs = pair_keys(&james)?;
+    let root_pairs = pair_keys(&root)?;
+
+    assert!(has(&stet_pairs, "public-dup-a", "public-dup-b"));
+    assert!(has(&james_pairs, "public-dup-a", "public-dup-b"));
+    assert!(has(&root_pairs, "public-dup-a", "public-dup-b"));
+
+    assert!(has(&stet_pairs, "public-dup-a", "stet-dup"));
+    assert!(has(&stet_pairs, "public-dup-b", "stet-dup"));
+    assert!(
+        !james_pairs
+            .iter()
+            .any(|(a, b)| a == "stet-dup" || b == "stet-dup"),
+        "james must not be told a private pair exists"
+    );
+    assert!(has(&james_pairs, "james-dup", "james-public-dup"));
+    assert!(
+        !stet_pairs
+            .iter()
+            .any(|(a, b)| a == "james-dup" || b == "james-dup"),
+        "stet must not be told a private pair exists"
+    );
+    assert!(!has(&stet_pairs, "cross-stet", "cross-james"));
+    assert!(!has(&james_pairs, "cross-stet", "cross-james"));
+    assert!(has(&root_pairs, "cross-stet", "cross-james"));
+
+    let targets = |audit: &links::Audit| -> Vec<String> {
+        audit.dangling.iter().map(|e| e.to_key.clone()).collect()
+    };
+    let stet_audit = links::audit(&conn, &stet)?;
+    let james_audit = links::audit(&conn, &james)?;
+    let root_audit = links::audit(&conn, &root)?;
+    let (stet_targets, james_targets, root_targets) = (
+        targets(&stet_audit),
+        targets(&james_audit),
+        targets(&root_audit),
+    );
+    assert!(stet_targets.contains(&"open-nowhere".to_string()));
+    assert!(stet_targets.contains(&"stet-nowhere".to_string()));
+    assert!(!stet_targets.contains(&"james-nowhere".to_string()));
+    assert!(james_targets.contains(&"open-nowhere".to_string()));
+    assert!(james_targets.contains(&"james-nowhere".to_string()));
+    assert!(!james_targets.contains(&"stet-nowhere".to_string()));
+    assert!(root_targets.contains(&"stet-nowhere".to_string()));
+    assert!(root_targets.contains(&"james-nowhere".to_string()));
+
+    let has_tag_pair = |out: &tags::Collisions, a: &str, b: &str| {
+        out.pairs
+            .iter()
+            .any(|p| (p.a == a && p.b == b) || (p.a == b && p.b == a))
+    };
+    let stet_tags = tags::collisions(&conn, &stet)?;
+    let james_tags = tags::collisions(&conn, &james)?;
+    assert!(has_tag_pair(&stet_tags, "cats", "cat"));
+    assert!(has_tag_pair(&james_tags, "cats", "cat"));
+    assert!(has_tag_pair(&stet_tags, "widgets", "widget"));
+    assert!(!has_tag_pair(&james_tags, "widgets", "widget"));
+    assert!(has_tag_pair(&james_tags, "gizmos", "gizmo"));
+    assert!(!has_tag_pair(&stet_tags, "gizmos", "gizmo"));
+
+    let stet_style = style::find_seen(&conn, &stet, 50)?;
+    let james_style = style::find_seen(&conn, &james, 50)?;
+    assert!(stet_style.rows.iter().any(|r| r.key == "stet-style"));
+    assert!(!stet_style.rows.iter().any(|r| r.key == "james-style"));
+    assert!(james_style.rows.iter().any(|r| r.key == "james-style"));
+    assert!(!james_style.rows.iter().any(|r| r.key == "stet-style"));
+
+    let stet_stats = stats::compute(&conn, &stet)?;
+    let james_stats = stats::compute(&conn, &james)?;
+    let stet_health = health::compute_seen(&conn, &stet)?;
+    let james_health = health::compute_seen(&conn, &james)?;
+    assert_eq!(stet_audit.scope_info.rows, stet_stats.memories);
+    assert_eq!(james_audit.scope_info.rows, james_stats.memories);
+    assert_eq!(stet_health.scope_info.rows, stet_stats.memories);
+    assert_eq!(james_health.scope_info.rows, james_stats.memories);
+    assert_ne!(stet_stats.memories, james_stats.memories);
+    assert_eq!(
+        stet_audit.scope_info.statement,
+        format!("over the {} rows you can see", stet_stats.memories)
+    );
+    assert_eq!(
+        james_tags.scope_info.statement,
+        format!("over the {} rows you can see", james_stats.memories)
+    );
+    assert_eq!(stet_style.scope_info.rows, stet_stats.memories);
+    assert_eq!(james_style.scope_info.rows, james_stats.memories);
     Ok(())
 }

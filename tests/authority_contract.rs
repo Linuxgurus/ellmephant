@@ -361,6 +361,14 @@ fn cases() -> Vec<Case> {
             body: "",
         },
         Case {
+            tool: "memory_history_erase",
+            args: serde_json::json!({ "keep": 1, "confirm": true }),
+            method: || Method::DELETE,
+            uri: "/history?keep=1&confirm=true",
+            content_type: None,
+            body: "",
+        },
+        Case {
             tool: "memory_upvote",
             args: serde_json::json!({ "keys": "alpha" }),
             method: || Method::POST,

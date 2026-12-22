@@ -191,6 +191,11 @@ pub struct HistoryEraseParams {
     pub orphans: Option<bool>,
     #[serde(default)]
     #[schemars(
+        description = "Retention policy: keep the newest N versions per key and erase the rest. N must be at least 1; live rows are checked for ownership and protected leases, and refused keys are reported."
+    )]
+    pub keep: Option<usize>,
+    #[serde(default)]
+    #[schemars(
         description = "REQUIRED and must be true. This is the store's only act that destroys text: versions are not backed up anywhere else, and nothing can restore them afterwards."
     )]
     pub confirm: Option<bool>,

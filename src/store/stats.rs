@@ -159,6 +159,9 @@ pub struct Stats {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expiring_7d_total: Option<i64>,
     pub expired_unswept: i64,
+    pub recheck_due: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recheck_due_total: Option<i64>,
 }
 
 impl Stats {
@@ -246,6 +249,11 @@ pub fn compute_with(conn: &Connection, reader: &Reader, with_tags: bool) -> Resu
          AND keep_until <= datetime('now', '+7 days')",
     )?;
     let expired_unswept = crate::store::expire::expired_unswept(conn)?;
+    let (recheck_due, recheck_due_total) = sides.count_pair(
+        conn,
+        "memory",
+        "recheck_by IS NOT NULL AND trim(recheck_by) <> '' AND recheck_by <= datetime('now')",
+    )?;
     let reader_label = match reader.pen_name() {
         Some(name) => name.to_string(),
         None if reader.is_maintenance() => "maintenance".to_string(),
@@ -348,6 +356,8 @@ pub fn compute_with(conn: &Connection, reader: &Reader, with_tags: bool) -> Resu
         expiring_7d,
         expiring_7d_total: diff(expiring_7d, expiring_7d_total),
         expired_unswept,
+        recheck_due,
+        recheck_due_total: diff(recheck_due, recheck_due_total),
     })
 }
 
@@ -451,6 +461,8 @@ mod tests {
             expiring_7d: 0,
             expiring_7d_total: None,
             expired_unswept: 0,
+            recheck_due: 0,
+            recheck_due_total: None,
             commons: 0,
             commons_total: None,
             unattributed: 0,

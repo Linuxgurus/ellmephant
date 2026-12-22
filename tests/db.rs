@@ -58,6 +58,14 @@ fn drop_sent_under(conn: &Connection) {
     // 0052 adds `from_record` and its index; older fixtures drop both.
     let _ = conn.execute("DROP INDEX IF EXISTS memory_from_record", []);
     let _ = conn.execute("ALTER TABLE memory DROP COLUMN from_record", []);
+    // 0062 adds recheck_by and edge authorship; older fixtures drop all of them.
+    let _ = conn.execute("DROP INDEX IF EXISTS idx_memory_recheck_by", []);
+    let _ = conn.execute("ALTER TABLE memory DROP COLUMN recheck_by", []);
+    let _ = conn.execute("DROP INDEX IF EXISTS idx_project_recheck_by", []);
+    let _ = conn.execute("ALTER TABLE project DROP COLUMN recheck_by", []);
+    let _ = conn.execute("DROP INDEX IF EXISTS idx_memory_link_rel", []);
+    let _ = conn.execute("ALTER TABLE memory_link DROP COLUMN asserted_by", []);
+    let _ = conn.execute("ALTER TABLE memory_link DROP COLUMN asserted_at", []);
     // 0054-0058 add the short_term family; older fixtures drop the whole
     // family (DROP TABLE takes its triggers and FTS shadow tables with it).
     for table in [

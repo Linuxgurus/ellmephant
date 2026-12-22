@@ -72,6 +72,7 @@ impl MemoryServer {
     pub(crate) fn tool_router() -> rmcp::handler::server::router::tool::ToolRouter<Self> {
         let mut router = Self::channel_tool_router();
         router.merge(Self::claim_tool_router());
+        router.merge(Self::consistency_tool_router());
         router.merge(Self::mail_tool_router());
         router.merge(Self::pen_tool_router());
         router.merge(Self::project_tool_router());

@@ -16,19 +16,35 @@ pub struct Version {
     pub bytes: i64,
 }
 
+type SnapshotRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
 pub(crate) fn snapshot(tx: &Connection, id: i64, key: &str, note: Option<&str>) -> Result<i64> {
-    let (k, title, body, tags, source, created, updated, audience, keep_until): (
-        String,
-        String,
-        String,
-        String,
-        Option<String>,
-        String,
-        String,
-        String,
-        Option<String>,
-    ) = tx.query_row(
-        "SELECT key, title, body, tags, source, created, updated, audience, keep_until FROM memory WHERE id = ?1",
+    let (
+        k,
+        title,
+        body,
+        tags,
+        source,
+        created,
+        updated,
+        audience,
+        keep_until,
+        recheck_by,
+        last_written_by,
+    ): SnapshotRow = tx.query_row(
+        "SELECT key, title, body, tags, source, created, updated, audience, keep_until, recheck_by, edited_by FROM memory WHERE id = ?1",
         params![id],
         |r| {
             Ok((
@@ -41,6 +57,8 @@ pub(crate) fn snapshot(tx: &Connection, id: i64, key: &str, note: Option<&str>) 
                 r.get(6)?,
                 r.get(7)?,
                 r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
             ))
         },
     )?;
@@ -55,6 +73,8 @@ pub(crate) fn snapshot(tx: &Connection, id: i64, key: &str, note: Option<&str>) 
         "updated": updated,
         "audience": audience,
         "keep_until": keep_until,
+        "recheck_by": recheck_by,
+        "last_written_by": last_written_by,
     })
     .to_string();
 

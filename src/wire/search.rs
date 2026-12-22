@@ -191,15 +191,37 @@ struct SearchEnvelope<'a> {
 }
 
 pub fn to_wire_json(bundle: &Bundle, fields: &Fields) -> crate::error::Result<String> {
-    let hits = bundle.hits.iter().map(|h| fields.row(h)).collect();
+    let marked = bundle.hits.iter().any(|h| h.superseded_by.is_some())
+        || bundle
+            .semantic
+            .iter()
+            .flatten()
+            .any(|h| h.superseded_by.is_some())
+        || bundle
+            .lexical
+            .iter()
+            .flatten()
+            .any(|h| h.superseded_by.is_some());
+    let row = |h: &Hit| {
+        let mut value = fields.row(h);
+        if marked && let serde_json::Value::Array(cells) = &mut value {
+            cells.push(serde_json::json!(h.superseded_by));
+        }
+        value
+    };
+    let hits = bundle.hits.iter().map(&row).collect();
     let semantic = bundle
         .semantic
         .as_ref()
-        .map(|hits| crate::wire::Rows::new(hits.iter().map(|h| fields.row(h)).collect()));
+        .map(|hits| crate::wire::Rows::new(hits.iter().map(&row).collect()));
     let lexical = bundle
         .lexical
         .as_ref()
-        .map(|hits| crate::wire::Rows::new(hits.iter().map(|h| fields.row(h)).collect()));
+        .map(|hits| crate::wire::Rows::new(hits.iter().map(&row).collect()));
+    let mut cols: Vec<&'static str> = fields.names().collect();
+    if marked {
+        cols.push("superseded_by");
+    }
 
     let search = bundle.search.as_ref().map(|m| SearchMetaDto {
         max_distance: m.max_distance.map(crate::wire::wire_distance),
@@ -234,7 +256,7 @@ pub fn to_wire_json(bundle: &Bundle, fields: &Fields) -> crate::error::Result<St
     };
 
     crate::wire::to_json(&SearchEnvelope {
-        cols: fields.names().collect(),
+        cols,
         hits: crate::wire::Rows::new(hits),
         semantic,
         lexical,

@@ -138,6 +138,7 @@ fn protected_rows_are_excluded_until_asked_for() {
             updated: String::new(),
             start_date: String::new(),
             end_date: String::new(),
+            recheck_by: None,
         },
         Some(&["preloaded".to_string()]),
     )

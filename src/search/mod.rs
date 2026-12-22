@@ -130,6 +130,8 @@ pub struct Hit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
 }
 
@@ -473,6 +475,11 @@ impl Hydrator<'_> {
                 Leg::Fused | Leg::Semantic => candidate.semantic,
             },
             score: candidate.score,
+            superseded_by: store::consistency::superseded_by(
+                self.conn,
+                self.reader,
+                mem.key.as_str(),
+            )?,
             usage: None,
         }))
     }

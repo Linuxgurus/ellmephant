@@ -4,11 +4,11 @@ use crate::error::Result;
 use crate::store::links::{Audit, Backlink, DanglingEdge, Kind};
 
 #[derive(Serialize)]
-struct EdgeRow<'a>(&'a str, &'a str, &'static str);
+struct EdgeRow<'a>(&'a str, &'a str, &'static str, &'static str);
 
 impl<'a> EdgeRow<'a> {
     fn new(e: &'a DanglingEdge) -> Self {
-        Self(&e.from_key, &e.to_key, e.to_type.as_str())
+        Self(&e.from_key, &e.to_key, e.to_type.as_str(), e.rel.as_str())
     }
 }
 
@@ -35,7 +35,7 @@ pub fn dangling_to_wire_json(audit: &Audit) -> Result<String> {
         None => (None, None),
     };
     crate::wire::to_json(&DanglingEnvelope {
-        cols: &["from", "to", "to_type"],
+        cols: &["from", "to", "to_type", "rel"],
         targets: dangling_targets(&audit.dangling),
         dangling: crate::wire::Rows::new(rows),
         withheld,

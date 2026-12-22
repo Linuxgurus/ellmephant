@@ -1,5 +1,6 @@
 pub(super) mod channel;
 pub(super) mod claim;
+pub(super) mod consistency;
 pub(super) mod mail;
 pub(super) mod pen;
 pub(super) mod project;

@@ -7,7 +7,7 @@ use ellmephant::store::dupes::{Class, DupePair, MergePlan, PlanEntry, Refusal};
 use ellmephant::store::garbage::{
     self, Components, Evidence, Report as GarbageReport, Row as GarbageRow,
 };
-use ellmephant::store::links::{Audit, Backlink, DanglingEdge, Kind};
+use ellmephant::store::links::{Audit, Backlink, DanglingEdge, Kind, Rel};
 use ellmephant::store::project::{Project, Ref, View};
 use ellmephant::store::style::{self, Report as StyleReport, Row as StyleRow, StyleMetrics};
 use ellmephant::wire::search::{Field, Fields};
@@ -66,6 +66,7 @@ fn search_envelope_keeps_field_order_and_optional_fragments() {
             via: Via::Semantic,
             distance: None,
             score: None,
+            superseded_by: None,
             usage: None,
         }],
         neighbors: vec![],
@@ -142,7 +143,7 @@ fn links_envelopes_keep_field_order_and_omit_withheld() {
     };
     assert_eq!(
         ellmephant::wire::links::dangling_to_wire_json(&audit).unwrap(),
-        r#"{"cols":["from","to","to_type"],"targets":0,"dangling":[]}"#
+        r#"{"cols":["from","to","to_type","rel"],"targets":0,"dangling":[]}"#
     );
 
     let audit = Audit {
@@ -152,7 +153,7 @@ fn links_envelopes_keep_field_order_and_omit_withheld() {
     assert_eq!(
         ellmephant::wire::links::dangling_to_wire_json(&audit).unwrap(),
         concat!(
-            r#"{"cols":["from","to","to_type"],"targets":0,"dangling":[],"#,
+            r#"{"cols":["from","to","to_type","rel"],"targets":0,"dangling":[],"#,
             r#""withheld":[],"withheld_targets":0}"#
         )
     );
@@ -263,6 +264,7 @@ fn search_quotes_and_control_chars_in_predicates_and_rows_are_escaped() {
             via: Via::Listing,
             distance: Some(0.123_456),
             score: None,
+            superseded_by: None,
             usage: None,
         }],
         neighbors: vec![Neighbor {
@@ -373,6 +375,7 @@ fn identifier_quotes_are_escaped_in_links_projects_and_dupes() {
             from_key: weird.into(),
             to_key: weird.into(),
             to_type: Kind::Memory,
+            rel: Rel::See,
         }],
         withheld: None,
     };

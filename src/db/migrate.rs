@@ -308,6 +308,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0061_short_term_audience_public.sql"),
         "short_term queue/discard: NULL audience backfilled to public after learn() default fix",
     ),
+    (
+        62,
+        include_str!("../../migrations/0062_consistency.sql"),
+        "consistency: recheck_by on memory/project, edge author/time on memory_link",
+    ),
 ];
 
 /// The SQL a new store will run is checked in twice: once as the file `include_str!` reads, and

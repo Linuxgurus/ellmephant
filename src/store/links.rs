@@ -75,6 +75,8 @@ impl Kind {
     }
 }
 
+pub use super::rel::Rel;
+
 pub const PROJECT_MARKER: &str = "prj:";
 
 pub fn parse_target(token: &str) -> (Kind, String) {
@@ -199,6 +201,7 @@ pub struct DanglingEdge {
     pub from_key: String,
     pub to_key: String,
     pub to_type: Kind,
+    pub rel: Rel,
 }
 
 pub fn group_dangling(rows: Vec<(String, Kind, String)>) -> Result<Vec<Dangling>> {
@@ -238,11 +241,17 @@ impl Audit {
     }
 }
 
+type DanglingRow = (String, Kind, Rel, String);
+
 pub fn dangling(
     conn: &Connection,
     reader: &crate::store::audience::Reader,
 ) -> Result<Vec<Dangling>> {
-    group_dangling(dangling_rows(conn, reader)?)
+    let rows = dangling_rows(conn, reader)?
+        .into_iter()
+        .map(|(to_key, to_type, _, from_key)| (to_key, to_type, from_key))
+        .collect();
+    group_dangling(rows)
 }
 
 pub fn dangling_edges(
@@ -266,12 +275,13 @@ pub fn audit(conn: &Connection, reader: &crate::store::audience::Reader) -> Resu
     })
 }
 
-fn edges(rows: Vec<(String, Kind, String)>) -> Vec<DanglingEdge> {
+fn edges(rows: Vec<DanglingRow>) -> Vec<DanglingEdge> {
     rows.into_iter()
-        .map(|(to_key, to_type, from_key)| DanglingEdge {
+        .map(|(to_key, to_type, rel, from_key)| DanglingEdge {
             from_key,
             to_key,
             to_type,
+            rel,
         })
         .collect()
 }
@@ -292,21 +302,22 @@ pub fn dangling_targets(edges: &[DanglingEdge]) -> usize {
 fn dangling_rows(
     conn: &Connection,
     reader: &crate::store::audience::Reader,
-) -> Result<Vec<(String, Kind, String)>> {
+) -> Result<Vec<DanglingRow>> {
     let scope = reader.scope();
     let rows = scope.rows(
         conn,
-        "SELECT l.to_key, l.to_type, m.key FROM memory_link l
+        "SELECT l.to_key, l.to_type, l.rel, m.key FROM memory_link l
            JOIN memory m ON m.id = l.from_id
           WHERE ((l.to_type = 'memory'  AND l.to_key NOT IN (SELECT key FROM memory))
               OR (l.to_type = 'project' AND l.to_key NOT IN (SELECT key FROM project)))
             AND ({pred})
-          ORDER BY l.to_key, m.key",
+          ORDER BY l.to_key, m.key, l.rel",
         |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 Kind::from_stored(&r.get::<_, String>(1)?),
-                r.get::<_, String>(2)?,
+                Rel::from_stored(&r.get::<_, String>(2)?),
+                r.get::<_, String>(3)?,
             ))
         },
     )?;
@@ -317,21 +328,22 @@ fn dangling_rows(
 /// names a key that is not public": the allusion rule says the referrer's audience must be a
 /// subset of the target's, and this is the direction that breaks it. Projects carry no audience in
 /// this schema, so only memory targets can be withheld.
-fn withheld_rows(conn: &Connection) -> Result<Vec<(String, Kind, String)>> {
+fn withheld_rows(conn: &Connection) -> Result<Vec<DanglingRow>> {
     let mut stmt = conn.prepare(
-        "SELECT l.to_key, l.to_type, m.key FROM memory_link l
+        "SELECT l.to_key, l.to_type, l.rel, m.key FROM memory_link l
            JOIN memory m ON m.id = l.from_id
            JOIN memory t ON t.key = l.to_key
           WHERE l.to_type = 'memory'
             AND m.audience = 'public'
             AND t.audience <> 'public'
-          ORDER BY l.to_key, m.key",
+          ORDER BY l.to_key, m.key, l.rel",
     )?;
     let rows = stmt.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
             Kind::from_stored(&r.get::<_, String>(1)?),
-            r.get::<_, String>(2)?,
+            Rel::from_stored(&r.get::<_, String>(2)?),
+            r.get::<_, String>(3)?,
         ))
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

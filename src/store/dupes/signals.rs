@@ -6,8 +6,6 @@ use regex::Regex;
 use super::facts::PairView;
 
 pub(super) const SHARED_IDENTIFIERS_CAP: usize = 8;
-pub(super) const PARAPHRASE_TITLE_JACCARD: f64 = 0.5;
-pub(super) const PARAPHRASE_LINE_OVERLAP_MAX: f64 = 0.1;
 
 static IDENT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -54,16 +52,8 @@ pub(super) struct Contradiction {
 pub(super) struct PairSignals {
     pub(super) shared_identifiers: Vec<String>,
     pub(super) title_jaccard: f64,
-    pub(super) line_overlap: f64,
     pub(super) same_mechanism: Vec<String>,
     pub(super) contradiction: Option<Contradiction>,
-}
-
-impl PairSignals {
-    pub(super) fn paraphrase(&self) -> bool {
-        (self.shared_identifiers.len() >= 2 && self.line_overlap <= PARAPHRASE_LINE_OVERLAP_MAX)
-            || self.title_jaccard >= PARAPHRASE_TITLE_JACCARD
-    }
 }
 
 pub(super) fn pair_signals(view: &PairView<'_>) -> PairSignals {
@@ -75,21 +65,9 @@ pub(super) fn pair_signals(view: &PairView<'_>) -> PairSignals {
         .cloned()
         .collect();
     let title_jaccard = title_jaccard(&view.a.title, &view.b.title);
-    let line_overlap = line_overlap(&view.a.body, &view.b.body);
     let contradiction = find_contradiction(&view.a.body, &view.b.body);
 
     let mut same_mechanism = Vec::new();
-    if shared_identifiers.len() >= 2 && line_overlap <= PARAPHRASE_LINE_OVERLAP_MAX {
-        same_mechanism.push(format!(
-            "shared identifiers: {}",
-            shared_identifiers.join(", ")
-        ));
-    }
-    if title_jaccard >= PARAPHRASE_TITLE_JACCARD {
-        same_mechanism.push(format!(
-            "title token Jaccard {title_jaccard:.2} >= {PARAPHRASE_TITLE_JACCARD:.2}"
-        ));
-    }
     if let Some(c) = &contradiction {
         same_mechanism.push(format!(
             "contradiction on `{}` for {}: {} vs {}",
@@ -100,7 +78,6 @@ pub(super) fn pair_signals(view: &PairView<'_>) -> PairSignals {
     PairSignals {
         shared_identifiers,
         title_jaccard,
-        line_overlap,
         same_mechanism,
         contradiction,
     }
@@ -261,15 +238,4 @@ fn title_jaccard(a: &str, b: &str) -> f64 {
     let shared = sa.intersection(&sb).count() as f64;
     let union = sa.union(&sb).count() as f64;
     shared / union
-}
-
-fn line_overlap(a: &str, b: &str) -> f64 {
-    let la: BTreeSet<&str> = a.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let lb: BTreeSet<&str> = b.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    if la.is_empty() || lb.is_empty() {
-        return 0.0;
-    }
-    let shared = la.intersection(&lb).count() as f64;
-    let smaller = la.len().min(lb.len()) as f64;
-    shared / smaller
 }

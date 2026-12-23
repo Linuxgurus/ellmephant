@@ -1,4 +1,4 @@
-//! The written form of smart-caveman: one ruler, shared by the write hint and the finder.
+//! The written form of smart-caveman: the advisory write hint.
 //!
 //! The store told every writer to "write in smart-caveman" and never said what that meant.
 //! This module is the rule and its instrument (#274):
@@ -18,22 +18,18 @@
 //!
 //! Named exceptions, not accidents: code spans, blockquotes, quoted speech and link tokens never
 //! count as glue, and identity rows (`self:*`, stored as `self-<pen>` because keys are slugified,
-//! plus `agent-bootstrap`) are prose by design and are never nominated. Words per line, body
+//! plus `agent-bootstrap`) are prose by design and are never hinted. Words per line, body
 //! length and `★` count are deliberately NOT rules: `hygiene-links` is 45 words per line and is
 //! one of the cleanest doctrine rows.
 //!
 //! Nothing here writes, refuses or embeds. The write path passes the hint back beside `queued`
-//! so the author sees it while the fix is cheap; the finder returns the same verdict for a
-//! sweep. One definition, two readers.
+//! so the author sees it while the fix is cheap.
 
 use std::sync::LazyLock;
 
 use regex::Regex;
-use rusqlite::Connection;
 use serde::Serialize;
 
-use crate::error::Result;
-use crate::store::audience::{Reader, ReportScope};
 use crate::store::links;
 
 /// The memory that owns this threshold. The row is the store operator's to write; until it
@@ -45,8 +41,6 @@ pub const GLUE_THRESHOLD: f64 = 0.30;
 /// A short body is a label, not prose: its stopword ratio is noise. Glue is judged from here up.
 pub const MIN_TOKENS: usize = 40;
 pub const FILLER_THRESHOLD: usize = 2;
-pub const DEFAULT_LIMIT: usize = 50;
-pub const MAX_LIMIT: usize = 200;
 
 /// Droppable function words: pronouns, auxiliaries, conjunctions, quantifiers, hedges. Articles
 /// and prepositions are deliberately absent — grammar, not padding — and the list is kept short
@@ -203,83 +197,6 @@ pub fn style_hint(body: &str) -> Option<StyleHint> {
             bold,
             headers,
         },
-    })
-}
-
-pub const SCOPE: &str = "visible";
-
-pub const SCOPE_NOTE: &str = "Rows are filtered through the caller's own Reader. Identity rows \
-(`self:*`, `agent-bootstrap`) are prose by design and are never nominated; `skipped_identity` \
-states how many were skipped. Code spans, blockquotes and `[[links]]` are stripped before counting.";
-
-#[derive(Debug, Clone, Serialize)]
-pub struct Row {
-    pub key: String,
-    pub title: String,
-    pub score: u8,
-    pub reasons: Vec<&'static str>,
-    pub metrics: StyleMetrics,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct Report {
-    pub scope: &'static str,
-    pub scope_note: &'static str,
-    pub scope_info: ReportScope,
-    pub total: usize,
-    pub returned: usize,
-    pub limit: usize,
-    /// Visible rows skipped because they are identity prose. Named so the exemption is visible,
-    /// not inferred: the `self-` prefix is wider than one pen.
-    pub skipped_identity: usize,
-    pub rows: Vec<Row>,
-}
-
-/// Every VISIBLE row over a threshold on this pass, sorted by score. No encoder, no writes.
-pub fn find_seen(conn: &Connection, reader: &Reader, limit: usize) -> Result<Report> {
-    let scope = reader.scope();
-    let template = "SELECT m.key, m.title, m.body FROM memory m WHERE {pred}";
-    let raw = scope.rows(conn, template, |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-        ))
-    })?;
-
-    let scope_info = ReportScope::with_rows(reader, raw.len() as i64);
-    let limit = limit.clamp(1, MAX_LIMIT);
-    let mut rows: Vec<Row> = Vec::new();
-    let mut skipped_identity = 0;
-    for (key, title, body) in raw {
-        if is_identity(&key) {
-            skipped_identity += 1;
-            continue;
-        }
-        let Some(hint) = style_hint(&body) else {
-            continue;
-        };
-        rows.push(Row {
-            key,
-            title,
-            score: hint.score,
-            reasons: hint.reasons,
-            metrics: hint.metrics,
-        });
-    }
-    rows.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.key.cmp(&b.key)));
-    let total = rows.len();
-    rows.truncate(limit);
-
-    Ok(Report {
-        scope: SCOPE,
-        scope_note: SCOPE_NOTE,
-        scope_info,
-        total,
-        returned: rows.len(),
-        limit,
-        skipped_identity,
-        rows,
     })
 }
 

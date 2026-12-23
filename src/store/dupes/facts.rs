@@ -219,12 +219,6 @@ const CLASS_TABLE: &[ClassRule] = &[
         class: Class::Duplicate,
         matches: |v, _| same_content(&v.a.body, &v.b.body),
     },
-    ClassRule {
-        name: "paraphrase",
-        why: "same mechanism restated: shared identifiers with ~0 line overlap, or title Jaccard >= 0.5",
-        class: Class::Paraphrase,
-        matches: |_, s| s.paraphrase(),
-    },
 ];
 
 #[cfg(test)]

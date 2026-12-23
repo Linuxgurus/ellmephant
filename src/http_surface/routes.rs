@@ -166,16 +166,6 @@ pub const ROUTES: &[Route] = &[
         tool: "memory_garbage",
     },
     Route {
-        method: "POST",
-        path: "/triage",
-        tool: "memory_triage",
-    },
-    Route {
-        method: "GET",
-        path: "/triage",
-        tool: "memory_triage_list",
-    },
-    Route {
         method: "GET",
         path: "/tags/collisions",
         tool: "memory_tag_collisions",
@@ -184,11 +174,6 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/tags/merge",
         tool: "memory_tags_merge",
-    },
-    Route {
-        method: "GET",
-        path: "/style",
-        tool: "memory_style",
     },
     Route {
         method: "POST",

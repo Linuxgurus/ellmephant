@@ -3,7 +3,6 @@ pub mod garbage;
 pub mod links;
 pub mod project;
 pub mod search;
-pub mod style;
 
 use serde::Serialize;
 use serde::ser::Error as _;

@@ -9,7 +9,6 @@ use crate::names::Pen;
 use crate::store::audience::Reader;
 use crate::store::clock;
 use crate::store::consolidator::audience_visible;
-use crate::store::triage;
 
 pub const MAX_ABOUT_CHARS: usize = 200;
 pub const MAX_INFORMATION_CHARS: usize = 250;
@@ -666,7 +665,7 @@ pub fn forget(conn: &Connection, information: &str, pen: &Pen) -> Result<ForgetQ
     crate::store::may_write(conn, &target_key, Some(pen))?;
     let mem = crate::store::get(conn, &target_key)?
         .ok_or_else(|| Error::NotFound(format!("no such memory: {target_key}")))?;
-    let target_hash = triage::content_hash(&mem);
+    let target_hash = crate::store::content_hash(&mem);
     conn.execute(
         "INSERT INTO short_term (information, pen, kind, target_key, target_hash, status) \
          VALUES (?1, ?2, 'forget', ?3, ?4, 'pending')",

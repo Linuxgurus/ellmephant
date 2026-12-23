@@ -185,7 +185,6 @@ becomes a compatibility shim for clients that speak it rather than a dependency 
 | `memory_stats` | `GET /stats` | **implemented** |
 | `memory_dupes` | `GET /dupes` | **implemented** |
 | `memory_garbage` | `GET /garbage` | **implemented** |
-| `memory_style` | `GET /style` | **implemented** |
 | `memory_reembed` | `POST /reembed` | **implemented** — QUEUES (`{queued: N}`); the worker does the work |
 | `memory_reparse` | `POST /reparse` | **implemented** |
 | `project_upsert` | `POST /project` | **implemented** |
@@ -350,7 +349,6 @@ Reads — no auth, `?format=json` everywhere; pure except the `visits` counter:
 | GET | `/reminisce` | `reminisce` | `?query=&limit=&k=` |
 | GET | `/dupes` | `memory_dupes` | `?max_distance=&limit=` |
 | GET | `/garbage` | `memory_garbage` | `?limit=` |
-| GET | `/style` | `memory_style` | `?limit=` |
 | GET | `/projects` | `project_list` | `?status=&pattern=&mode=&tag=` |
 | GET | `/project/{key}` | `project_get` | `?hydrate=none\|snippet\|full` |
 | GET | `/short-term` | `short_term_list` | `?status=pending\|grouped\|filed&limit=` |

@@ -1,5 +1,6 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::Memory;
 use crate::error::Result;
@@ -51,6 +52,13 @@ pub fn unowned(conn: &Connection, reader: &audience::Reader, limit: i64) -> Resu
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(Into::into)
+}
+
+pub fn content_hash(mem: &Memory) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(mem.title.as_bytes());
+    hasher.update(mem.body.as_bytes());
+    format!("{:x}", hasher.finalize())
 }
 
 pub fn get(conn: &Connection, key: &str) -> Result<Option<Memory>> {

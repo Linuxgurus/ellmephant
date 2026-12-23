@@ -113,6 +113,10 @@ fn fresh_store_is_at_latest_schema_with_every_object() {
         );
     }
     assert!(
+        !object_exists(&conn, "table", "memory_triage"),
+        "memory_triage should have been dropped by 0070"
+    );
+    assert!(
         object_exists(&conn, "table", "memory_fts"),
         "the word index is now part of the schema (0017)"
     );
@@ -446,7 +450,6 @@ fn a_v4_store_gains_the_project_tables_on_open() {
     conn.execute_batch(
         "DROP TABLE IF EXISTS channel_boundary;
          DROP TABLE IF EXISTS channel_boundary_event;
-         DROP TABLE IF EXISTS memory_triage;
          DROP TABLE IF EXISTS channel_event;
          DROP TABLE IF EXISTS channel_delivery;
          DROP TABLE IF EXISTS channel_read;
@@ -530,7 +533,6 @@ fn a_v5_store_gets_bare_keys_and_typed_edges() {
     conn.execute_batch(
         "DROP TABLE IF EXISTS channel_boundary;
          DROP TABLE IF EXISTS channel_boundary_event;
-         DROP TABLE IF EXISTS memory_triage;
          DROP TABLE IF EXISTS channel_event;
          DROP TABLE IF EXISTS channel_delivery;
          DROP TABLE IF EXISTS channel_read;
@@ -711,7 +713,6 @@ fn a_v20_store_gains_the_pen_registry_on_open() {
     conn.execute_batch(
         "DROP TABLE IF EXISTS channel_boundary;
          DROP TABLE IF EXISTS channel_boundary_event;
-         DROP TABLE IF EXISTS memory_triage;
          DROP TABLE IF EXISTS channel_event;
          DROP TABLE IF EXISTS channel_delivery;
          DROP TABLE IF EXISTS channel_read;
@@ -766,6 +767,76 @@ fn a_v20_store_gains_the_pen_registry_on_open() {
 }
 
 #[test]
+fn a_v65_store_drops_memory_triage_on_open() {
+    let (_dir, paths) = temp_store();
+    {
+        let conn = db::open(&paths).unwrap();
+        conn.execute(
+            "ALTER TABLE config ADD COLUMN granted_by INTEGER REFERENCES pen(id)",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch(include_str!("../migrations/0044_config_event.sql"))
+            .unwrap();
+        conn.execute_batch(
+            "ALTER TABLE memory ADD COLUMN recheck_by TEXT;
+             ALTER TABLE project ADD COLUMN recheck_by TEXT;
+             ALTER TABLE memory_link ADD COLUMN asserted_by TEXT NOT NULL DEFAULT 'anonymous';
+             ALTER TABLE memory_link ADD COLUMN asserted_at TEXT;
+             CREATE INDEX idx_memory_recheck_by ON memory(recheck_by);
+             CREATE INDEX idx_project_recheck_by ON project(recheck_by);
+             CREATE INDEX idx_memory_link_rel ON memory_link(rel);",
+        )
+        .unwrap();
+        conn.execute("DROP TABLE channel_read", []).unwrap();
+        for column in [
+            "members TEXT NOT NULL DEFAULT 'open'",
+            "gate TEXT NOT NULL DEFAULT 'none'",
+            "grace_secs INTEGER NOT NULL DEFAULT 0",
+            "clock TEXT NOT NULL DEFAULT 'delivery'",
+            "misses_to_gate INTEGER NOT NULL DEFAULT 1",
+            "lock_max_secs INTEGER NOT NULL DEFAULT 0",
+            "keep_secs INTEGER NOT NULL DEFAULT 0",
+        ] {
+            conn.execute(&format!("ALTER TABLE channel ADD COLUMN {column}"), [])
+                .unwrap();
+        }
+        conn.execute_batch(
+            "CREATE TABLE channel_member (channel TEXT, pen_id INTEGER, state TEXT, PRIMARY KEY (channel, pen_id));
+             CREATE TABLE channel_boundary (pen_id INTEGER PRIMARY KEY, boundary TEXT, at TEXT);
+             CREATE TABLE channel_boundary_event (id INTEGER PRIMARY KEY, pen_id INTEGER, boundary TEXT, turn_id TEXT, counted INTEGER, at TEXT);
+             CREATE TABLE channel_event (id INTEGER PRIMARY KEY, at TEXT, channel TEXT, pen_id INTEGER, action TEXT, was TEXT, now TEXT);
+             CREATE TABLE channel_delivery (
+                 seq INTEGER NOT NULL,
+                 pen_id INTEGER NOT NULL,
+                 available_at TEXT NOT NULL,
+                 presented_at TEXT,
+                 fetched_at TEXT,
+                 misses INTEGER NOT NULL DEFAULT 0,
+                 PRIMARY KEY (seq, pen_id)
+             );",
+        )
+        .unwrap();
+        conn.execute_batch(include_str!("../migrations/0051_memory_triage.sql"))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO memory_triage (key_a, key_b, hash_a, hash_b, verdict, asserted_by)
+             VALUES ('a', 'b', 'h1', 'h2', 'leave', 'tester')",
+            [],
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 65).unwrap();
+    }
+
+    let conn = db::open(&paths).expect("reopen");
+    assert_eq!(migrate::version(&conn).unwrap(), migrate::latest());
+    assert!(
+        !object_exists(&conn, "table", "memory_triage"),
+        "0070 drops the unused triage ledger"
+    );
+}
+
+#[test]
 fn a_store_ahead_of_this_binary_can_only_be_entered_deliberately() {
     let (_dir, paths) = temp_store();
     {
@@ -812,7 +883,6 @@ fn a_ghost_pen_called_anonymous_is_repaired_not_preserved() {
     conn.execute_batch(
         "DROP TABLE IF EXISTS channel_boundary;
          DROP TABLE IF EXISTS channel_boundary_event;
-         DROP TABLE IF EXISTS memory_triage;
          DROP TABLE IF EXISTS channel_event;
          DROP TABLE IF EXISTS channel_delivery;
          DROP TABLE IF EXISTS channel_read;

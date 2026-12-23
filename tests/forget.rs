@@ -90,7 +90,7 @@ fn forget_by_key_queues_a_pending_forget_with_target_hash() {
         "stet",
         "public",
     );
-    let hash = store::triage::content_hash(&store::get(&conn, "gateway-pod").unwrap().unwrap());
+    let hash = store::content_hash(&store::get(&conn, "gateway-pod").unwrap().unwrap());
 
     let out = short_term::forget(&conn, "gateway-pod", &pen("stet")).expect("forget");
     assert_eq!(out.status, "pending");

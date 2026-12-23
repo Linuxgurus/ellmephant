@@ -755,7 +755,7 @@ fn pair_titled(
 }
 
 #[test]
-fn shared_identifiers_with_no_shared_lines_make_a_paraphrase_and_the_plan_refuses_it() {
+fn shared_identifiers_with_no_shared_lines_stay_distinct() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");
     let embedder = HashEmbedder::new(4);
@@ -771,7 +771,7 @@ fn shared_identifiers_with_no_shared_lines_make_a_paraphrase_and_the_plan_refuse
     let pairs = dupes::find(&conn, &Reader::everything(), 0.05, 50).unwrap();
     assert_eq!(pairs.len(), 1, "{pairs:?}");
     let pair = &pairs[0];
-    assert_eq!(pair.class, dupes::Class::Paraphrase, "{pair:?}");
+    assert_eq!(pair.class, dupes::Class::Distinct, "{pair:?}");
     assert_eq!(
         pair.shared_identifiers,
         vec![
@@ -782,21 +782,20 @@ fn shared_identifiers_with_no_shared_lines_make_a_paraphrase_and_the_plan_refuse
         "{pair:?}"
     );
     assert!(pair.title_jaccard < 0.5, "{pair:?}");
-    assert!(!pair.same_mechanism.is_empty(), "{pair:?}");
-    assert!(
-        pair.same_mechanism[0].contains("shared identifiers"),
-        "{pair:?}"
-    );
+    assert!(pair.same_mechanism.is_empty(), "{pair:?}");
 
     let plan = dupes::plan(&conn, &pairs).unwrap();
     assert!(plan.steps.is_empty(), "{plan:?}");
     assert_eq!(plan.refused.len(), 1, "{plan:?}");
-    assert_eq!(plan.refused[0].class, dupes::Class::Paraphrase);
-    assert!(plan.refused[0].reason.contains("paraphrase"), "{plan:?}");
+    assert_eq!(plan.refused[0].class, dupes::Class::Distinct);
+    assert!(
+        plan.refused[0].reason.contains("false positive"),
+        "{plan:?}"
+    );
 }
 
 #[test]
-fn title_token_jaccard_at_or_above_half_makes_a_paraphrase() {
+fn title_token_jaccard_at_or_above_half_stays_distinct() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");
     let embedder = HashEmbedder::new(4);
@@ -820,18 +819,13 @@ fn title_token_jaccard_at_or_above_half_makes_a_paraphrase() {
     let pairs = dupes::find(&conn, &Reader::everything(), 0.05, 50).unwrap();
     assert_eq!(pairs.len(), 1, "{pairs:?}");
     let pair = &pairs[0];
-    assert_eq!(pair.class, dupes::Class::Paraphrase, "{pair:?}");
+    assert_eq!(pair.class, dupes::Class::Distinct, "{pair:?}");
     assert!(
         pair.shared_identifiers.len() < 2,
-        "the title signal alone raised this pair: {pair:?}"
+        "the title overlap is not enough to classify the pair: {pair:?}"
     );
     assert!((pair.title_jaccard - 0.6667).abs() < 0.001, "{pair:?}");
-    assert!(
-        pair.same_mechanism
-            .iter()
-            .any(|r| r.contains("title token Jaccard")),
-        "{pair:?}"
-    );
+    assert!(pair.same_mechanism.is_empty(), "{pair:?}");
 }
 
 #[test]

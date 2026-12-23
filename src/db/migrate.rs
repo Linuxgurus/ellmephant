@@ -348,6 +348,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0069_simplify_channels.sql"),
         "simplify channels (#443): drop the delivery/boundary/event/membership/gate/retention tables and columns; keep rooms, messages and a simple read position",
     ),
+    (
+        70,
+        include_str!("../../migrations/0070_drop_memory_triage.sql"),
+        "drop `memory_triage`: the unused READ-verdict ledger leaves the schema (#446)",
+    ),
 ];
 
 pub const COMMONS_REPORT: &str = "migration.0065.commons_state";

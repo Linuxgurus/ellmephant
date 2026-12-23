@@ -797,6 +797,21 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
             "edges": report.edges,
         })))
     }
+
+    #[tool(
+        name = "tool_sets",
+        description = "The index of the tool catalogue: `core` (served by default) and the named `sets` that can be loaded on demand, with one-line `notes`. Read-only, no arguments; read it before asking for a set.",
+        annotations(
+            title = "Tool sets index",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn tool_sets(&self) -> std::result::Result<String, String> {
+        Ok(json_ok(crate::mcp::tool_sets_json()))
+    }
 }
 
 fn query_from(p: SearchParams, k: usize, max_distance: Option<f32>, wants_usage: bool) -> Query {

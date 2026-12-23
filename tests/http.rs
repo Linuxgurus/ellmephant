@@ -3026,7 +3026,7 @@ async fn tool_sets_is_served_over_http_and_core_carries_the_default_doors() {
         .iter()
         .map(|v| v.as_str().unwrap())
         .collect();
-    for name in ["memory_search", "learn", "record_append"] {
+    for name in ["memory_search", "memory_upsert", "record_append"] {
         assert!(core.contains(&name), "core omits {name}: {core:?}");
     }
     assert!(doc["sets"]["channels"].as_array().is_some(), "{doc}");

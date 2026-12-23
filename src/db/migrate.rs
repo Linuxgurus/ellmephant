@@ -353,6 +353,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0070_drop_memory_triage.sql"),
         "drop `memory_triage`: the unused READ-verdict ledger leaves the schema (#446)",
     ),
+    (
+        71,
+        include_str!("../../migrations/0071_drop_short_term.sql"),
+        "retire the short-term memory queue: drop its tables, FTS indexes and vector index (#448)",
+    ),
 ];
 
 pub const COMMONS_REPORT: &str = "migration.0065.commons_state";

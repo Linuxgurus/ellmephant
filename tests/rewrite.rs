@@ -5,7 +5,7 @@ use ellmephant::db;
 use ellmephant::embed::HashEmbedder;
 use ellmephant::names::{Audience, Key, Pen};
 use ellmephant::store::audience::Reader;
-use ellmephant::store::consolidator::{self, SplitPart};
+use ellmephant::store::rewrite::{self, SplitPart};
 use ellmephant::store::{self, Memory, links};
 use rusqlite::Connection;
 
@@ -178,7 +178,7 @@ fn split_turns_source_into_hub_with_linked_parts_versions_queue_and_record() {
         "public",
     );
     let before = memory(&conn, "wide").body;
-    let out = consolidator::split(
+    let out = rewrite::split(
         &conn,
         &key("wide"),
         vec![
@@ -291,7 +291,7 @@ fn split_refuses_foreign_owner_existing_destination_and_protected_source() {
     add_memory(&conn, "wide", "Wide", "one\ntwo", "stet", "public");
     let before = memory(&conn, "wide");
 
-    let foreign = consolidator::split(
+    let foreign = rewrite::split(
         &conn,
         &key("wide"),
         vec![SplitPart {
@@ -308,7 +308,7 @@ fn split_refuses_foreign_owner_existing_destination_and_protected_source() {
     assert!(decisions(&conn).is_empty());
 
     add_memory(&conn, "taken", "Taken", "already here", "stet", "public");
-    let collision = consolidator::split(
+    let collision = rewrite::split(
         &conn,
         &key("wide"),
         vec![SplitPart {
@@ -340,7 +340,7 @@ fn split_refuses_foreign_owner_existing_destination_and_protected_source() {
         "public",
         &[store::PROTECTED],
     );
-    let protected = consolidator::split(
+    let protected = rewrite::split(
         &conn,
         &key("vault"),
         vec![SplitPart {
@@ -363,7 +363,7 @@ fn split_is_one_transaction_and_rolls_back_every_part_on_failure() {
     add_memory(&conn, "wide", "Wide", "one\ntwo", "stet", "public");
     let before = memory(&conn, "wide");
     let oversized = "x".repeat(store::MAX_BODY_CHARS + 1);
-    let err = consolidator::split(
+    let err = rewrite::split(
         &conn,
         &key("wide"),
         vec![
@@ -411,7 +411,7 @@ fn rebalance_moves_a_line_with_versions_links_queue_and_record() {
     add_memory(&conn, "target", "Target", "target body", "stet", "public");
     let source_before = memory(&conn, "source").body;
     let dest_before = memory(&conn, "dest").body;
-    let out = consolidator::rebalance(
+    let out = rewrite::rebalance(
         &conn,
         &key("source"),
         &key("dest"),
@@ -497,7 +497,7 @@ fn rebalance_matches_normalized_substring_and_refuses_absent_empty_and_foreign()
         "public",
     );
     add_memory(&conn, "dest", "Dest", "base", "stet", "public");
-    consolidator::rebalance(
+    rewrite::rebalance(
         &conn,
         &key("messy"),
         &key("dest"),
@@ -508,7 +508,7 @@ fn rebalance_matches_normalized_substring_and_refuses_absent_empty_and_foreign()
     assert_eq!(memory(&conn, "messy").body, "prefix suffix\nother");
     assert_eq!(memory(&conn, "dest").body, "base\nmov able");
 
-    let absent = consolidator::rebalance(
+    let absent = rewrite::rebalance(
         &conn,
         &key("messy"),
         &key("dest"),
@@ -522,7 +522,7 @@ fn rebalance_matches_normalized_substring_and_refuses_absent_empty_and_foreign()
     );
 
     add_memory(&conn, "only", "Only", "the only fact", "stet", "public");
-    let empty = consolidator::rebalance(
+    let empty = rewrite::rebalance(
         &conn,
         &key("only"),
         &key("dest"),
@@ -545,7 +545,7 @@ fn rebalance_matches_normalized_substring_and_refuses_absent_empty_and_foreign()
         "cline",
         "public",
     );
-    let denied = consolidator::rebalance(
+    let denied = rewrite::rebalance(
         &conn,
         &key("foreign"),
         &key("dest"),

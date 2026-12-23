@@ -186,22 +186,17 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
         let log_query = p.query.clone();
         let expand = p.expand.unwrap_or(0);
         let started = std::time::Instant::now();
-        let (bundle, short_term) = self
+        let bundle = self
             .with_read("memory_search", reader.clone(), move |s| {
                 let q = query_from(p, s.default_k(), s.default_max_distance(), wants_usage);
-                s.search_with_short_term(&q)
+                s.search(&q)
             })
             .await?;
-        let json = crate::wire::search::to_wire_json_with_short_term(
-            &bundle,
-            &fields,
-            short_term.as_ref(),
-        )?;
+        let json = crate::wire::search::to_wire_json(&bundle, &fields)?;
         log_search(
             log_query.as_deref(),
             expand,
             &bundle,
-            short_term.as_ref(),
             json.len(),
             started.elapsed().as_millis() as u64,
         );
@@ -212,7 +207,7 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
         name = "reminisce",
         description = REMINISCE_DESCRIPTION,
         annotations(
-            title = "Reminisce (short-term first)",
+            title = "Reminisce (long-term search)",
             read_only_hint = true,
             destructive_hint = false,
             idempotent_hint = true,
@@ -243,17 +238,9 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
                 "reminisce needs a `query`".into(),
             ));
         }
-        let limit = p.limit.unwrap_or(crate::store::reminisce::DEFAULT_LIMIT);
-        if limit == 0 {
-            return Err(crate::error::Error::Invalid(
-                "reminisce `limit` must be at least 1".into(),
-            ));
-        }
         let k = p.k;
-        self.with_read("reminisce", reader, move |s| {
-            Ok(s.reminisce(&query, limit, k))
-        })
-        .await
+        self.with_read("reminisce", reader, move |s| Ok(s.reminisce(&query, k)))
+            .await
     }
 
     #[tool(

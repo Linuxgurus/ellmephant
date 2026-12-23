@@ -479,17 +479,17 @@ pub fn merge_into(
         "bodies": bodies,
         "preloads": preloads,
         "before": {
-            "from": crate::store::consolidator::sizes(&from_body),
-            "into": crate::store::consolidator::sizes(&into_body),
+            "from": crate::store::rewrite::sizes(&from_body),
+            "into": crate::store::rewrite::sizes(&into_body),
         },
         "after": {
-            "into": crate::store::consolidator::sizes(&into_after),
+            "into": crate::store::rewrite::sizes(&into_after),
         },
         "before_chars": from_body.chars().count() + into_body.chars().count(),
         "after_chars": into_after.chars().count(),
         "outcome": "ok",
     });
-    crate::store::consolidator::record_rewrite_decision(
+    crate::store::rewrite::record_rewrite_decision(
         &tx,
         &format!(
             "merge: integrated {} line(s), rewrote {} body/bodies",
@@ -613,16 +613,16 @@ pub fn fold_into(
         "action": "grow",
         "integrated": integrated.len(),
         "before": {
-            "into": crate::store::consolidator::sizes(&into_body),
+            "into": crate::store::rewrite::sizes(&into_body),
         },
         "after": {
-            "into": crate::store::consolidator::sizes(&body),
+            "into": crate::store::rewrite::sizes(&body),
         },
         "before_chars": into_body.chars().count(),
         "after_chars": body.chars().count(),
         "outcome": "ok",
     });
-    crate::store::consolidator::record_rewrite_decision(
+    crate::store::rewrite::record_rewrite_decision(
         &tx,
         &format!("fold: integrated {} line(s)", integrated.len()),
         &detail,

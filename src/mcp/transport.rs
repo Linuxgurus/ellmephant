@@ -195,7 +195,6 @@ fn routes(
             axum::routing::post(surface::record_digest),
         )
         .route("/record/prune", axum::routing::post(surface::record_prune))
-        .route("/learn", axum::routing::post(surface::learn))
         .route("/forget", axum::routing::post(surface::forget))
         .route(
             "/mail",
@@ -232,35 +231,6 @@ fn routes(
         .route("/mail/{seq}", axum::routing::get(surface::mail_get))
         .route("/reembed", axum::routing::post(surface::reembed))
         .route("/reparse", axum::routing::post(surface::reparse))
-        .route("/short-term", axum::routing::get(surface::short_term_list))
-        .route(
-            "/short-term/claim",
-            axum::routing::post(surface::short_term_claim),
-        )
-        .route(
-            "/short-term/group/pull",
-            axum::routing::post(surface::short_term_group_pull),
-        )
-        .route(
-            "/short-term/group/peek",
-            axum::routing::get(surface::short_term_group_peek),
-        )
-        .route(
-            "/short-term/group",
-            axum::routing::get(surface::short_term_group),
-        )
-        .route(
-            "/short-term/neighbours",
-            axum::routing::get(surface::short_term_neighbours),
-        )
-        .route(
-            "/short-term/receipt",
-            axum::routing::post(surface::short_term_receipt),
-        )
-        .route(
-            "/short-term/forget",
-            axum::routing::post(surface::short_term_forget),
-        )
         .route(
             "/short-term/report",
             axum::routing::get(surface::short_term_report),

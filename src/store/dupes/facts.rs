@@ -208,6 +208,12 @@ const CLASS_TABLE: &[ClassRule] = &[
         },
     },
     ClassRule {
+        name: "contradiction",
+        why: "same identifier with incompatible claims on a named field",
+        class: Class::Contradiction,
+        matches: |_, s| s.contradiction.is_some(),
+    },
+    ClassRule {
         name: "duplicate",
         why: "same content: exact, line-subset or token overlap >= 0.85",
         class: Class::Duplicate,
@@ -271,6 +277,36 @@ const JUDGEMENT_TABLE: &[JudgementRule] = &[
         judge: signals_disagree_rule,
     },
 ];
+
+pub(super) fn contradiction_reason(view: &PairView<'_>) -> Option<String> {
+    let signals = super::signals::pair_signals(view);
+    let c = signals.contradiction?;
+    let (a, b) = (view.a, view.b);
+    if a.updated != b.updated {
+        let (older, older_val, newer, newer_val) = if a.updated < b.updated {
+            (a, c.value_a, b, c.value_b)
+        } else {
+            (b, c.value_b, a, c.value_a)
+        };
+        return Some(format!(
+            "a CONTRADICTION on `{}` for {}: {} claims {} ({}) but {} claims {} ({}). The later row ({}) supersedes; verify the newer measurement by re-running it, then delete the older row ({}) and leave a pointer — never merge a contradiction.",
+            c.field,
+            c.identifier,
+            older.key,
+            older_val,
+            older.updated,
+            newer.key,
+            newer_val,
+            newer.updated,
+            newer.key,
+            older.key
+        ));
+    }
+    Some(format!(
+        "a CONTRADICTION on `{}` for {}: {} claims {} and {} claims {}, both dated {}. Re-run BOTH measurements and delete the row that is wrong — never merge a contradiction.",
+        c.field, c.identifier, a.key, c.value_a, b.key, c.value_b, a.updated
+    ))
+}
 
 pub(super) fn judge(view: &PairView<'_>) -> Verdict {
     for rule in JUDGEMENT_TABLE {

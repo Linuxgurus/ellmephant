@@ -71,10 +71,14 @@ bodies — a keeper/loser plan is safe), `series` (both keys are dated steps of 
 — each row is the only record of its day), `artifact` (both bodies are verbatim captures with a \
 recoverable source — collapse into ONE row that cites it), `paraphrase` (same mechanism restated: \
 shared identifiers with ~0 line overlap, or title token Jaccard >= 0.5 — read both and fold by hand, \
-never merge), `distinct` (close by embedding, different by content: report and move on). Each pair \
+never merge), `contradiction` (same identifier with incompatible claims on a named field such as \
+status or event — NEVER merge: the later row supersedes, verify the newer measurement by re-running \
+it, then delete the older row), `distinct` (close by embedding, different by content: report and \
+move on). Each pair \
 carries `shared_identifiers`, `title_jaccard` and `same_mechanism` as separate signals, never a \
 blended score. `plan: true` returns the merge plan instead: keeper/absorbed steps for `duplicate` \
-only, and a refusal with its reason for every other pair. ★ The reply carries `see_also`, naming the \
+only, and a refusal with its reason for every other pair and for any merge the caller cannot write \
+(both rows must be writable, because a merge writes the keeper and deletes the absorbed row). ★ The reply carries `see_also`, naming the \
 store's adjudication note: read that key BEFORE opening two bodies. `class` is a hint, not a verdict, \
 and `distinct` is where real duplicates hide. ★ Detection is global, reporting is per reader: a pair \
 is invisible unless you can see BOTH rows, because a duplicate involving a private row belongs to \
@@ -1155,7 +1159,7 @@ pub struct DupesParams {
     pub limit: Option<usize>,
     #[serde(default)]
     #[schemars(
-        description = "Emit the MERGE PLAN instead of the pair list: one keeper/absorbed step per `duplicate` pair, with the reason the keeper is the keeper, and every other pair REFUSED with its class and reason. A `series` pair is refused here by construction — a dated sequence is not redundancy, and the refusal is what stops a hand-run merge being ordered against one."
+        description = "Emit the MERGE PLAN instead of the pair list: one keeper/absorbed step per `duplicate` pair, with the reason the keeper is the keeper, and every other pair REFUSED with its class and reason. A `series` pair is refused here by construction — a dated sequence is not redundancy, and the refusal is what stops a hand-run merge being ordered against one. A `contradiction` is refused with the disagreeing field and measurements. A duplicate merge is refused when the caller cannot write BOTH rows: a merge writes the keeper and deletes the absorbed row."
     )]
     pub plan: Option<bool>,
 }

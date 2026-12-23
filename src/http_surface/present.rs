@@ -287,10 +287,6 @@ pub(super) fn stats_text(s: &store::stats::Stats) -> String {
         ),
         ("expired".to_string(), s.expired_unswept.to_string()),
         (
-            "recheck due".to_string(),
-            counted(s.recheck_due, s.recheck_due_total),
-        ),
-        (
             "encode queue".to_string(),
             match s.encode_oldest_s {
                 Some(age) => format!(

@@ -338,6 +338,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0067_drop_borrowed_authority.sql"),
         "drop sudo/lend sessions and policies, declared external IDs and borrowed read-audit rows (#444)",
     ),
+    (
+        68,
+        include_str!("../../migrations/0068_drop_consistency.sql"),
+        "drop the unused consistency subsystem: recheck_by, edge author/time, and their indexes (#442)",
+    ),
 ];
 
 pub const COMMONS_REPORT: &str = "migration.0065.commons_state";

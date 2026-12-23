@@ -467,11 +467,6 @@ fn document(ctx: &rules::WriteCtx<'_>) -> Result<(Memory, bool)> {
         Some(stamp) => Some(crate::store::clock::canonical(ctx.conn, stamp)?),
         None => old.and_then(|o| o.keep_until.clone()),
     };
-    let recheck_by = match &patch.recheck_by {
-        Some(stamp) if stamp.trim().is_empty() => None,
-        Some(stamp) => Some(super::consistency::normalize_recheck(stamp)?),
-        None => old.and_then(|o| o.recheck_by.clone()),
-    };
     Ok((
         Memory {
             key: Key::slug(ctx.key),
@@ -487,14 +482,13 @@ fn document(ctx: &rules::WriteCtx<'_>) -> Result<(Memory, bool)> {
             from_record: patch
                 .from_record
                 .or_else(|| old.and_then(|o| o.from_record)),
-            recheck_by,
             ..Default::default()
         },
         old.is_none(),
     ))
 }
 
-type PreparedRow = (i64, String, String, Option<String>, Option<String>);
+type PreparedRow = (i64, String, String, Option<String>);
 
 struct Prepared {
     pub(in crate::store) key: Key,
@@ -506,11 +500,8 @@ impl Prepared {
     fn changes_document(&self, mem: &Memory) -> bool {
         match &self.existing {
             None => true,
-            Some((_, title, body, keep_until, recheck_by)) => {
-                title != &mem.title
-                    || body != &mem.body
-                    || keep_until != &mem.keep_until
-                    || recheck_by != &mem.recheck_by
+            Some((_, title, body, keep_until)) => {
+                title != &mem.title || body != &mem.body || keep_until != &mem.keep_until
             }
         }
     }
@@ -520,9 +511,9 @@ fn prepare(conn: &Connection, mem: &Memory, note: Option<&str>) -> Result<Prepar
     let key = resolve_key(conn, mem)?;
     let existing: Option<PreparedRow> = conn
         .query_row(
-            "SELECT id, title, body, keep_until, recheck_by FROM memory WHERE key = ?1",
+            "SELECT id, title, body, keep_until FROM memory WHERE key = ?1",
             params![key],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
     Ok(Prepared {
@@ -537,7 +528,7 @@ fn apply(tx: &Connection, mem: &Memory, prepared: &Prepared) -> Result<i64> {
     // `mem.audience` was normalised and validated by `document` (or `add`)
     // once, before the transaction; apply trusts the decided row.
     let id = match prepared.existing {
-        Some((id, _, _, _, _)) => {
+        Some((id, _, _, _)) => {
             if pending {
                 version::snapshot(tx, id, &prepared.key, prepared.note.as_deref())?;
             }
@@ -582,8 +573,7 @@ fn update_row(tx: &Connection, id: i64, mem: &Memory, audience: &str) -> Result<
                 edited_by = COALESCE(?10, ?7, edited_by),
                 updated = COALESCE(NULLIF(?6, ''), datetime('now')),
                 keep_until = ?11,
-                from_record = ?12,
-                recheck_by = ?13
+                from_record = ?12
           WHERE id = ?1",
         params![
             id,
@@ -598,7 +588,6 @@ fn update_row(tx: &Connection, id: i64, mem: &Memory, audience: &str) -> Result<
             mem.edited_by,
             mem.keep_until,
             mem.from_record,
-            mem.recheck_by
         ],
     )?;
     Ok(())
@@ -616,12 +605,12 @@ fn insert_row(tx: &Connection, key: &str, mem: &Memory, audience: &str) -> Resul
     };
     tx.execute(
         "INSERT INTO memory (key, title, body, tags, source, created, updated, asserted_by, origin, audience,
-                            edited_by, owner, keep_until, from_record, recheck_by)
+                            edited_by, owner, keep_until, from_record)
          VALUES (?1, ?2, ?3, ?4, ?5,
                  COALESCE(NULLIF(?6, ''), datetime('now')),
                  COALESCE(NULLIF(?7, ''), datetime('now')),
                  COALESCE(?8, 'anonymous'), ?9, ?10,
-                 COALESCE(?11, ?8, 'anonymous'), ?12, ?13, ?14, ?15)",
+                 COALESCE(?11, ?8, 'anonymous'), ?12, ?13, ?14)",
         params![
             key,
             mem.title,
@@ -637,7 +626,6 @@ fn insert_row(tx: &Connection, key: &str, mem: &Memory, audience: &str) -> Resul
             owner,
             mem.keep_until,
             mem.from_record,
-            mem.recheck_by
         ],
     )?;
     Ok(tx.last_insert_rowid())

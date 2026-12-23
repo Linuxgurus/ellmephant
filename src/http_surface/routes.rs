@@ -131,34 +131,9 @@ pub const ROUTES: &[Route] = &[
         tool: "memory_backlinks",
     },
     Route {
-        method: "POST",
-        path: "/memory/{key}/recheck",
-        tool: "memory_recheck",
-    },
-    Route {
         method: "GET",
         path: "/memory/{key}/diff",
         tool: "memory_diff",
-    },
-    Route {
-        method: "POST",
-        path: "/edge",
-        tool: "memory_edge",
-    },
-    Route {
-        method: "GET",
-        path: "/edge",
-        tool: "memory_edges",
-    },
-    Route {
-        method: "GET",
-        path: "/recheck/due",
-        tool: "memory_recheck_due",
-    },
-    Route {
-        method: "GET",
-        path: "/contradictions",
-        tool: "memory_contradictions",
     },
     Route {
         method: "GET",

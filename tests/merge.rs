@@ -287,7 +287,6 @@ fn key_is_an_address_not_a_field() {
         &store::Patch {
             keep_until: None,
             from_record: None,
-            recheck_by: None,
             acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("James").unwrap()),
             key: Some(TryInto::<ellmephant::names::Key>::try_into(key.clone()).unwrap()),
             title: Some("a new title".into()),

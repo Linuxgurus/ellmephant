@@ -80,7 +80,6 @@ fn seed(conn: &Connection, embedder: &HashEmbedder) {
             updated: String::new(),
             start_date: String::new(),
             end_date: String::new(),
-            recheck_by: None,
         },
         Some(&["gamma".to_string()]),
     )

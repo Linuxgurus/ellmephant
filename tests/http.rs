@@ -367,6 +367,27 @@ fn removed_pen_governance_surfaces_stay_gone() {
     }
 }
 
+#[test]
+fn the_removed_consistency_verbs_are_not_advertised() {
+    use ellmephant::http_surface::ROUTES;
+    use ellmephant::mcp::TOOLS;
+    for name in [
+        "memory_recheck",
+        "memory_recheck_due",
+        "memory_contradictions",
+        "memory_edge",
+        "memory_edges",
+    ] {
+        assert!(TOOLS.iter().all(|spec| spec.name != name), "{name}");
+        assert!(ROUTES.iter().all(|route| route.tool != name), "{name}");
+    }
+    for route in ROUTES {
+        assert!(!route.path.contains("recheck"), "{}", route.path);
+        assert_ne!(route.path, "/edge");
+        assert_ne!(route.path, "/contradictions");
+    }
+}
+
 fn app_with_token(dir: &std::path::Path, token: &str) -> axum::Router {
     let watch = Arc::new(LockWatch::new());
     let state = HttpState::new(

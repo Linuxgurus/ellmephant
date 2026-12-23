@@ -136,20 +136,7 @@ fn routes(
             "/memory/{key}/backlinks",
             axum::routing::get(surface::backlinks),
         )
-        .route(
-            "/memory/{key}/recheck",
-            axum::routing::post(surface::recheck),
-        )
         .route("/memory/{key}/diff", axum::routing::get(surface::diff))
-        .route(
-            "/edge",
-            axum::routing::get(surface::edges).post(surface::edge),
-        )
-        .route("/recheck/due", axum::routing::get(surface::due))
-        .route(
-            "/contradictions",
-            axum::routing::get(surface::contradictions),
-        )
         .route("/memory/{key}/upvote", axum::routing::post(surface::upvote))
         .route("/memory/{key}/merge", axum::routing::post(surface::merge))
         .route("/memory/{key}/rename", axum::routing::post(surface::rename))

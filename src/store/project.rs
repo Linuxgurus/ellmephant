@@ -63,8 +63,6 @@ pub struct Project {
     pub start_date: String,
     #[serde(default)]
     pub end_date: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recheck_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -178,13 +176,6 @@ pub fn upsert(conn: &Connection, p: &Project, preload: Option<&[String]>) -> Res
     let owner = encode_owners(&p.owner)?;
     let start_date = date_field(&p.start_date, "start_date")?;
     let end_date = date_field(&p.end_date, "end_date")?;
-    let recheck_by = match p.recheck_by.as_deref() {
-        Some(raw) => {
-            let value = crate::store::consistency::normalize_recheck(raw)?;
-            (!value.is_empty()).then_some(value)
-        }
-        None => None,
-    };
     let ended = ENDED_STATUSES.contains(&status.as_str());
     if !end_date.is_empty() && !ended {
         return Err(Error::Project(format!(
@@ -196,15 +187,14 @@ pub fn upsert(conn: &Connection, p: &Project, preload: Option<&[String]>) -> Res
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "INSERT INTO project (key, title, goal, state, status, owner, tags, created, updated,
-                              start_date, end_date, recheck_by)
+                              start_date, end_date)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
                  COALESCE(NULLIF(?8, ''), datetime('now')),
                  COALESCE(NULLIF(?9, ''), datetime('now')),
                  CASE WHEN ?10 <> '' THEN ?10
                       WHEN ?5 <> 'todo' THEN datetime('now')
                       ELSE '' END,
-                 CASE WHEN ?12 THEN COALESCE(NULLIF(?11, ''), datetime('now')) ELSE '' END,
-                 ?13)
+                 CASE WHEN ?12 THEN COALESCE(NULLIF(?11, ''), datetime('now')) ELSE '' END)
          ON CONFLICT(key) DO UPDATE SET
              title = excluded.title,
              goal = excluded.goal,
@@ -220,8 +210,7 @@ pub fn upsert(conn: &Connection, p: &Project, preload: Option<&[String]>) -> Res
              end_date = CASE WHEN ?12
                              THEN COALESCE(NULLIF(?11, ''), NULLIF(project.end_date, ''),
                                            datetime('now'))
-                             ELSE '' END,
-             recheck_by = excluded.recheck_by",
+                             ELSE '' END",
         params![
             key,
             p.title,
@@ -235,7 +224,6 @@ pub fn upsert(conn: &Connection, p: &Project, preload: Option<&[String]>) -> Res
             start_date,
             end_date,
             ended,
-            recheck_by,
         ],
     )?;
     if let Some(keys) = preload {
@@ -320,7 +308,6 @@ pub struct Patch {
     pub preload: Option<Vec<String>>,
     pub start_date: Option<String>,
     pub end_date: Option<String>,
-    pub recheck_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -384,14 +371,8 @@ fn merged_with(existing: Option<&Project>, key: &str, patch: &Patch) -> Result<P
             owner: patch.owner.clone().unwrap_or_default(),
             tags: patch.tags.clone().unwrap_or_default(),
             start_date: patch.start_date.clone().unwrap_or_default(),
-            recheck_by: patch.recheck_by.clone().filter(|v| !v.trim().is_empty()),
             ..Default::default()
         });
-    };
-    let recheck_by = match &patch.recheck_by {
-        Some(value) if value.trim().is_empty() => None,
-        Some(value) => Some(value.clone()),
-        None => old.recheck_by.clone(),
     };
     Ok(Project {
         key: key.to_string(),
@@ -405,7 +386,6 @@ fn merged_with(existing: Option<&Project>, key: &str, patch: &Patch) -> Result<P
             .start_date
             .clone()
             .unwrap_or_else(|| old.start_date.clone()),
-        recheck_by,
         ..Default::default()
     })
 }
@@ -439,7 +419,8 @@ fn settle_status(
     Ok((status, end_date))
 }
 
-const PROJECT_COLUMNS: &str = "key, title, goal, state, status, owner, tags, created, updated, start_date, end_date, recheck_by";
+const PROJECT_COLUMNS: &str =
+    "key, title, goal, state, status, owner, tags, created, updated, start_date, end_date";
 
 fn row_to_project(r: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
     let tags: String = r.get(6)?;
@@ -456,7 +437,6 @@ fn row_to_project(r: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         updated: r.get(8)?,
         start_date: r.get(9)?,
         end_date: r.get(10)?,
-        recheck_by: r.get(11)?,
     })
 }
 

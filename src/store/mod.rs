@@ -23,7 +23,6 @@ pub mod maintain;
 pub mod pen;
 pub mod project;
 pub mod record;
-pub mod rel;
 pub mod relation;
 pub mod reminisce;
 pub mod rename;
@@ -94,10 +93,6 @@ pub struct Memory {
     /// not an edge: it outlives the record's prune and is never touched by `links::reparse`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub from_record: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub recheck_by: Option<String>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub recheck_due: bool,
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
@@ -116,10 +111,6 @@ fn is_public(a: &Audience) -> bool {
     a.is_public()
 }
 
-fn is_false(b: &bool) -> bool {
-    !*b
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct Patch {
     pub key: Option<Key>,
@@ -136,7 +127,6 @@ pub struct Patch {
     /// stored one; an empty string clears it. Extending is re-asserting.
     pub keep_until: Option<String>,
     pub from_record: Option<i64>,
-    pub recheck_by: Option<String>,
     pub force: bool,
     pub version_note: Option<String>,
     pub expected_version: Option<i64>,

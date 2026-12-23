@@ -85,6 +85,48 @@ pub(super) fn api_doc(group: Option<&str>, full: bool) -> Option<serde_json::Val
     Some(doc)
 }
 
+pub async fn tool_sets(RawQuery(raw): RawQuery) -> ApiResult<Response> {
+    let json = Params::parse(raw.as_deref()).json();
+    let doc = crate::mcp::tool_sets_json();
+    present(
+        StatusCode::OK,
+        json,
+        &report(
+            doc,
+            |doc| json_ok(doc.clone()),
+            |doc| {
+                let mut out = String::from("core — served by default\n");
+                if let Some(core) = doc["core"].as_array() {
+                    out.push_str(&format!(
+                        "  {}\n",
+                        core.iter()
+                            .filter_map(|v| v.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    ));
+                }
+                if let Some(sets) = doc["sets"].as_object() {
+                    out.push_str("\nsets — load with tool_load or GET /tool_sets\n");
+                    for (name, members) in sets {
+                        let note = doc["notes"][name].as_str().unwrap_or("");
+                        let list = members
+                            .as_array()
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|v| v.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                            })
+                            .unwrap_or_default();
+                        out.push_str(&format!("  {name}: {note}\n    {list}\n"));
+                    }
+                }
+                out
+            },
+        ),
+    )
+}
+
 pub async fn api_index(RawQuery(raw): RawQuery) -> ApiResult<Response> {
     let params = Params::parse(raw.as_deref());
     let full = params.flag("full");

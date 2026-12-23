@@ -3520,3 +3520,23 @@ async fn memory_upsert_stamps_and_echoes_from_record_over_http() {
     assert!(!status.is_success(), "bad record id accepted: {out}");
     assert!(out.contains("from_record"), "{out}");
 }
+
+#[tokio::test]
+async fn tool_sets_is_served_over_http_and_core_carries_the_default_doors() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_open(dir.path());
+    let (status, body, _) = get(&app, "/tool_sets?format=json").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let doc: serde_json::Value = serde_json::from_str(&body).expect("json");
+    let core: Vec<&str> = doc["core"]
+        .as_array()
+        .expect("core")
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    for name in ["memory_search", "learn", "record_append"] {
+        assert!(core.contains(&name), "core omits {name}: {core:?}");
+    }
+    assert!(doc["sets"]["channels"].as_array().is_some(), "{doc}");
+    assert!(doc["notes"]["channels"].as_str().is_some(), "{doc}");
+}

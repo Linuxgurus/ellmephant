@@ -180,6 +180,8 @@ pub const CORE_SET: ToolSet = ToolSet::new(
         "memory_stats",
         "channel_send",
         "mail_send",
+        "learn",
+        "record_append",
         "tool_sets",
     ],
 );
@@ -270,9 +272,8 @@ pub const SETS: &[ToolSet] = &[
     ),
     ToolSet::new(
         "record",
-        "the occurrence shelf: append, observe, close, latest, search, list, digest, prune",
+        "the occurrence shelf: observe, close, latest, search, list, digest, prune",
         &[
-            "record_append",
             "record_observe",
             "record_close",
             "record_latest",
@@ -326,8 +327,8 @@ pub const SETS: &[ToolSet] = &[
     ),
     ToolSet::new(
         "archive",
-        "long-term archive memory: learn, forget, reminisce, semantic_search",
-        &["reminisce", "semantic_search", "learn", "forget"],
+        "long-term archive memory: forget, reminisce, semantic_search",
+        &["reminisce", "semantic_search", "forget"],
     ),
 ];
 

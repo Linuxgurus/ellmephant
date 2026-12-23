@@ -73,7 +73,8 @@ tokenizers = { version = "0.22", default-features = false, optional = true }
 # `transport-streamable-http-server` adds the networked MCP transport (SPEC §11).
 # `tokio` is the transport runtime — the rest of ellmephant stays synchronous.
 rmcp = { version = "3.5.1", features = ["transport-io", "transport-streamable-http-server"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tokio-stream = { version = "0.1", default-features = false }
 # Hosts rmcp's `StreamableHttpService` (a tower service) — MCP-over-HTTP is the `mcp` default.
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query"] }
 

@@ -1,4 +1,13 @@
+use std::convert::Infallible;
+
+use axum::response::IntoResponse;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use tokio_stream::wrappers::UnboundedReceiverStream;
+
 use super::*;
+
+const STREAM_LIMIT: i64 = 200;
+const STREAM_POLL: std::time::Duration = std::time::Duration::from_millis(500);
 
 pub(super) fn proven(caller: &crate::identity::Caller) -> Option<crate::names::Pen> {
     caller.proven().cloned()
@@ -425,6 +434,110 @@ pub async fn channel_wait(
         }
         tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
     }
+}
+
+fn stream_cursor(params: &Params, headers: &HeaderMap) -> Result<Option<i64>, String> {
+    if let Some(raw) = params.maybe("after") {
+        return raw
+            .parse::<i64>()
+            .map(Some)
+            .map_err(|_| format!("bad `after`: {raw}"));
+    }
+    let raw = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    match raw {
+        Some(raw) => raw
+            .parse::<i64>()
+            .map(Some)
+            .map_err(|_| format!("bad `Last-Event-ID`: {raw}")),
+        None => Ok(None),
+    }
+}
+
+fn stream_event(msg: crate::store::channel::Message) -> Event {
+    let mut value = serde_json::to_value(&msg).unwrap_or_default();
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(
+            "pruned".to_string(),
+            serde_json::json!(msg.pruned_at.is_some()),
+        );
+    }
+    Event::default()
+        .id(msg.seq.to_string())
+        .event("message")
+        .data(value.to_string())
+}
+
+pub async fn channel_stream(
+    server: Server,
+    caller: crate::identity::Caller,
+    headers: HeaderMap,
+    RawQuery(raw): RawQuery,
+) -> ApiResult<Response> {
+    let params = Params::parse(raw.as_deref());
+    let json = params.json();
+    let pen = proven_pen(&caller, json)?;
+    let explicit = match stream_cursor(&params, &headers) {
+        Ok(cursor) => cursor,
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    let after = match explicit {
+        Some(after) => after,
+        None => {
+            let who = pen.clone();
+            match server
+                .with_read("channel_stream", reader_from(&caller), move |s| {
+                    s.channel_head(&who)
+                })
+                .await
+            {
+                Ok(head) => head,
+                Err(e) => return Err(ApiError::internal(json, e)),
+            }
+        }
+    };
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Event, Infallible>>();
+    let reader = reader_from(&caller);
+    let task = server.0.clone();
+    tokio::spawn(async move {
+        let mut after = after;
+        loop {
+            let who = pen.clone();
+            let rows = match task
+                .with_read("channel_stream", reader.clone(), move |s| {
+                    s.channel_since(&who, after, STREAM_LIMIT)
+                })
+                .await
+            {
+                Ok(rows) => rows,
+                Err(e) => {
+                    let data = serde_json::json!({ "error": e.to_string() }).to_string();
+                    let _ = tx.send(Ok(Event::default().event("error").data(data)));
+                    return;
+                }
+            };
+            let full = rows.len() >= STREAM_LIMIT as usize;
+            for msg in rows {
+                after = msg.seq;
+                if tx.send(Ok(stream_event(msg))).is_err() {
+                    return;
+                }
+            }
+            if full {
+                continue;
+            }
+            tokio::select! {
+                _ = tx.closed() => return,
+                _ = tokio::time::sleep(STREAM_POLL) => {}
+            }
+        }
+    });
+    Ok(Sse::new(UnboundedReceiverStream::new(rx))
+        .keep_alive(KeepAlive::new())
+        .into_response())
 }
 
 pub async fn channel_members(

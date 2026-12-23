@@ -237,6 +237,10 @@ fn routes(
         )
         .route("/channels/wait", axum::routing::get(surface::channel_wait))
         .route(
+            "/channels/stream",
+            axum::routing::get(surface::channel_stream),
+        )
+        .route(
             "/channels/{channel}/members",
             axum::routing::get(surface::channel_members),
         )

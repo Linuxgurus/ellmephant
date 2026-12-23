@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -16,9 +16,7 @@ pub const MAX_INFORMATION_CHARS: usize = 250;
 pub const MAX_FACTS: usize = 20;
 pub const MAX_TAGS: usize = 8;
 pub const MAX_TAG_CHARS: usize = 64;
-pub const ENABLED_PENS_KEY: &str = "short_term_enabled_pens";
 pub const OVER_CAP_REFUSAL: &str = "too long: learn takes facts up to 250 characters each — split the long fact and send the facts one at a time";
-pub const FLAG_REFUSAL: &str = "learn is not enabled for this pen (short_term_enabled_pens)";
 
 pub const DEFAULT_REPORT_DAYS: i64 = 7;
 pub const MAX_REPORT_DAYS: i64 = 365;
@@ -28,21 +26,6 @@ pub const MAX_SAMPLE_LIMIT: usize = 100;
 const SIZE_BUCKETS: &[&str] = &[
     "0", "1-50", "51-100", "101-150", "151-200", "201-250", "251+",
 ];
-
-fn enabled_for(conn: &Connection, pen: &Pen) -> Result<bool> {
-    let value: Option<String> = conn
-        .query_row(
-            "SELECT value FROM config WHERE key = ?1",
-            params![ENABLED_PENS_KEY],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(value.is_some_and(|raw| {
-        raw.split(',')
-            .map(str::trim)
-            .any(|name| name.eq_ignore_ascii_case(pen.as_str()))
-    }))
-}
 
 fn record_refusal(conn: &Connection, pen: &Pen, size_chars: usize) -> Result<()> {
     conn.execute(
@@ -85,9 +68,6 @@ pub fn learn(
     pen: &Pen,
     expiration: Option<&str>,
 ) -> Result<i64> {
-    if !enabled_for(conn, pen)? {
-        return Err(Error::Forbidden(FLAG_REFUSAL.into()));
-    }
     let size = facts.iter().map(|f| f.chars().count()).max().unwrap_or(0);
     let mut clean_facts: Vec<String> = facts.iter().map(|f| f.trim().to_string()).collect();
     let about = about.trim();

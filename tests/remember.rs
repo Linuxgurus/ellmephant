@@ -11,7 +11,7 @@ use ellmephant::mcp::{MemoryServer, http_router};
 use ellmephant::model::Spec;
 use ellmephant::names::Pen;
 use ellmephant::store::session::Session;
-use ellmephant::store::short_term::{self, FLAG_REFUSAL, OVER_CAP_REFUSAL};
+use ellmephant::store::short_term::{self, OVER_CAP_REFUSAL};
 use rmcp::model::CallToolRequestParams;
 use rmcp::{Peer, RoleClient, ServiceExt};
 use rusqlite::Connection;
@@ -26,15 +26,6 @@ fn store() -> Connection {
     let conn = db::open(&paths).expect("open store");
     std::mem::forget(dir);
     conn
-}
-
-fn enable(conn: &Connection, pens: &str) {
-    conn.execute(
-        "INSERT INTO config (key, value) VALUES ('short_term_enabled_pens', ?1) \
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        [pens],
-    )
-    .expect("enable flag");
 }
 
 fn pen(name: &str) -> Pen {
@@ -74,11 +65,6 @@ fn session(dir: &std::path::Path) -> Session {
         .with_embedder(Box::new(HashEmbedder::new(DIM)))
 }
 
-fn enable_in_dir(dir: &std::path::Path, pens: &str) {
-    let conn = db::open(&Paths::from_root(dir)).expect("open store");
-    enable(&conn, pens);
-}
-
 fn seed_http_identity(dir: &std::path::Path, name: &str, secret: &str) {
     let conn = db::open(&Paths::from_root(dir)).expect("open store");
     conn.execute(
@@ -98,7 +84,6 @@ fn seed_http_identity(dir: &std::path::Path, name: &str, secret: &str) {
 #[test]
 fn under_cap_enqueues_pending_for_the_pen_and_creates_no_memory_row() {
     let conn = store();
-    enable(&conn, "stet");
     let id = learn(
         &conn,
         "gateway",
@@ -156,7 +141,6 @@ fn under_cap_enqueues_pending_for_the_pen_and_creates_no_memory_row() {
 #[test]
 fn learned_items_default_to_public_audience() {
     let conn = store();
-    enable(&conn, "cline");
     let id = learn(&conn, "thing", &["a fact"], &[], &pen("cline"), None).expect("learn");
     let audience: Option<String> = conn
         .query_row("SELECT audience FROM short_term WHERE id = ?1", [id], |r| {
@@ -169,7 +153,6 @@ fn learned_items_default_to_public_audience() {
 #[test]
 fn exact_boundary_250_is_accepted_and_251_refuses_with_sentence_and_refusal_row() {
     let conn = store();
-    enable(&conn, "stet");
     let ok = "a".repeat(250);
     let id = learn(&conn, "fact", &[&ok], &[], &pen("stet"), None).expect("250 accepted");
     assert!(id > 0);
@@ -194,7 +177,6 @@ fn exact_boundary_250_is_accepted_and_251_refuses_with_sentence_and_refusal_row(
 #[test]
 fn multibyte_boundary_counts_characters_not_bytes() {
     let conn = store();
-    enable(&conn, "stet");
     let ok = "é".repeat(250);
     assert!(ok.len() > 250);
     let id = learn(&conn, "fact", &[&ok], &[], &pen("stet"), None)
@@ -218,7 +200,6 @@ fn multibyte_boundary_counts_characters_not_bytes() {
 #[test]
 fn whitespace_only_and_empty_are_refused_and_counted() {
     let conn = store();
-    enable(&conn, "stet");
     assert!(learn(&conn, "fact", &["   \n\t"], &[], &pen("stet"), None).is_err());
     assert!(learn(&conn, "fact", &[], &[], &pen("stet"), None).is_err());
     assert_eq!(count(&conn, "short_term"), 0);
@@ -235,31 +216,22 @@ fn whitespace_only_and_empty_are_refused_and_counted() {
 }
 
 #[test]
-fn flag_off_refuses_naming_it_and_flag_on_accepts_only_listed_pens() {
+fn any_pen_may_learn_without_a_config_flag() {
     let conn = store();
-    let err = learn(&conn, "thing", &["a fact"], &[], &pen("stet"), None).expect_err("absent flag");
-    assert!(format!("{err}").contains(FLAG_REFUSAL), "{err}");
-    assert_eq!(count(&conn, "short_term"), 0);
-
-    enable(&conn, "cline, other");
-    let err =
-        learn(&conn, "thing", &["a fact"], &[], &pen("stet"), None).expect_err("unlisted pen");
-    assert!(format!("{err}").contains(FLAG_REFUSAL), "{err}");
-
-    enable(&conn, "cline, stet");
-    let id = learn(&conn, "thing", &["a fact"], &[], &pen("stet"), None).expect("listed pen");
-    let stored: String = conn
-        .query_row("SELECT pen FROM short_term WHERE id = ?1", [id], |r| {
-            r.get(0)
-        })
-        .expect("pen");
-    assert_eq!(stored, "stet");
+    for name in ["stet", "cline", "estate"] {
+        let id = learn(&conn, "thing", &["a fact"], &[], &pen(name), None).expect("learn");
+        let stored: String = conn
+            .query_row("SELECT pen FROM short_term WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .expect("pen");
+        assert_eq!(stored, name);
+    }
 }
 
 #[test]
 fn expiration_is_validated_at_enqueue() {
     let conn = store();
-    enable(&conn, "stet");
     for bad in ["2027-01-31", "2027-01-31T00:00:00Z", "not-a-time", ""] {
         let err = learn(&conn, "thing", &["a fact"], &[], &pen("stet"), Some(bad))
             .expect_err("invalid expiration refused");
@@ -316,7 +288,6 @@ fn text(result: &rmcp::model::CallToolResult) -> String {
 async fn learn_over_mcp_uses_the_identity_pen_and_refuses_an_extra_pen_argument() {
     let dir = tempfile::tempdir().unwrap();
     let server = MemoryServer::new(session(dir.path())).with_identity("stet");
-    enable_in_dir(dir.path(), "stet");
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);
     let handle = tokio::spawn(async move {
         server
@@ -373,7 +344,6 @@ async fn learn_over_mcp_uses_the_identity_pen_and_refuses_an_extra_pen_argument(
 async fn learn_over_http_returns_pending_and_uses_the_proven_pen() {
     let dir = tempfile::tempdir().unwrap();
     let session = session(dir.path());
-    enable_in_dir(dir.path(), "stet");
     seed_http_identity(dir.path(), "stet", "secret");
     let watch = Arc::new(LockWatch::new());
     let state = HttpState::new(
@@ -448,7 +418,7 @@ async fn learn_over_http_returns_pending_and_uses_the_proven_pen() {
 #[tokio::test]
 async fn learn_over_http_accepts_newline_string_facts_and_normalises_tags() {
     let dir = tempfile::tempdir().unwrap();
-    let app = http_remember_app(dir.path(), Some("stet"));
+    let app = http_remember_app(dir.path());
     let response = app
         .oneshot(http_remember_request(serde_json::json!({
             "about": "  gateway  ",
@@ -477,7 +447,6 @@ async fn learn_over_http_accepts_newline_string_facts_and_normalises_tags() {
 #[test]
 fn learn_requires_about_and_rejects_long_about_and_bad_tags() {
     let conn = store();
-    enable(&conn, "stet");
     let err =
         learn(&conn, "   ", &["a fact"], &[], &pen("stet"), None).expect_err("about required");
     assert!(format!("{err}").contains("about is required"), "{err}");
@@ -507,11 +476,8 @@ fn learn_requires_about_and_rejects_long_about_and_bad_tags() {
     assert_eq!(count(&conn, "short_term"), 0);
 }
 
-fn http_remember_app(dir: &std::path::Path, enabled: Option<&str>) -> axum::Router {
+fn http_remember_app(dir: &std::path::Path) -> axum::Router {
     let session = session(dir);
-    if let Some(pens) = enabled {
-        enable_in_dir(dir, pens);
-    }
     seed_http_identity(dir, "stet", "secret");
     let watch = Arc::new(LockWatch::new());
     let state = HttpState::new(
@@ -541,7 +507,7 @@ fn http_remember_request(body: serde_json::Value) -> Request<Body> {
 #[tokio::test]
 async fn learn_over_http_refuses_unknown_fields_and_non_string_expiration() {
     let dir = tempfile::tempdir().unwrap();
-    let app = http_remember_app(dir.path(), Some("stet"));
+    let app = http_remember_app(dir.path());
 
     for body in [
         serde_json::json!({ "about": "thing", "facts": ["a fact"], "pen": "estate" }),
@@ -580,9 +546,9 @@ async fn learn_over_http_refuses_unknown_fields_and_non_string_expiration() {
 }
 
 #[tokio::test]
-async fn learn_over_http_refuses_when_flag_is_off() {
+async fn learn_over_http_accepts_without_a_config_flag() {
     let dir = tempfile::tempdir().unwrap();
-    let app = http_remember_app(dir.path(), None);
+    let app = http_remember_app(dir.path());
     let response = app
         .oneshot(http_remember_request(serde_json::json!({
             "about": "thing",
@@ -590,11 +556,7 @@ async fn learn_over_http_refuses_when_flag_is_off() {
         })))
         .await
         .expect("response");
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let body = String::from_utf8_lossy(&bytes);
-    assert!(body.contains(FLAG_REFUSAL), "{body}");
+    assert_eq!(response.status(), StatusCode::OK);
     let conn = db::open(&Paths::from_root(dir.path())).expect("open");
-    assert_eq!(count(&conn, "short_term"), 0);
-    assert_eq!(count(&conn, "short_term_refusal"), 0);
+    assert_eq!(count(&conn, "short_term"), 1);
 }

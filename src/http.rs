@@ -214,11 +214,8 @@ impl HealthReport {
             format!("{} pending", self.encode_pending)
         };
         out.push_str(&format!("  {:<12}{queue}\n", "encode"));
-        let short_queue = if self.schema < crate::store::short_term_vec::SCHEMA {
-            format!(
-                "not in schema v{} — the store is behind this binary",
-                crate::store::short_term_vec::SCHEMA
-            )
+        let short_queue = if self.schema < 54 {
+            "not in schema v54 — the store is behind this binary".to_string()
         } else if let Some(age) = self.short_term_oldest_unencoded_age_s {
             format!("{} pending (oldest {}s)", self.short_term_pending, age)
         } else {
@@ -344,11 +341,6 @@ fn read_store(paths: &Paths, report: &mut HealthReport) -> crate::error::Result<
         let queue = encode::counts(&conn)?;
         report.encode_pending = queue.pending;
         report.encode_oldest_s = queue.oldest_s;
-    }
-    if report.schema >= crate::store::short_term_vec::SCHEMA {
-        let queue = crate::store::short_term_vec::counts(&conn)?;
-        report.short_term_pending = queue.pending;
-        report.short_term_oldest_unencoded_age_s = queue.oldest_s;
     }
     let verdict = encode::projection(&conn)?;
     report.projection = verdict.verdict(report.vectors, report.memories);

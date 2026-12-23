@@ -51,43 +51,13 @@ impl MemoryServer {
     }
 
     #[tool(
-        name = "learn",
-        description = LEARN_DESCRIPTION,
-        annotations(
-            title = "Learn short-term facts about one thing",
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = false,
-            open_world_hint = false
-        )
-    )]
-    async fn learn(
-        &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
-        Parameters(p): Parameters<LearnParams>,
-    ) -> std::result::Result<String, String> {
-        let pen = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        let id = self
-            .with_store("learn", move |s| {
-                let tags = p.tags.unwrap_or_default();
-                s.learn(&p.about, &p.facts, &tags, &pen, p.expiration.as_deref())
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(json_ok(serde_json::json!({
-            "id": id,
-            "status": "pending",
-        })))
-    }
-
-    #[tool(
         name = "forget",
         description = FORGET_DESCRIPTION,
         annotations(
             title = "Forget a memory",
             read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
             open_world_hint = false
         )
     )]
@@ -97,13 +67,16 @@ impl MemoryServer {
         Parameters(p): Parameters<ForgetParams>,
     ) -> std::result::Result<String, String> {
         let pen = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        let out = self
-            .with_store("forget", move |s| s.forget(&p.information, &pen))
+        let key = self
+            .with_store("forget", move |s| {
+                crate::ops::memory_forget(s, &pen, &p.information)
+            })
             .await
             .map_err(|e| e.to_string())?;
-        Ok(json_ok(
-            serde_json::to_value(&out).map_err(|e| e.to_string())?,
-        ))
+        Ok(json_ok(serde_json::json!({
+            "status": "removed",
+            "key": key,
+        })))
     }
 
     #[tool(

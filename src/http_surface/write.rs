@@ -702,7 +702,7 @@ pub async fn split(
         .map(|part| {
             let key = crate::names::Key::new(&part.key)
                 .map_err(|e| ApiError::bad(json, e.to_string()))?;
-            Ok(store::consolidator::SplitPart {
+            Ok(store::rewrite::SplitPart {
                 key,
                 title: part.title,
                 body: part.body,
@@ -1121,4 +1121,49 @@ pub async fn rename(
         }
         Err(e) => Err(ApiError::store(json, e)),
     }
+}
+
+pub async fn forget(
+    State(state): State<HttpState>,
+    server: Server,
+    caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Response> {
+    let json = Params::parse(raw.as_deref()).json();
+    let _ = authorize(&state, &headers, json)?;
+    let pen = proven_pen(&caller, json)?;
+    let doc = match json_body(&headers, body).await {
+        Ok(Some(v)) => v,
+        Ok(None) => {
+            return Err(ApiError::bad(json, "a JSON body is required for forget"));
+        }
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    let params = match serde_json::from_value::<crate::mcp::ForgetParams>(doc) {
+        Ok(params) => params,
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    let information = params.information;
+    let key = server
+        .with_store("forget", move |s| {
+            crate::ops::memory_forget(s, &pen, &information)
+        })
+        .await
+        .map_err(|e| ApiError::store(json, e))?;
+    present(
+        StatusCode::OK,
+        json,
+        &report(
+            key,
+            |key| {
+                json_ok(serde_json::json!({
+                    "status": "removed",
+                    "key": key,
+                }))
+            },
+            |key| format!("forget removed {key}\n"),
+        ),
+    )
 }

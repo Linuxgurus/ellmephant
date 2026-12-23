@@ -1,3 +1,5 @@
+> **Retired (#448).** The short-term `learn()` queue, consolidator verbs and measurement tables were removed; this document is kept as the historical #401 measurement record. #450 owns remaining report/health pointers.
+
 # Measuring `learn()` — the week after learn() ships (#401)
 
 This is the baseline and the pass/fail thresholds for the one-week measurement of the

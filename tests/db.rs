@@ -163,6 +163,20 @@ fn fresh_store_is_at_latest_schema_with_every_object() {
             "{index} should have been dropped by 0068"
         );
     }
+    for name in [
+        "short_term",
+        "short_term_discard",
+        "short_term_fts",
+        "short_term_discard_fts",
+        "short_term_vec",
+        "short_term_refusal",
+        "short_term_relearn",
+    ] {
+        assert!(
+            !object_exists(&conn, "table", name),
+            "{name} should have been dropped by 0071"
+        );
+    }
     assert!(paths.db().exists(), "memory.db was not created");
 }
 
@@ -235,6 +249,48 @@ fn a_pre_0066_store_drops_config_granted_by_and_config_event_and_keeps_rows() {
         count(&conn, "SELECT count(*) FROM config WHERE key = 'kept'"),
         1,
         "dropping the column must keep the config row"
+    );
+}
+
+#[test]
+fn migration_71_drops_existing_short_term_tables_fts_and_vec() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).unwrap();
+    insert(&conn, "keep-me", "Kept", "survives queue drop");
+    conn.execute_batch(
+        "CREATE TABLE short_term (id INTEGER PRIMARY KEY, information TEXT, encoded_at TEXT);
+         CREATE TABLE short_term_discard (id INTEGER PRIMARY KEY, information TEXT);
+         CREATE VIRTUAL TABLE short_term_fts USING fts5(information);
+         CREATE VIRTUAL TABLE short_term_discard_fts USING fts5(information);
+         CREATE TABLE short_term_refusal (id INTEGER PRIMARY KEY);
+         CREATE TABLE short_term_relearn (id INTEGER PRIMARY KEY);
+         CREATE VIRTUAL TABLE short_term_vec USING vec0(
+             vector_id INTEGER PRIMARY KEY,
+             embedding float[4] distance_metric=cosine
+         );
+         INSERT INTO short_term (information) VALUES ('queued fact');
+         INSERT INTO short_term_discard (information) VALUES ('discarded fact');
+         INSERT INTO short_term_refusal DEFAULT VALUES;
+         INSERT INTO short_term_relearn DEFAULT VALUES;",
+    )
+    .unwrap();
+    conn.pragma_update(None, "user_version", 70).unwrap();
+    drop(conn);
+
+    let conn = db::open(&paths).expect("reopen runs 0071");
+    assert_eq!(db::migrate::version(&conn).unwrap(), db::migrate::latest());
+    let left: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name LIKE 'short_term%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0, "short-term tables/indexes/triggers remain");
+    assert_eq!(
+        count(&conn, "SELECT count(*) FROM memory WHERE key = 'keep-me'"),
+        1,
+        "dropping the queue must not touch truth rows"
     );
 }
 

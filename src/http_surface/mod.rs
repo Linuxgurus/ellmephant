@@ -620,8 +620,6 @@ mod mail;
 pub use mail::*;
 mod record;
 pub use record::*;
-mod short_term;
-pub use short_term::*;
 mod channel;
 pub use channel::*;
 mod api;

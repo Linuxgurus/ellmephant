@@ -351,11 +351,6 @@ pub const ROUTES: &[Route] = &[
         tool: "record_prune",
     },
     Route {
-        method: "GET",
-        path: "/short-term/report",
-        tool: "short_term_report",
-    },
-    Route {
         method: "POST",
         path: "/forget",
         tool: "forget",

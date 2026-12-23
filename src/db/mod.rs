@@ -32,6 +32,16 @@ pub fn open_with(paths: &Paths, cfg: &crate::config::Config) -> Result<Connectio
 
     let _ = crate::store::credential::import_env(&conn);
     let _ = crate::store::audit::prune(&conn, crate::store::audit::KEEP_DAYS);
+    match crate::store::version::sweep(&conn, cfg.history_keep) {
+        Ok(report) if report.versions_erased > 0 => tracing::info!(
+            keep = report.keep,
+            versions = report.versions_erased,
+            keys = report.keys_pruned,
+            "old history swept"
+        ),
+        Ok(_) => {}
+        Err(err) => tracing::warn!(error = %err, "history sweep failed"),
+    }
     if let Some(dim) = crate::index::vec::stored_dim(&conn)? {
         crate::index::vec::ensure(&conn, dim)?;
         crate::store::maintain::reindex_if_stale(&conn, cfg)?;

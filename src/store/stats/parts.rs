@@ -563,6 +563,8 @@ pub(super) struct VersionSummary {
     pub(super) bytes: i64,
     pub(super) bytes_total: i64,
     pub(super) orphans: i64,
+    pub(super) fts_rows: i64,
+    pub(super) fts_bytes: i64,
 }
 
 pub(super) fn version_summary(conn: &Connection, sides: &Sides) -> Result<VersionSummary> {
@@ -584,12 +586,15 @@ pub(super) fn version_summary(conn: &Connection, sides: &Sides) -> Result<Versio
         [],
         |r| r.get(0),
     )?;
+    let (fts_rows, fts_bytes) = crate::store::version::fts_count(conn)?;
     Ok(VersionSummary {
         count,
         count_total,
         bytes,
         bytes_total,
         orphans,
+        fts_rows,
+        fts_bytes,
     })
 }
 

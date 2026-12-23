@@ -59,7 +59,9 @@ one that is NOT here. Bodies are not returned: pick an `n` from this list, then 
 `memory_get version=N`. Omit `key` for the INDEX of every key holding versions, where `orphan` marks \
 keys whose memory is GONE — that history is then the only copy of its content, which is why a delete \
 leaves something findable. A version is reached by ADDRESS and is never embedded: `memory_history KEY` \
-answers for a deleted key exactly as it does for a live one.";
+answers for a deleted key exactly as it does for a live one. Older versions are retired by the \
+store's keep-N retention policy (`history_keep`, default 3); this lists the retained window, and \
+`memory_diff` reads that same window.";
 
 pub(crate) const HISTORY_LIMIT: usize = 100;
 

@@ -273,10 +273,12 @@ pub(super) fn stats_text(s: &store::stats::Stats) -> String {
         (
             "versions".to_string(),
             format!(
-                "{} row(s), {} bytes, {} of a deleted key",
+                "{} row(s), {} bytes, {} of a deleted key; word index {} row(s), {} bytes",
                 counted(s.versions, s.versions_total),
                 counted(s.version_bytes, s.version_bytes_total),
-                s.version_orphans
+                s.version_orphans,
+                s.version_fts_rows,
+                s.version_fts_bytes
             ),
         ),
         (
@@ -366,6 +368,8 @@ pub(super) fn health_text(h: &store::health::Health) -> String {
         ),
         ("dangling", h.dangling.to_string()),
         ("expired_unswept", h.expired_unswept.to_string()),
+        ("versions", h.versions.to_string()),
+        ("version_bytes", h.version_bytes.to_string()),
     ] {
         out.push_str(&format!("  {label:<18}{value}\n"));
     }

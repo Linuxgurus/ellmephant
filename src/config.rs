@@ -18,6 +18,8 @@ pub const DEVICES: [&str; 2] = ["cpu", "metal"];
 pub const PRECISIONS: [&str; 3] = ["bf16", "f16", "f32"];
 pub const MAX_DIM: usize = 1024;
 
+pub const DEFAULT_HISTORY_KEEP: usize = 3;
+
 pub const DEFAULT_MAX_DISTANCE: f32 = 0.52;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +87,7 @@ pub struct Config {
     pub encode_interval_ms: u64,
     pub rebuild_max_documents: u64,
     pub rebuild_allow_over_budget: bool,
+    pub history_keep: usize,
 }
 
 impl Default for Config {
@@ -104,6 +107,7 @@ impl Default for Config {
             encode_interval_ms: 1_000,
             rebuild_max_documents: 2_000,
             rebuild_allow_over_budget: false,
+            history_keep: DEFAULT_HISTORY_KEEP,
         }
     }
 }
@@ -141,6 +145,11 @@ impl Config {
                 "dim must be 1..={MAX_DIM} (got {})",
                 self.dim
             )));
+        }
+        if self.history_keep == 0 {
+            return Err(Error::Config(
+                "history_keep must be at least 1: the newest version is the only state an orphaned key has".into(),
+            ));
         }
         Ok(())
     }

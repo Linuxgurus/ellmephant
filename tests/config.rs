@@ -19,6 +19,7 @@ fn missing_config_file_yields_the_documented_defaults() {
     assert_eq!(cfg.instruction, ellmephant::config::DEFAULT_INSTRUCTION);
     assert_eq!(cfg.port, 8888);
     assert_eq!(cfg.port, ellmephant::config::DEFAULT_PORT);
+    assert_eq!(cfg.history_keep, 3);
 }
 
 #[test]
@@ -26,7 +27,7 @@ fn config_toml_overrides_only_the_keys_it_names() {
     let (_dir, paths) = temp_store();
     std::fs::write(
         paths.config(),
-        "model = \"local/tiny\"\ndim = 256\noffline = true\ndefault_k = 3\nport = 9999\n",
+        "model = \"local/tiny\"\ndim = 256\noffline = true\ndefault_k = 3\nport = 9999\nhistory_keep = 7\n",
     )
     .expect("write config");
 
@@ -36,6 +37,7 @@ fn config_toml_overrides_only_the_keys_it_names() {
     assert!(cfg.offline);
     assert_eq!(cfg.default_k, 3);
     assert_eq!(cfg.port, 9999);
+    assert_eq!(cfg.history_keep, 7);
     assert_eq!(cfg.revision, "main");
     assert_eq!(cfg.device, "cpu");
 }
@@ -82,6 +84,13 @@ fn validate_rejects_a_bad_device_precision_or_dim() {
     };
     let err = huge_dim.validate().unwrap_err();
     assert!(err.to_string().contains("1024"), "{err}");
+
+    let zero_keep = Config {
+        history_keep: 0,
+        ..Config::default()
+    };
+    let err = zero_keep.validate().unwrap_err();
+    assert!(err.to_string().contains("at least 1"), "{err}");
 }
 
 #[test]

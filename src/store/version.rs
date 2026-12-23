@@ -225,7 +225,64 @@ pub fn erase_orphans(conn: &Connection) -> Result<(usize, usize)> {
     Ok((keys.len(), versions))
 }
 
-pub const DEFAULT_KEEP: usize = 3;
+pub const DEFAULT_KEEP: usize = crate::config::DEFAULT_HISTORY_KEEP;
+
+pub fn fts_count(conn: &Connection) -> Result<(i64, i64)> {
+    if !history_fts_ready(conn) {
+        return Ok((0, 0));
+    }
+    Ok(conn.query_row(
+        "SELECT count(*), COALESCE(sum(length(body)), 0) FROM history_fts",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
+}
+
+pub fn compact(conn: &Connection) -> Result<()> {
+    if history_fts_ready(conn) {
+        conn.execute(
+            "INSERT INTO history_fts(history_fts) VALUES('optimize')",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+fn ensure_keep(keep: usize) -> Result<()> {
+    if keep == 0 {
+        return Err(crate::error::Error::Invalid(
+            "keep must be at least 1: the newest version is the only state an orphaned key has"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+fn delete_beyond(tx: &Connection, key: &str, keep: usize) -> Result<(bool, usize)> {
+    let ns: Vec<i64> = {
+        let mut stmt = tx
+            .prepare("SELECT n FROM memory_version WHERE type = ?1 AND key = ?2 ORDER BY n DESC")?;
+        let rows = stmt.query_map(params![MEMORY, key], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    if ns.len() <= keep {
+        return Ok((false, 0));
+    }
+    let mut erased = 0usize;
+    for n in &ns[keep..] {
+        if history_fts_ready(tx) {
+            tx.execute(
+                "DELETE FROM history_fts WHERE key = ?1 AND n = ?2",
+                params![key, n],
+            )?;
+        }
+        erased += tx.execute(
+            "DELETE FROM memory_version WHERE type = ?1 AND key = ?2 AND n = ?3",
+            params![MEMORY, key, n],
+        )?;
+    }
+    Ok((true, erased))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RetentionRefusal {
@@ -260,12 +317,15 @@ pub fn erase_older_than(
     keep: usize,
     acted_by: Option<&Pen>,
 ) -> Result<Retention> {
-    if keep == 0 {
-        return Err(crate::error::Error::Invalid(
-            "keep must be at least 1: the newest version is the only state an orphaned key has"
-                .into(),
-        ));
-    }
+    prune(conn, keep, Some(acted_by))
+}
+
+pub fn sweep(conn: &Connection, keep: usize) -> Result<Retention> {
+    prune(conn, keep, None)
+}
+
+fn prune(conn: &Connection, keep: usize, authority: Option<Option<&Pen>>) -> Result<Retention> {
+    ensure_keep(keep)?;
     let (_, before_bytes) = count(conn)?;
     let keys: Vec<String> = {
         let mut stmt =
@@ -278,49 +338,36 @@ pub fn erase_older_than(
     let mut versions_erased = 0usize;
     let mut refused = Vec::new();
     for key in keys {
-        let live: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM memory WHERE key = ?1)",
-            params![&key],
-            |r| r.get::<_, i64>(0),
-        )? != 0;
-        if live {
-            let check = super::may_write(&tx, &key, acted_by)
-                .and_then(|()| super::guard_protected_lease(&tx, &key, acted_by));
-            if let Err(e) = check {
-                refused.push(RetentionRefusal {
-                    owner: owner_name(&tx, &key)?,
-                    key,
-                    reason: e.to_string(),
-                });
-                continue;
+        if let Some(acted_by) = authority {
+            let live: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM memory WHERE key = ?1)",
+                params![&key],
+                |r| r.get::<_, i64>(0),
+            )? != 0;
+            if live {
+                let check = super::may_write(&tx, &key, acted_by)
+                    .and_then(|()| super::guard_protected_lease(&tx, &key, acted_by));
+                if let Err(e) = check {
+                    refused.push(RetentionRefusal {
+                        owner: owner_name(&tx, &key)?,
+                        key,
+                        reason: e.to_string(),
+                    });
+                    continue;
+                }
             }
         }
-        let ns: Vec<i64> = {
-            let mut stmt = tx.prepare(
-                "SELECT n FROM memory_version WHERE type = ?1 AND key = ?2 ORDER BY n DESC",
-            )?;
-            let rows = stmt.query_map(params![MEMORY, &key], |r| r.get(0))?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        if ns.len() <= keep {
-            continue;
+        let (pruned, erased) = delete_beyond(&tx, &key, keep)?;
+        if pruned {
+            keys_pruned += 1;
+            versions_erased += erased;
         }
-        for n in &ns[keep..] {
-            if history_fts_ready(&tx) {
-                tx.execute(
-                    "DELETE FROM history_fts WHERE key = ?1 AND n = ?2",
-                    params![&key, n],
-                )?;
-            }
-            versions_erased += tx.execute(
-                "DELETE FROM memory_version WHERE type = ?1 AND key = ?2 AND n = ?3",
-                params![MEMORY, &key, n],
-            )?;
-        }
-        keys_pruned += 1;
     }
     tx.commit()?;
     let (rows_after, bytes_after) = count(conn)?;
+    if versions_erased > 0 {
+        compact(conn)?;
+    }
     Ok(Retention {
         keep,
         keys_pruned,

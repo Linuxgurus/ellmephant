@@ -346,3 +346,125 @@ fn retention_honours_a_protected_lease() -> Result<()> {
     assert_eq!(store::version::history(&conn, "vault")?.len(), 1);
     Ok(())
 }
+
+#[test]
+fn the_policy_sweep_keeps_the_newest_window_and_cleans_history_fts() -> Result<()> {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(DIM);
+
+    common::add_now(&conn, &embedder, &memory("live", "Live", "liveword0"))?;
+    for i in 1..=4 {
+        common::add_now(
+            &conn,
+            &embedder,
+            &memory("live", "Live", &format!("liveword{i}")),
+        )?;
+    }
+    common::add_now(&conn, &embedder, &memory("orphan", "Orphan", "orphanword0"))?;
+    for i in 1..=3 {
+        common::add_now(
+            &conn,
+            &embedder,
+            &memory("orphan", "Orphan", &format!("orphanword{i}")),
+        )?;
+    }
+    assert!(store::delete(&conn, &Key::new("orphan").unwrap(), None)?);
+    assert_eq!(count(&conn, "SELECT count(*) FROM memory_version"), 8);
+    let (fts_before, _) = store::version::fts_count(&conn)?;
+    assert_eq!(fts_before, 8);
+
+    let report = store::version::sweep(&conn, 2)?;
+    assert_eq!(report.keep, 2);
+    assert_eq!(report.keys_pruned, 2);
+    assert_eq!(report.versions_erased, 4);
+    assert_eq!(report.versions_remaining, 4);
+    assert!(report.bytes_erased > 0);
+    assert!(report.refused.is_empty());
+
+    assert_eq!(
+        store::version::history(&conn, "live")?
+            .iter()
+            .map(|v| v.n)
+            .collect::<Vec<_>>(),
+        vec![3, 4]
+    );
+    assert_eq!(
+        store::version::history(&conn, "orphan")?
+            .iter()
+            .map(|v| v.n)
+            .collect::<Vec<_>>(),
+        vec![3, 4]
+    );
+    assert!(store::version::read(&conn, "live", 1)?.is_none());
+    assert!(store::version::read(&conn, "orphan", 1)?.is_none());
+    assert_eq!(
+        store::version::read(&conn, "orphan", 4)?.expect("newest orphan")["body"],
+        "orphanword3"
+    );
+    assert!(
+        store::version::search(&conn, "liveword0", 10)?.is_empty(),
+        "the dropped version left the history word index"
+    );
+    assert!(
+        store::version::search(&conn, "orphanword0", 10)?.is_empty(),
+        "the dropped orphan version left the history word index"
+    );
+    assert!(!store::version::search(&conn, "liveword3", 10)?.is_empty());
+    assert!(!store::version::search(&conn, "orphanword3", 10)?.is_empty());
+    let (fts_after, fts_bytes_after) = store::version::fts_count(&conn)?;
+    assert_eq!(fts_after, 4, "history_fts follows memory_version exactly");
+    assert!(fts_bytes_after > 0);
+
+    let stats = store::stats::compute(&conn, &store::audience::Reader::everything())?;
+    assert_eq!(stats.versions, 2, "live key retains its policy window");
+    assert!(stats.version_bytes > 0);
+    assert_eq!(stats.version_fts_rows, 4);
+    assert_eq!(stats.version_fts_bytes, fts_bytes_after);
+    let health = store::health::compute_seen(&conn, &store::audience::Reader::everything())?;
+    assert_eq!(health.versions, 2);
+    assert_eq!(health.version_bytes, stats.version_bytes);
+    Ok(())
+}
+
+#[test]
+fn sweep_refuses_keep_zero() -> Result<()> {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let err = store::version::sweep(&conn, 0).unwrap_err();
+    assert!(err.to_string().contains("at least 1"), "{err}");
+    Ok(())
+}
+
+#[test]
+fn reopening_applies_the_configured_history_policy() -> Result<()> {
+    let (_dir, paths) = temp_store();
+    {
+        let conn = db::open(&paths).expect("open");
+        let embedder = HashEmbedder::new(DIM);
+        common::add_now(&conn, &embedder, &memory("row", "Row", "word0"))?;
+        for i in 1..=5 {
+            common::add_now(&conn, &embedder, &memory("row", "Row", &format!("word{i}")))?;
+        }
+        assert_eq!(count(&conn, "SELECT count(*) FROM memory_version"), 5);
+    }
+    let conn = db::open(&paths).expect("reopen");
+    assert_eq!(
+        count(&conn, "SELECT count(*) FROM memory_version"),
+        ellmephant::config::DEFAULT_HISTORY_KEEP as i64,
+        "open sweeps to the configured keep-N"
+    );
+    assert_eq!(
+        store::version::search(&conn, "word0", 10)?.len(),
+        0,
+        "retired versions leave the history index on open"
+    );
+    let newest = store::version::read(&conn, "row", 5)?.expect("newest kept");
+    assert_eq!(newest["body"], "word4");
+    assert_eq!(
+        store::version::search(&conn, "word4", 10)?.len(),
+        1,
+        "the retained window is still searchable"
+    );
+    Ok(())
+}

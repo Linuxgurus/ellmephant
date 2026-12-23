@@ -32,7 +32,8 @@ const CONTRADICTIONS_DESCRIPTION: &str = "The contradiction queue: one item per 
      vote, no automatic resolution. Visible-scoped through the caller's reader.";
 
 const DIFF_DESCRIPTION: &str = "State-vs-record view: the LIVE memory text beside its last N versions, each with \
-     `last_written_by`, `note`, `written_at` and a line diff against current text. A diff, not a \
+     `last_written_by`, `note`, `written_at` and a line diff against current text. Only the \
+     retained policy window is available (`history_keep`, default 3 per key). A diff, not a \
      judgment: nothing here edits, hides or resolves either side.";
 
 #[tool_router(router = consistency_tool_router, vis = "pub(crate)")]

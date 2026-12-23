@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -33,12 +33,30 @@ static BACKTICK_RE: LazyLock<Regex> =
 static TITLE_TOKEN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[A-Za-z0-9]+").expect("title token regex"));
 
+static FIELD_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b([a-z][a-z0-9_-]{1,})\s*[:=]\s*([A-Za-z0-9_.{}/<>+-]+)").expect("field regex")
+});
+
+static STATUS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:status(?:\s+code)?\s*[:=]?\s*|returns?\s+|->\s*|HTTP\s+)([1-5][0-9]{2})\b")
+        .expect("status regex")
+});
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Contradiction {
+    pub(super) identifier: String,
+    pub(super) field: String,
+    pub(super) value_a: String,
+    pub(super) value_b: String,
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct PairSignals {
     pub(super) shared_identifiers: Vec<String>,
     pub(super) title_jaccard: f64,
     pub(super) line_overlap: f64,
     pub(super) same_mechanism: Vec<String>,
+    pub(super) contradiction: Option<Contradiction>,
 }
 
 impl PairSignals {
@@ -58,6 +76,7 @@ pub(super) fn pair_signals(view: &PairView<'_>) -> PairSignals {
         .collect();
     let title_jaccard = title_jaccard(&view.a.title, &view.b.title);
     let line_overlap = line_overlap(&view.a.body, &view.b.body);
+    let contradiction = find_contradiction(&view.a.body, &view.b.body);
 
     let mut same_mechanism = Vec::new();
     if shared_identifiers.len() >= 2 && line_overlap <= PARAPHRASE_LINE_OVERLAP_MAX {
@@ -71,13 +90,94 @@ pub(super) fn pair_signals(view: &PairView<'_>) -> PairSignals {
             "title token Jaccard {title_jaccard:.2} >= {PARAPHRASE_TITLE_JACCARD:.2}"
         ));
     }
+    if let Some(c) = &contradiction {
+        same_mechanism.push(format!(
+            "contradiction on `{}` for {}: {} vs {}",
+            c.field, c.identifier, c.value_a, c.value_b
+        ));
+    }
 
     PairSignals {
         shared_identifiers,
         title_jaccard,
         line_overlap,
         same_mechanism,
+        contradiction,
     }
+}
+
+fn find_contradiction(a: &str, b: &str) -> Option<Contradiction> {
+    let claims_a = claim_map(a);
+    let claims_b = claim_map(b);
+    let mut conflicts = Vec::new();
+    for (key, values_a) in &claims_a {
+        let Some(values_b) = claims_b.get(key) else {
+            continue;
+        };
+        if values_a.is_disjoint(values_b) {
+            let (identifier, field) = key;
+            conflicts.push(Contradiction {
+                identifier: identifier.clone(),
+                field: field.clone(),
+                value_a: values_a.iter().cloned().collect::<Vec<_>>().join("/"),
+                value_b: values_b.iter().cloned().collect::<Vec<_>>().join("/"),
+            });
+        }
+    }
+    conflicts.sort_by(|x, y| {
+        y.identifier
+            .len()
+            .cmp(&x.identifier.len())
+            .then_with(|| x.identifier.cmp(&y.identifier))
+            .then_with(|| x.field.cmp(&y.field))
+    });
+    conflicts.into_iter().next()
+}
+
+fn claim_map(body: &str) -> BTreeMap<(String, String), BTreeSet<String>> {
+    let mut claims: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    for line in body.lines() {
+        let fields = line_claims(line);
+        if fields.is_empty() {
+            continue;
+        }
+        let ids = extract_identifiers(line);
+        for id in ids {
+            for (field, value) in &fields {
+                claims
+                    .entry((id.clone(), field.clone()))
+                    .or_default()
+                    .insert(value.clone());
+            }
+        }
+    }
+    claims
+}
+
+fn line_claims(line: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for caps in FIELD_RE.captures_iter(line) {
+        let field = caps[1].to_ascii_lowercase();
+        if matches!(
+            field.as_str(),
+            "http" | "https" | "ftp" | "mailto" | "prj" | "see"
+        ) {
+            continue;
+        }
+        let value = caps[2]
+            .trim_end_matches(['.', ',', ';', ':'])
+            .to_ascii_lowercase();
+        if !value.is_empty() && !out.iter().any(|(f, v)| *f == field && *v == value) {
+            out.push((field, value));
+        }
+    }
+    for caps in STATUS_RE.captures_iter(line) {
+        let value = caps[1].to_string();
+        if !out.iter().any(|(f, v)| f == "status" && *v == value) {
+            out.push(("status".to_string(), value));
+        }
+    }
+    out
 }
 
 fn extract_identifiers(body: &str) -> BTreeSet<String> {

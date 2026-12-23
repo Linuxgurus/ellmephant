@@ -594,12 +594,42 @@ async fn the_dupes_plan_flag_is_a_door() {
 
     let (status, body, _) = get(&app, "/dupes?plan=1&max_distance=1&format=json").await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let plan: serde_json::Value = serde_json::from_str(&body).expect("json");
+    let anonymous: serde_json::Value = serde_json::from_str(&body).expect("json");
     assert_eq!(
-        plan["cols"],
+        anonymous["cols"],
         serde_json::json!(["keep", "absorb", "reason"]),
-        "the plan table is self-describing: {plan}"
+        "the plan table is self-describing: {anonymous}"
     );
+    assert_eq!(
+        anonymous["plan"].as_array().expect("plan").len(),
+        0,
+        "an anonymous reader cannot write either owned row: {anonymous}"
+    );
+    assert_eq!(anonymous["refused_count"], 1, "{anonymous}");
+    assert!(
+        anonymous["refused"][0][3]
+            .as_str()
+            .is_some_and(|r| r.contains("cannot write both rows")),
+        "{anonymous}"
+    );
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/dupes?plan=1&max_distance=1&format=json")
+                .header(TEST_FROM, TEST_PEN)
+                .header(TEST_AUTH, TEST_SECRET)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let body = String::from_utf8_lossy(&bytes).into_owned();
+    let plan: serde_json::Value = serde_json::from_str(&body).expect("json");
     let steps = plan["plan"].as_array().expect("plan");
     assert_eq!(steps.len(), 1, "one duplicate pair, one step: {plan}");
     assert_eq!(steps[0][0], serde_json::json!("aaa-plan"), "{plan}");

@@ -866,3 +866,290 @@ fn one_shared_identifier_and_low_title_overlap_stays_distinct() {
     assert!(plan.steps.is_empty());
     assert_eq!(plan.refused[0].class, dupes::Class::Distinct);
 }
+
+// ── #252 (B): the contradiction class needs an explicit signal, not distance ───────────────────
+
+#[test]
+fn incompatible_claims_on_one_identifier_are_a_contradiction_not_distinct() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(4);
+    pair_titled(
+        &conn,
+        &embedder,
+        (
+            "review-route-old",
+            "review route old",
+            "POST /pulls/{n}/reviews/{id} returns 200 on a fresh POST.\nThe approval lands on the first attempt.",
+        ),
+        (
+            "review-route-new",
+            "review route new",
+            "POST /pulls/{n}/reviews/{id} returns 405 on a fresh POST.\nThe same call now refuses at the route.",
+        ),
+    );
+    stamp(&conn, "review-route-old", "2026-10-25 08:00:00");
+    stamp(&conn, "review-route-new", "2026-11-17 08:00:00");
+
+    let pairs = dupes::find(&conn, &Reader::everything(), 0.05, 50).unwrap();
+    assert_eq!(pairs.len(), 1, "{pairs:?}");
+    let pair = &pairs[0];
+    assert_eq!(pair.class, dupes::Class::Contradiction, "{pair:?}");
+    assert_eq!(pair.class.as_str(), "contradiction");
+    assert!(
+        pair.same_mechanism
+            .iter()
+            .any(|m| m.contains("contradiction on `status`")
+                && m.contains("200")
+                && m.contains("405")),
+        "{pair:?}"
+    );
+
+    let plan = dupes::plan(&conn, &pairs).unwrap();
+    assert!(
+        plan.steps.is_empty(),
+        "a contradiction is never a merge step: {plan:?}"
+    );
+    assert_eq!(plan.refused.len(), 1, "{plan:?}");
+    assert_eq!(plan.refused[0].class, dupes::Class::Contradiction);
+    let reason = &plan.refused[0].reason;
+    assert!(reason.contains("CONTRADICTION"), "{reason}");
+    assert!(reason.contains("`status`"), "{reason}");
+    assert!(reason.contains("200") && reason.contains("405"), "{reason}");
+    assert!(
+        reason.contains("verify the newer measurement"),
+        "must not delete the older row before re-running the newer measurement: {reason}"
+    );
+    assert!(
+        reason.contains("delete the older row (review-route-old)"),
+        "{reason}"
+    );
+    assert!(
+        !reason.contains("false positive") && !reason.contains("distinct"),
+        "a contradiction must not read as benign: {reason}"
+    );
+}
+
+#[test]
+fn a_named_field_disagreement_is_named_even_when_both_rows_share_a_date() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(4);
+    pair_titled(
+        &conn,
+        &embedder,
+        (
+            "review-event-a",
+            "review event a",
+            "POST /pulls/{n}/reviews/{id} with {event: APPROVED} works.",
+        ),
+        (
+            "review-event-b",
+            "review event b",
+            "POST /pulls/{n}/reviews/{id} with {event: APPROVE} is refused.",
+        ),
+    );
+    stamp(&conn, "review-event-a", "2026-11-17 08:00:00");
+    stamp(&conn, "review-event-b", "2026-11-17 08:00:00");
+
+    let pairs = dupes::find(&conn, &Reader::everything(), 0.05, 50).unwrap();
+    assert_eq!(pairs.len(), 1, "{pairs:?}");
+    assert_eq!(pairs[0].class, dupes::Class::Contradiction, "{pairs:?}");
+
+    let plan = dupes::plan(&conn, &pairs).unwrap();
+    assert!(plan.steps.is_empty(), "{plan:?}");
+    let reason = &plan.refused[0].reason;
+    assert!(reason.contains("`event`"), "{reason}");
+    assert!(
+        reason.contains("approved") && reason.contains("approve"),
+        "{reason}"
+    );
+    assert!(reason.contains("both dated 2026-11-17"), "{reason}");
+    assert!(reason.contains("Re-run BOTH measurements"), "{reason}");
+    assert!(!reason.contains("later row"), "{reason}");
+}
+
+#[test]
+fn a_later_date_without_an_incompatible_claim_is_not_a_contradiction() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(4);
+    pair_titled(
+        &conn,
+        &embedder,
+        (
+            "same-claim-old",
+            "same claim old",
+            "POST /pulls/{n}/reviews/{id} returns 200 on a fresh POST.",
+        ),
+        (
+            "same-claim-new",
+            "same claim new",
+            "POST /pulls/{n}/reviews/{id} returns 200 on a fresh POST.",
+        ),
+    );
+    stamp(&conn, "same-claim-old", "2026-10-25 08:00:00");
+    stamp(&conn, "same-claim-new", "2026-11-17 08:00:00");
+    let pairs = dupes::find(&conn, &Reader::everything(), 0.05, 50).unwrap();
+    assert_eq!(pairs.len(), 1, "{pairs:?}");
+    assert_ne!(
+        pairs[0].class,
+        dupes::Class::Contradiction,
+        "one dated later is not a contradiction when the claims agree: {pairs:?}"
+    );
+
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    pair_titled(
+        &conn,
+        &embedder,
+        (
+            "route-a",
+            "route a",
+            "POST /pulls/{n}/reviews returns 200 on a fresh POST.",
+        ),
+        (
+            "route-b",
+            "route b",
+            "POST /pulls/{n}/reviews/{id}/submit returns 405 on a fresh POST.",
+        ),
+    );
+    stamp(&conn, "route-a", "2026-10-25 08:00:00");
+    stamp(&conn, "route-b", "2026-11-17 08:00:00");
+    let pairs = dupes::find(&conn, &Reader::everything(), 0.05, 50).unwrap();
+    assert_eq!(pairs.len(), 1, "{pairs:?}");
+    assert_ne!(
+        pairs[0].class,
+        dupes::Class::Contradiction,
+        "no shared identifier is not a contradiction: {pairs:?}"
+    );
+}
+
+// ── §3: a plan never proposes a merge the caller cannot write ──────────────────────────────────
+
+fn seed_pens(conn: &rusqlite::Connection) {
+    for (name, parent) in [
+        ("estate", None),
+        ("james", Some("estate")),
+        ("stet", Some("james")),
+        ("cline", Some("james")),
+    ] {
+        conn.execute(
+            "INSERT OR IGNORE INTO pen (name, kind, parent_id)
+             VALUES (?1, 'self', (SELECT id FROM pen WHERE name = ?2))",
+            rusqlite::params![name, parent],
+        )
+        .unwrap();
+    }
+}
+
+fn add_owned_duplicate(
+    conn: &rusqlite::Connection,
+    embedder: &HashEmbedder,
+    key: &str,
+    owner: &str,
+    updated: &str,
+) {
+    let mem = Memory {
+        key: ellmephant::names::Key::new(key).unwrap(),
+        title: key.to_string(),
+        body: "the turn boundary is offered once per wake, and a miss is not a failure."
+            .to_string(),
+        asserted_by: Some(ellmephant::names::Pen::new(owner).unwrap()),
+        ..Default::default()
+    };
+    let (id, _) = common::add_now(conn, embedder, &mem).unwrap();
+    common::in_tx(conn, |tx| {
+        vec::upsert(tx, id, "memory", key, &[1.0, 0.0, 0.0, 0.0]).unwrap();
+    });
+    stamp(conn, key, updated);
+}
+
+#[test]
+fn a_plan_refuses_a_merge_the_caller_cannot_write_and_the_owner_can_still_plan() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(4);
+    seed_pens(&conn);
+    add_owned_duplicate(&conn, &embedder, "aaa-dup", "stet", "2026-01-01 00:00:00");
+    add_owned_duplicate(&conn, &embedder, "bbb-dup", "stet", "2026-01-02 00:00:00");
+
+    let cline = Reader::pen(&ellmephant::names::Pen::new("cline").unwrap())
+        .in_tree(&conn)
+        .with_borrowed(&conn);
+    let plan = dupes::plan_for(&conn, &cline, 0.05, 50).unwrap();
+    assert!(
+        plan.steps.is_empty(),
+        "a sibling cannot write either row, so no merge is proposed: {plan:?}"
+    );
+    assert_eq!(plan.refused.len(), 1, "{plan:?}");
+    assert_eq!(plan.refused[0].class, dupes::Class::Duplicate);
+    let reason = &plan.refused[0].reason;
+    assert!(reason.contains("cannot write both rows"), "{reason}");
+    assert!(
+        reason.contains("aaa-dup") && reason.contains("bbb-dup"),
+        "{reason}"
+    );
+
+    let stet = Reader::pen(&ellmephant::names::Pen::new("stet").unwrap())
+        .in_tree(&conn)
+        .with_borrowed(&conn);
+    let plan = dupes::plan_for(&conn, &stet, 0.05, 50).unwrap();
+    assert_eq!(
+        plan.steps.len(),
+        1,
+        "the owner may write both rows: {plan:?}"
+    );
+    assert_eq!(plan.steps[0].keep, "bbb-dup");
+    assert_eq!(plan.steps[0].absorb, "aaa-dup");
+    assert!(plan.refused.is_empty(), "{plan:?}");
+}
+
+#[test]
+fn authority_is_checked_for_both_the_keeper_and_the_absorbed_row() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(4);
+    seed_pens(&conn);
+    add_owned_duplicate(&conn, &embedder, "aaa-mine", "cline", "2026-01-01 00:00:00");
+    add_owned_duplicate(
+        &conn,
+        &embedder,
+        "bbb-theirs",
+        "stet",
+        "2026-01-02 00:00:00",
+    );
+    let cline = Reader::pen(&ellmephant::names::Pen::new("cline").unwrap())
+        .in_tree(&conn)
+        .with_borrowed(&conn);
+    let plan = dupes::plan_for(&conn, &cline, 0.05, 50).unwrap();
+    assert!(
+        plan.steps.is_empty(),
+        "the keeper is writable but the absorbed row is not: {plan:?}"
+    );
+    let reason = &plan.refused[0].reason;
+    assert!(reason.contains("bbb-theirs"), "{reason}");
+    assert!(reason.contains("stet"), "{reason}");
+
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    seed_pens(&conn);
+    add_owned_duplicate(&conn, &embedder, "aaa-mine", "cline", "2026-01-02 00:00:00");
+    add_owned_duplicate(
+        &conn,
+        &embedder,
+        "bbb-theirs",
+        "stet",
+        "2026-01-01 00:00:00",
+    );
+    let cline = Reader::pen(&ellmephant::names::Pen::new("cline").unwrap())
+        .in_tree(&conn)
+        .with_borrowed(&conn);
+    let plan = dupes::plan_for(&conn, &cline, 0.05, 50).unwrap();
+    assert!(
+        plan.steps.is_empty(),
+        "the absorbed row is writable but the keeper is not: {plan:?}"
+    );
+    let reason = &plan.refused[0].reason;
+    assert!(reason.contains("bbb-theirs"), "{reason}");
+}

@@ -37,6 +37,7 @@ pub enum Class {
     Series,
     Artifact,
     Paraphrase,
+    Contradiction,
     Distinct,
 }
 
@@ -47,6 +48,7 @@ impl Class {
             Class::Series => "series",
             Class::Artifact => "artifact",
             Class::Paraphrase => "paraphrase",
+            Class::Contradiction => "contradiction",
             Class::Distinct => "distinct",
         }
     }
@@ -158,7 +160,10 @@ pub fn plan_for(
     limit: usize,
 ) -> Result<MergePlan> {
     let (pairs, facts) = find_with_facts(conn, reader, max_distance, limit)?;
-    plan_from_facts(&pairs, &facts)
+    let caller = reader
+        .pen_name()
+        .and_then(|name| crate::names::Pen::new(name).ok());
+    plan_from_facts(conn, &pairs, &facts, caller.as_ref())
 }
 
 pub fn plan(conn: &Connection, pairs: &[DupePair]) -> Result<MergePlan> {
@@ -168,17 +173,40 @@ pub fn plan(conn: &Connection, pairs: &[DupePair]) -> Result<MergePlan> {
         keys.push(pair.key_b.clone());
     }
     let facts = load_facts_for_keys(conn, &keys)?;
-    plan_from_facts(pairs, &facts)
+    plan_from_facts(conn, pairs, &facts, None)
 }
 
-fn plan_from_facts(pairs: &[DupePair], facts: &HashMap<String, RowFacts>) -> Result<MergePlan> {
+fn plan_from_facts(
+    conn: &Connection,
+    pairs: &[DupePair],
+    facts: &HashMap<String, RowFacts>,
+    caller: Option<&crate::names::Pen>,
+) -> Result<MergePlan> {
     let mut out = MergePlan::default();
+    let mut writability: HashMap<String, std::result::Result<(), String>> = HashMap::new();
 
     let mut ids: HashMap<String, usize> = HashMap::new();
     let mut parent: Vec<usize> = Vec::new();
     for pair in pairs {
+        let (ka, kb) = if pair.key_a <= pair.key_b {
+            (pair.key_a.clone(), pair.key_b.clone())
+        } else {
+            (pair.key_b.clone(), pair.key_a.clone())
+        };
         if pair.class != Class::Duplicate {
-            out.refused.push(refusal(pair, pair.class));
+            let reason = match pair.class {
+                Class::Contradiction => {
+                    let view = ordered_view(facts, &ka, &kb)?;
+                    contradiction_reason(&view).unwrap_or_else(|| refusal(pair, pair.class).reason)
+                }
+                _ => refusal(pair, pair.class).reason,
+            };
+            out.refused.push(Refusal {
+                key_a: ka,
+                key_b: kb,
+                class: pair.class,
+                reason,
+            });
             continue;
         }
         let view = ordered_view(facts, &pair.key_a, &pair.key_b)?;
@@ -188,11 +216,17 @@ fn plan_from_facts(pairs: &[DupePair], facts: &HashMap<String, RowFacts>) -> Res
             Verdict::Supersede { reason, .. } => Some(reason),
         };
         if let Some(reason) = reason {
-            let (ka, kb) = if pair.key_a <= pair.key_b {
-                (pair.key_a.clone(), pair.key_b.clone())
-            } else {
-                (pair.key_b.clone(), pair.key_a.clone())
-            };
+            out.refused.push(Refusal {
+                key_a: ka,
+                key_b: kb,
+                class: Class::Duplicate,
+                reason,
+            });
+            continue;
+        }
+        if let Some(reason) =
+            authority_refusal(conn, caller, [&pair.key_a, &pair.key_b], &mut writability)
+        {
             out.refused.push(Refusal {
                 key_a: ka,
                 key_b: kb,
@@ -265,6 +299,34 @@ fn root(parent: &mut [usize], mut i: usize) -> usize {
     i
 }
 
+fn authority_refusal(
+    conn: &Connection,
+    caller: Option<&crate::names::Pen>,
+    keys: [&String; 2],
+    writability: &mut HashMap<String, std::result::Result<(), String>>,
+) -> Option<String> {
+    let mut failures = Vec::new();
+    for key in keys {
+        let result = writability.entry(key.clone()).or_insert_with(|| {
+            crate::store::may_write(conn, key, caller).map_err(|e| e.to_string())
+        });
+        if let Err(e) = result {
+            if e.contains(key.as_str()) {
+                failures.push(e.clone());
+            } else {
+                failures.push(format!("{key}: {e}"));
+            }
+        }
+    }
+    if failures.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "the caller cannot write both rows of this merge, so it is refused: {}. A merge writes the keeper and deletes the absorbed row; ask the row's owner or an ancestor to run it.",
+        failures.join("; ")
+    ))
+}
+
 fn refusal(pair: &DupePair, class: Class) -> Refusal {
     let reason = match class {
         Class::Series => "a dated series: each row is the only record of its day, so merging them \
@@ -277,6 +339,10 @@ fn refusal(pair: &DupePair, class: Class) -> Refusal {
             .to_string(),
         Class::Paraphrase => "a paraphrase: same mechanism restated in different words. Read both \
                               and fold them by hand; never merge automatically."
+            .to_string(),
+        Class::Contradiction => "a contradiction: same identifier with incompatible claims on a \
+                                 named field. Re-run the measurements, then delete the wrong row — \
+                                 never merge a contradiction."
             .to_string(),
         Class::Distinct => "close by embedding, different in content: a false positive, not a merge \
                             candidate."

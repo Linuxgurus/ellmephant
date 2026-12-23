@@ -12,7 +12,6 @@ pub struct RenameOutcome {
     pub bodies: usize,
     pub edges: usize,
     pub preloads: usize,
-    pub triage_pairs: usize,
     pub versions_retained: i64,
 }
 
@@ -52,7 +51,6 @@ fn rename_inner(
             bodies: 0,
             edges: 0,
             preloads: 0,
-            triage_pairs: 0,
             versions_retained: version_count(conn, &old)?,
         });
     }
@@ -93,7 +91,6 @@ fn rename_inner(
         params![old, new],
     )?;
     let preloads = crate::store::project::repoint_preload(&tx, &old, &new)?;
-    let triage_pairs = crate::store::triage::rename_key(&tx, &old, &new)?;
     crate::store::encode::enqueue(
         &tx,
         &Kind::Memory.keyslug(&new),
@@ -107,7 +104,6 @@ fn rename_inner(
         bodies,
         edges,
         preloads,
-        triage_pairs,
         versions_retained,
     })
 }

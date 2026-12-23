@@ -1,4 +1,4 @@
-//! #256 — `memory_rename`: one transaction, same authority as delete, links/preload/triage follow.
+//! #256 — `memory_rename`: one transaction, same authority as delete, links/preload follow.
 use ellmephant::names::Key;
 
 mod common;
@@ -7,8 +7,7 @@ use common::temp_store;
 use ellmephant::db;
 use ellmephant::embed::HashEmbedder;
 use ellmephant::names::Pen;
-use ellmephant::store::audience::Reader;
-use ellmephant::store::{self, Memory, links, project, triage};
+use ellmephant::store::{self, Memory, links, project};
 use rusqlite::Connection;
 
 const DIM: usize = 64;
@@ -43,7 +42,7 @@ fn project_fixture(key: &str) -> project::Project {
 }
 
 #[test]
-fn rename_is_one_transaction_and_links_preloads_and_triage_follow_it() {
+fn rename_is_one_transaction_and_links_and_preloads_follow_it() {
     let (_dir, conn) = open();
     add(&conn, "old", "the old body", Some("tester"));
     add(&conn, "ref", "see [[old]] and `[[old]]`", Some("tester"));
@@ -54,16 +53,6 @@ fn rename_is_one_transaction_and_links_preloads_and_triage_follow_it() {
         Some(&["old".to_string(), "other".to_string()]),
     )
     .expect("project");
-    triage::record(
-        &conn,
-        &Reader::everything(),
-        &Pen::new("tester").unwrap(),
-        &[Key::new("old").unwrap(), Key::new("other").unwrap()],
-        "leave",
-        Some("keep both"),
-    )
-    .expect("triage");
-
     let before_versions: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM memory_version WHERE type = 'memory' AND key = 'old'",
@@ -86,7 +75,6 @@ fn rename_is_one_transaction_and_links_preloads_and_triage_follow_it() {
     );
     assert_eq!(out.edges, 1, "the link edge repointed");
     assert_eq!(out.preloads, 1, "the project preload followed");
-    assert_eq!(out.triage_pairs, 1, "the triage pair address followed");
     assert_eq!(out.versions_retained, before_versions);
 
     assert!(store::get(&conn, "old").unwrap().is_none());
@@ -108,15 +96,6 @@ fn rename_is_one_transaction_and_links_preloads_and_triage_follow_it() {
         .expect("preload");
     assert!(preload.contains("renamed"), "preload: {preload}");
     assert!(!preload.contains("old"), "preload: {preload}");
-
-    let verdicts = triage::list(&conn, &Reader::everything(), None, 50).unwrap();
-    assert_eq!(verdicts.total, 1);
-    assert_eq!(verdicts.rows[0].keys, ["other", "renamed"]);
-    assert_eq!(
-        verdicts.rows[0].verdict, "leave",
-        "the verdict survives the rename by hash"
-    );
-    assert!(!verdicts.rows[0].stale, "the texts did not change");
 }
 
 #[test]

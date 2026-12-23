@@ -97,20 +97,6 @@ pub fn memory_adopt(
     }
 }
 
-pub struct Triage {
-    pub keys: Vec<Key>,
-    pub verdict: String,
-    pub note: Option<String>,
-}
-
-pub fn memory_triage(
-    session: &Session,
-    caller: &Pen,
-    cmd: Triage,
-) -> Result<crate::store::triage::Verdict> {
-    session.memory_triage(caller, &cmd.keys, &cmd.verdict, cmd.note.as_deref())
-}
-
 pub fn memory_tags_merge(
     session: &Session,
     caller: &Pen,

@@ -154,15 +154,10 @@ fn routes(
         .route("/dupes", axum::routing::get(surface::dupes))
         .route("/garbage", axum::routing::get(surface::garbage))
         .route(
-            "/triage",
-            axum::routing::get(surface::triage_list).post(surface::triage),
-        )
-        .route(
             "/tags/collisions",
             axum::routing::get(surface::tag_collisions),
         )
         .route("/tags/merge", axum::routing::post(surface::tags_merge))
-        .route("/style", axum::routing::get(surface::style_drift))
         .route("/projects", axum::routing::get(surface::projects))
         .route("/project/{key}", axum::routing::get(surface::project_get))
         .route("/project", axum::routing::post(surface::project_upsert))

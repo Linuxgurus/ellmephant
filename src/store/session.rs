@@ -535,21 +535,6 @@ impl Session {
         store::garbage::find_seen(&self.conn, &self.reader, args)
     }
 
-    pub fn memory_triage(
-        &self,
-        caller: &Pen,
-        keys: &[Key],
-        verdict: &str,
-        note: Option<&str>,
-    ) -> Result<store::triage::Verdict> {
-        let reader = store::audience::Reader::pen(caller).in_tree(&self.conn);
-        store::triage::record(&self.conn, &reader, caller, keys, verdict, note)
-    }
-
-    pub fn triage_list(&self, stale: Option<bool>, limit: usize) -> Result<store::triage::List> {
-        store::triage::list(&self.conn, &self.reader, stale, limit)
-    }
-
     pub fn tag_collisions(&self) -> Result<store::tags::Collisions> {
         store::tags::collisions(&self.conn, &self.reader)
     }
@@ -563,10 +548,6 @@ impl Session {
     ) -> Result<store::tags::MergeReport> {
         let reader = store::audience::Reader::pen(caller).in_tree(&self.conn);
         store::tags::merge_tags(&self.conn, &reader, caller, from, to, dry_run)
-    }
-
-    pub fn style(&self, limit: usize) -> Result<store::style::Report> {
-        store::style::find_seen(&self.conn, &self.reader, limit)
     }
 
     pub fn reembed(&self) -> Result<maintain::Report> {

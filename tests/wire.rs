@@ -10,28 +10,10 @@ use ellmephant::store::garbage::{
 };
 use ellmephant::store::links::{Audit, Backlink, DanglingEdge, Kind};
 use ellmephant::store::project::{Project, Ref, View};
-use ellmephant::store::style::{self, Report as StyleReport, Row as StyleRow, StyleMetrics};
 use ellmephant::wire::search::{Field, Fields};
 
 fn scope_info() -> ReportScope {
     ReportScope::with_rows(&Reader::anonymous(), 0)
-}
-
-fn styled_report(
-    scope: &'static str,
-    scope_note: &'static str,
-    rows: Vec<StyleRow>,
-) -> StyleReport {
-    StyleReport {
-        scope,
-        scope_note,
-        scope_info: scope_info(),
-        total: rows.len(),
-        returned: rows.len(),
-        limit: style::DEFAULT_LIMIT,
-        skipped_identity: 0,
-        rows,
-    }
 }
 
 fn garbage_report(
@@ -120,16 +102,7 @@ fn search_envelope_keeps_field_order_and_optional_fragments() {
 }
 
 #[test]
-fn style_and_garbage_envelopes_keep_field_order() {
-    let style = styled_report("visible", "note", vec![]);
-    assert_eq!(
-        ellmephant::wire::style::to_wire_json(&style).unwrap(),
-        concat!(
-            r#"{"scope":"visible","scope_note":"note","scope_info":{"reader":"anonymous","sees_all":false,"rows":0,"statement":"over the 0 rows you can see"},"total":0,"returned":0,"limit":50,"#,
-            r#""skipped_identity":0,"cols":["key","title","score","reasons","metrics"],"rows":[]}"#
-        )
-    );
-
+fn garbage_envelope_keeps_field_order() {
     let garbage = garbage_report("visible", "note", vec![]);
     assert_eq!(
         ellmephant::wire::garbage::to_wire_json(&garbage).unwrap(),
@@ -313,36 +286,10 @@ fn search_quotes_and_control_chars_in_predicates_and_rows_are_escaped() {
 }
 
 #[test]
-fn scope_and_identifier_quotes_are_escaped_in_style_and_garbage() {
+fn scope_and_identifier_quotes_are_escaped_in_garbage() {
     const WEIRD: &str = "scope\"x\nctrl\u{1}";
     let weird = WEIRD;
     let scope = WEIRD;
-    let report = styled_report(
-        scope,
-        scope,
-        vec![StyleRow {
-            key: weird.into(),
-            title: weird.into(),
-            score: 7,
-            reasons: vec!["filler"],
-            metrics: StyleMetrics {
-                tokens: 1,
-                prose: 1,
-                stopwords: 0,
-                glue: 0.0,
-                filler: 1,
-                bold: 0,
-                headers: 0,
-            },
-        }],
-    );
-    let wire = ellmephant::wire::style::to_wire_json(&report).unwrap();
-    let value: serde_json::Value = serde_json::from_str(&wire).expect("valid json");
-    assert_eq!(value["scope"], serde_json::json!(weird));
-    assert_eq!(value["scope_note"], serde_json::json!(weird));
-    assert_eq!(value["rows"][0][0], serde_json::json!(weird));
-    assert_eq!(value["rows"][0][1], serde_json::json!(weird));
-
     let report = garbage_report(
         scope,
         scope,

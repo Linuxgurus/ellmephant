@@ -545,7 +545,7 @@ fn retention_runs_without_a_bell() -> Result<()> {
 #[test]
 fn each_pen_sees_only_the_hygiene_findings_it_can_read() -> Result<()> {
     use ellmephant::embed::HashEmbedder;
-    use ellmephant::store::{dupes, health, links, stats, style, tags};
+    use ellmephant::store::{dupes, health, links, stats, tags};
 
     let dir = tempfile::tempdir().unwrap();
     let conn = db::open(&Paths::from_root(dir.path())).unwrap();
@@ -673,15 +673,6 @@ fn each_pen_sees_only_the_hygiene_findings_it_can_read() -> Result<()> {
         vec!["gizmo".into()],
     )?;
 
-    let padded = "It is important to note that the thing is really quite simple. \
-        In order to do this, you just need to be aware of the fact that the whole process is \
-        very straightforward and you will be able to get it done in no time at all. It is not \
-        that the work is hard; it is simply that there are many small steps which are only there \
-        because they were always there, and nobody has ever taken the time to ask whether they \
-        are still needed, or whether they could be gone.";
-    write("stet-style", padded, true, "stet", vec!["style".into()])?;
-    write("james-style", padded, true, "james", vec!["style".into()])?;
-
     let id = |key: &str| -> i64 {
         conn.query_row("SELECT id FROM memory WHERE key = ?1", [key], |r| r.get(0))
             .unwrap()
@@ -781,13 +772,6 @@ fn each_pen_sees_only_the_hygiene_findings_it_can_read() -> Result<()> {
     assert!(has_tag_pair(&james_tags, "gizmos", "gizmo"));
     assert!(!has_tag_pair(&stet_tags, "gizmos", "gizmo"));
 
-    let stet_style = style::find_seen(&conn, &stet, 50)?;
-    let james_style = style::find_seen(&conn, &james, 50)?;
-    assert!(stet_style.rows.iter().any(|r| r.key == "stet-style"));
-    assert!(!stet_style.rows.iter().any(|r| r.key == "james-style"));
-    assert!(james_style.rows.iter().any(|r| r.key == "james-style"));
-    assert!(!james_style.rows.iter().any(|r| r.key == "stet-style"));
-
     let stet_stats = stats::compute(&conn, &stet)?;
     let james_stats = stats::compute(&conn, &james)?;
     let stet_health = health::compute_seen(&conn, &stet)?;
@@ -805,7 +789,5 @@ fn each_pen_sees_only_the_hygiene_findings_it_can_read() -> Result<()> {
         james_tags.scope_info.statement,
         format!("over the {} rows you can see", james_stats.memories)
     );
-    assert_eq!(stet_style.scope_info.rows, stet_stats.memories);
-    assert_eq!(james_style.scope_info.rows, james_stats.memories);
     Ok(())
 }

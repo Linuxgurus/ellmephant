@@ -633,7 +633,7 @@ pub fn execute_forget(
         });
     };
     let requester = Pen::new(&item.pen)?;
-    let current_hash = crate::store::triage::content_hash(&current);
+    let current_hash = crate::store::content_hash(&current);
     if let Err(err) = crate::store::guard_protected_lease(&tx, &target_key, Some(&requester))
         .and_then(|_| crate::store::may_write(&tx, &target_key, Some(&requester)))
     {

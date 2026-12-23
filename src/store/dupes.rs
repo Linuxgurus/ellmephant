@@ -36,7 +36,6 @@ pub enum Class {
     Duplicate,
     Series,
     Artifact,
-    Paraphrase,
     Contradiction,
     Distinct,
 }
@@ -47,7 +46,6 @@ impl Class {
             Class::Duplicate => "duplicate",
             Class::Series => "series",
             Class::Artifact => "artifact",
-            Class::Paraphrase => "paraphrase",
             Class::Contradiction => "contradiction",
             Class::Distinct => "distinct",
         }
@@ -336,9 +334,6 @@ fn refusal(pair: &DupePair, class: Class) -> Refusal {
         Class::Artifact => "a verbatim capture: collapsing is safe only into ONE row that CITES the \
                             source (SHA, issue or URL). Cite it first, then merge — and never merge \
                             a capture into a lesson that already carries it."
-            .to_string(),
-        Class::Paraphrase => "a paraphrase: same mechanism restated in different words. Read both \
-                              and fold them by hand; never merge automatically."
             .to_string(),
         Class::Contradiction => "a contradiction: same identifier with incompatible claims on a \
                                  named field. Re-run the measurements, then delete the wrong row — \

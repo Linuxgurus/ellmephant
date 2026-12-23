@@ -68,12 +68,10 @@ Find duplicate *candidates*: memory pairs whose documents sit closer than a tigh
 merging. **Every pair carries a `class`, and distance cannot decide it**: `duplicate` (near-identical \
 bodies — a keeper/loser plan is safe), `series` (both keys are dated steps of one series: NEVER merge \
 — each row is the only record of its day), `artifact` (both bodies are verbatim captures with a \
-recoverable source — collapse into ONE row that cites it), `paraphrase` (same mechanism restated: \
-shared identifiers with ~0 line overlap, or title token Jaccard >= 0.5 — read both and fold by hand, \
-never merge), `contradiction` (same identifier with incompatible claims on a named field such as \
-status or event — NEVER merge: the later row supersedes, verify the newer measurement by re-running \
-it, then delete the older row), `distinct` (close by embedding, different by content: report and \
-move on). Each pair \
+recoverable source — collapse into ONE row that cites it), `contradiction` (same identifier with \
+incompatible claims on a named field such as status or event — NEVER merge: the later row \
+supersedes, verify the newer measurement by re-running it, then delete the older row), `distinct` \
+(close by embedding, different by content: report and move on). Each pair \
 carries `shared_identifiers`, `title_jaccard` and `same_mechanism` as separate signals, never a \
 blended score. `plan: true` returns the merge plan instead: keeper/absorbed steps for `duplicate` \
 only, and a refusal with its reason for every other pair and for any merge the caller cannot write \
@@ -670,7 +668,7 @@ pub struct RenameParams {
     )]
     pub key: String,
     #[schemars(
-        description = "The new key (slug). The rename refuses a key that already exists, and never merges. Links, project preloads and triage pair addresses follow the row in one transaction; versions stay addressed under the old key."
+        description = "The new key (slug). The rename refuses a key that already exists, and never merges. Links and project preloads follow the row in one transaction; versions stay addressed under the old key."
     )]
     pub new_key: String,
 }
@@ -1086,37 +1084,6 @@ pub struct DupesParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct TriageParams {
-    #[schemars(
-        description = "The two memories this READ verdict is about. Order is normalized: `(a,b)` and `(b,a)` are one pair in the ledger. Both must exist and be visible to the caller."
-    )]
-    pub keys: Vec<String>,
-    #[schemars(
-        description = "What the reader concluded: `leave` (read, let it stand) | `merge` | `split` | `delete`. A verdict is NOT approval to act and never executes a fix."
-    )]
-    pub verdict: String,
-    #[serde(default)]
-    #[schemars(
-        description = "Optional short rationale for the verdict. The verdict is keyed on hashes of both texts, not on this note; who decided is the PROVEN pen from the connection (there is no `by` argument)."
-    )]
-    pub note: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct TriageListParams {
-    #[serde(default)]
-    #[schemars(
-        description = "true: only stale verdicts (a recorded title+body hash no longer matches the current text); false: only fresh verdicts; omit: both."
-    )]
-    pub stale: Option<bool>,
-    #[serde(default)]
-    #[schemars(description = "Rows to return, newest first. Default 50, max 200.")]
-    pub limit: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct TagsMergeParams {
     #[schemars(
         description = "The tag to replace (normalized; must exist on at least one visible row)."
@@ -1290,16 +1257,6 @@ pub struct ChannelCreateParams {
     pub channel: String,
     #[schemars(description = "Human title, shown in the listing.")]
     pub title: String,
-}
-
-#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct StyleParams {
-    #[serde(default)]
-    #[schemars(
-        description = "Rows to return, after ranking by score. Default 50, max 200. The reply states the true total before the cut."
-    )]
-    pub limit: Option<usize>,
 }
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]

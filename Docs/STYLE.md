@@ -2,9 +2,9 @@
 
 **Status:** spec, 2026-12-13, issue
 [#274](https://git.vn.linuxguru.net/soma/ellmephant/issues/274). The ruler is implemented in
-`src/store/style.rs` and exposed twice: as an advisory `style` on `memory_upsert` / `memory_append`,
-and as the finder `memory_style`. This document owns the number until the store row
-`smart-caveman-style` (`style::SPEC`) exists; that row is the store operator's to write.
+`src/store/style.rs` and exposed as an advisory `style` on `memory_upsert` / `memory_append`.
+This document owns the number until the store row `smart-caveman-style` (`style::SPEC`) exists;
+that row is the store operator's to write.
 
 The store has told writers "write in smart-caveman" since it could write. It never said what that
 means, so two reasonable readers disagreed. These are the rules, the tests, and the exceptions.
@@ -64,11 +64,6 @@ fires, and omit the key when none does. **The write succeeds either way.** The s
 for category errors — a run record is not a memory, a banner replaces a row. Style is not a
 category error: refusing at 03:00 for a cosmetic cause costs a write, and `force: true` would
 become the cheapest path around the gate, the failure #229 already measured.
-
-The finder `memory_style` runs the same function over visible rows, ranked by score, with `total`
-the true count before `limit`. It is the same ruler as the hint, so the write path and the sweep can
-never disagree. Like `memory_garbage`, a row there is a **nomination for an edit**, never a delete:
-style is authored, not administered. It uses no encoder and writes nothing.
 
 `memory_fold` is the third writer of prose and does **not** carry the hint in this change. Fold
 grows a keeper a line at a time and is the path that most reliably turns a clean row into glue, so

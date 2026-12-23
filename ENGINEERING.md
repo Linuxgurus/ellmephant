@@ -91,7 +91,7 @@ law lives in `ops` (above the store) and in `store::rules` (inside it), once, fo
 | Write path | `store`, `store::rules`, `embed`, `index/vec`, `store::encode` | upsert a row: key, tags, links, and a queued document — through two ordered rule lists |
 | Structures | `store::project` | projects: identity, the ordered preload (membership is a tag) |
 | Read path | `search`, `index/vec` | one semantic phrase → KNN over the document vectors |
-| Law (one verb, one definition) | `ops` | the gates a write must pass — credit, `channel_gate`, the store call — once, for both doors |
+| Law (one verb, one definition) | `ops` | the gates a write must pass — credit, the store call — once, for both doors |
 | Interfaces (the doors) | `mcp`, `http_surface`, `wire` | MCP server (HTTP default, stdio option); the REST surface; the wire shapes. Each door extracts → calls → renders, and holds no law |
 | Operations | `cli` | `doctor` + `model` on the one shared core; `store::session` is the façade both doors share |
 | Tooling | `model`, `bench` | weights cache, latency + golden-eval measurements |

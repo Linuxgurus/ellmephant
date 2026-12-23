@@ -316,69 +316,14 @@ pub const ROUTES: &[Route] = &[
         tool: "channel_history",
     },
     Route {
-        method: "POST",
-        path: "/channels/fetch",
-        tool: "channel_fetch",
-    },
-    Route {
-        method: "POST",
-        path: "/channels/present",
-        tool: "channel_present",
-    },
-    Route {
-        method: "GET",
-        path: "/channels/breach",
-        tool: "channel_breach",
-    },
-    Route {
-        method: "POST",
-        path: "/channels/{channel}/join",
-        tool: "channel_join",
-    },
-    Route {
-        method: "POST",
-        path: "/channels/{channel}/leave",
-        tool: "channel_leave",
-    },
-    Route {
         method: "GET",
         path: "/channels/wait",
         tool: "channel_wait",
     },
     Route {
-        method: "GET",
-        path: "/channels/{channel}/members",
-        tool: "channel_members",
-    },
-    Route {
         method: "POST",
         path: "/channels",
         tool: "channel_create",
-    },
-    Route {
-        method: "POST",
-        path: "/channels/{channel}/gate",
-        tool: "channel_set_gate",
-    },
-    Route {
-        method: "GET",
-        path: "/channels/{channel}/events",
-        tool: "channel_events",
-    },
-    Route {
-        method: "POST",
-        path: "/channels/{channel}/retention",
-        tool: "channel_set_retention",
-    },
-    Route {
-        method: "POST",
-        path: "/channels/prune",
-        tool: "channel_prune",
-    },
-    Route {
-        method: "POST",
-        path: "/channels/{channel}/invite",
-        tool: "channel_invite",
     },
     Route {
         method: "POST",

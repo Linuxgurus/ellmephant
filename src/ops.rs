@@ -1,5 +1,5 @@
 use crate::error::Result;
-use crate::names::{ChannelKey, Key, Pen};
+use crate::names::{Key, Pen};
 use crate::store::session::Session;
 use crate::store::{MergeOutcome, Patch};
 
@@ -16,7 +16,6 @@ pub fn memory_upsert(session: &Session, caller: &Pen, cmd: Upsert) -> Result<Mer
     patch.asserted_by = Some(credited.clone().unwrap_or_else(|| caller.clone()));
     patch.acted_by = Some(caller.clone());
 
-    session.channel_gate(caller, crate::store::channel::Class::Record)?;
     if let Some(credit) = &credited {
         session.may_act_as(caller, credit)?;
     }
@@ -24,7 +23,6 @@ pub fn memory_upsert(session: &Session, caller: &Pen, cmd: Upsert) -> Result<Mer
 }
 
 pub fn memory_delete(session: &Session, caller: &Pen, key: &Key) -> Result<Option<i64>> {
-    session.channel_gate(caller, crate::store::channel::Class::Record)?;
     if !session.rm(key, Some(caller))? {
         return Ok(None);
     }
@@ -38,7 +36,6 @@ pub fn memory_append(
     line: &str,
     force: bool,
 ) -> Result<crate::store::append::Appended> {
-    session.channel_gate(caller, crate::store::channel::Class::Record)?;
     session.append(key, line, Some(caller), force)
 }
 
@@ -48,7 +45,6 @@ pub fn memory_merge(
     from: &Key,
     into: &Key,
 ) -> Result<crate::store::links::MergeInto> {
-    session.channel_gate(caller, crate::store::channel::Class::Record)?;
     session.merge_into(from, into, Some(caller))
 }
 
@@ -58,7 +54,6 @@ pub fn memory_fold(
     from: &Key,
     into: &Key,
 ) -> Result<crate::store::links::FoldOutcome> {
-    session.channel_gate(caller, crate::store::channel::Class::Record)?;
     session.fold_into(from, into, Some(caller))
 }
 
@@ -68,7 +63,6 @@ pub fn memory_split(
     source: &Key,
     parts: Vec<crate::store::consolidator::SplitPart>,
 ) -> Result<crate::store::consolidator::SplitOutcome> {
-    session.channel_gate(caller, crate::store::channel::Class::Record)?;
     session.split_memory(source, parts, Some(caller))
 }
 
@@ -79,16 +73,14 @@ pub fn memory_rebalance(
     to: &Key,
     fact: &str,
 ) -> Result<crate::store::consolidator::RebalanceOutcome> {
-    session.channel_gate(caller, crate::store::channel::Class::Record)?;
     session.rebalance_memory(from, to, fact, Some(caller))
 }
 
 pub fn project_upsert(
     session: &Session,
-    caller: &Pen,
+    _caller: &Pen,
     patch: &crate::store::project::Patch,
 ) -> Result<crate::store::project::MergeOutcome> {
-    session.channel_gate(caller, crate::store::channel::Class::Record)?;
     session.project_merge(patch)
 }
 
@@ -99,20 +91,10 @@ pub fn memory_adopt(
     to: Option<&Pen>,
     force: bool,
 ) -> Result<()> {
-    session.channel_gate(caller, crate::store::channel::Class::Record)?;
     match to {
         Some(target) => session.assign(key, caller, target, force),
         None => session.adopt(key, caller, force),
     }
-}
-
-pub fn channel_prune(
-    session: &Session,
-    caller: &Pen,
-    channel: Option<&ChannelKey>,
-) -> Result<Vec<crate::store::channel::Pruned>> {
-    session.channel_gate(caller, crate::store::channel::Class::Acting)?;
-    session.channel_prune(channel)
 }
 
 pub struct Triage {
@@ -126,7 +108,6 @@ pub fn memory_triage(
     caller: &Pen,
     cmd: Triage,
 ) -> Result<crate::store::triage::Verdict> {
-    session.channel_gate(caller, crate::store::channel::Class::Record)?;
     session.memory_triage(caller, &cmd.keys, &cmd.verdict, cmd.note.as_deref())
 }
 
@@ -137,7 +118,6 @@ pub fn memory_tags_merge(
     to: &str,
     dry_run: bool,
 ) -> Result<crate::store::tags::MergeReport> {
-    session.channel_gate(caller, crate::store::channel::Class::Record)?;
     session.tags_merge(caller, from, to, dry_run)
 }
 
@@ -147,7 +127,6 @@ pub fn memory_rename(
     key: &Key,
     new_key: &Key,
 ) -> Result<crate::store::links::RenameOutcome> {
-    session.channel_gate(caller, crate::store::channel::Class::Record)?;
     session.rename_memory(caller, key, new_key)
 }
 

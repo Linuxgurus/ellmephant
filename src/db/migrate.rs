@@ -343,6 +343,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0068_drop_consistency.sql"),
         "drop the unused consistency subsystem: recheck_by, edge author/time, and their indexes (#442)",
     ),
+    (
+        69,
+        include_str!("../../migrations/0069_simplify_channels.sql"),
+        "simplify channels (#443): drop the delivery/boundary/event/membership/gate/retention tables and columns; keep rooms, messages and a simple read position",
+    ),
 ];
 
 pub const COMMONS_REPORT: &str = "migration.0065.commons_state";

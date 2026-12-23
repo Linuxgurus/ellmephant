@@ -102,6 +102,35 @@ fn migration_classifies_commons_by_release_receipt_and_reports_counts_and_rule()
          CREATE INDEX idx_memory_link_rel ON memory_link(rel);",
     )
     .unwrap();
+    conn.execute("DROP TABLE channel_read", []).unwrap();
+    for column in [
+        "members TEXT NOT NULL DEFAULT 'open'",
+        "gate TEXT NOT NULL DEFAULT 'none'",
+        "grace_secs INTEGER NOT NULL DEFAULT 0",
+        "clock TEXT NOT NULL DEFAULT 'delivery'",
+        "misses_to_gate INTEGER NOT NULL DEFAULT 1",
+        "lock_max_secs INTEGER NOT NULL DEFAULT 0",
+        "keep_secs INTEGER NOT NULL DEFAULT 0",
+    ] {
+        conn.execute(&format!("ALTER TABLE channel ADD COLUMN {column}"), [])
+            .unwrap();
+    }
+    conn.execute_batch(
+        "CREATE TABLE channel_member (channel TEXT, pen_id INTEGER, state TEXT, PRIMARY KEY (channel, pen_id));
+         CREATE TABLE channel_boundary (pen_id INTEGER PRIMARY KEY, boundary TEXT, at TEXT);
+         CREATE TABLE channel_boundary_event (id INTEGER PRIMARY KEY, pen_id INTEGER, boundary TEXT, turn_id TEXT, counted INTEGER, at TEXT);
+         CREATE TABLE channel_event (id INTEGER PRIMARY KEY, at TEXT, channel TEXT, pen_id INTEGER, action TEXT, was TEXT, now TEXT);
+         CREATE TABLE channel_delivery (
+             seq INTEGER NOT NULL,
+             pen_id INTEGER NOT NULL,
+             available_at TEXT NOT NULL,
+             presented_at TEXT,
+             fetched_at TEXT,
+             misses INTEGER NOT NULL DEFAULT 0,
+             PRIMARY KEY (seq, pen_id)
+         );",
+    )
+    .unwrap();
     conn.pragma_update(None, "user_version", 64).unwrap();
     drop(conn);
 

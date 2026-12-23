@@ -103,6 +103,14 @@ fn fresh_store_is_at_latest_schema_with_every_object() {
         );
     }
     assert!(
+        !column_exists(&conn, "config", "granted_by"),
+        "config.granted_by should have been dropped by 0066"
+    );
+    assert!(
+        !object_exists(&conn, "table", "config_event"),
+        "config_event should have been dropped by 0066"
+    );
+    assert!(
         !object_exists(&conn, "table", "project_memory"),
         "project_memory should have been dropped by 0007"
     );
@@ -135,6 +143,39 @@ fn fresh_store_is_at_latest_schema_with_every_object() {
         "missing index"
     );
     assert!(paths.db().exists(), "memory.db was not created");
+}
+
+#[test]
+fn a_pre_0066_store_drops_config_granted_by_and_config_event_and_keeps_rows() {
+    let (_dir, paths) = temp_store();
+
+    let conn = db::open(&paths).unwrap();
+    conn.execute(
+        "ALTER TABLE config ADD COLUMN granted_by INTEGER REFERENCES pen(id)",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch(include_str!("../migrations/0044_config_event.sql"))
+        .unwrap();
+    conn.execute(
+        "INSERT INTO config (key, value, set_audience, read_audience, source)
+         VALUES ('kept', 'v', 'pen:estate', 'public', 'before 0066')",
+        [],
+    )
+    .unwrap();
+    conn.pragma_update(None, "user_version", 65).unwrap();
+    drop(conn);
+
+    let conn = db::open(&paths).expect("reopen");
+    assert_eq!(db::migrate::version(&conn).unwrap(), db::migrate::latest());
+    assert!(!column_exists(&conn, "config", "granted_by"));
+    assert!(!object_exists(&conn, "table", "config_event"));
+    assert!(!object_exists(&conn, "index", "config_event_key"));
+    assert_eq!(
+        count(&conn, "SELECT count(*) FROM config WHERE key = 'kept'"),
+        1,
+        "dropping the column must keep the config row"
+    );
 }
 
 #[test]
@@ -265,7 +306,6 @@ fn a_v4_store_gains_the_project_tables_on_open() {
          DROP TABLE IF EXISTS claim_release_log;
          DROP TABLE IF EXISTS pen_credential;
          DROP TABLE IF EXISTS memory_fold;
-         DROP TABLE IF EXISTS config_event;
 
          DROP TABLE IF EXISTS config;",
     )
@@ -349,7 +389,6 @@ fn a_v5_store_gets_bare_keys_and_typed_edges() {
          DROP TABLE IF EXISTS claim_release_log;
          DROP TABLE IF EXISTS pen_credential;
          DROP TABLE IF EXISTS memory_fold;
-         DROP TABLE IF EXISTS config_event;
 
          DROP TABLE IF EXISTS config;",
     )
@@ -530,7 +569,6 @@ fn a_v20_store_gains_the_pen_registry_on_open() {
          DROP TABLE IF EXISTS claim_release_log;
          DROP TABLE IF EXISTS pen_credential;
          DROP TABLE IF EXISTS memory_fold;
-         DROP TABLE IF EXISTS config_event;
 
          DROP TABLE IF EXISTS config;",
     )
@@ -631,7 +669,6 @@ fn a_ghost_pen_called_anonymous_is_repaired_not_preserved() {
          DROP TABLE IF EXISTS claim_release_log;
          DROP TABLE IF EXISTS pen_credential;
          DROP TABLE IF EXISTS memory_fold;
-         DROP TABLE IF EXISTS config_event;
 
          DROP TABLE IF EXISTS config;",
     )

@@ -328,6 +328,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0065_commons_state.sql"),
         "commons state (#196): a NULL-owner row is commons only with a recorded release receipt; every other NULL-owner row is lost and reported by count and rule",
     ),
+    (
+        66,
+        include_str!("../../migrations/0066_drop_config_granted_by_event.sql"),
+        "drop config.granted_by and config_event: the config ACL boundary stays without the grantor record (#445)",
+    ),
 ];
 
 pub const COMMONS_REPORT: &str = "migration.0065.commons_state";

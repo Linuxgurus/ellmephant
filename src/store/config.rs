@@ -1,6 +1,5 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
 use crate::names::{Audience, Pen};
@@ -86,16 +85,6 @@ fn load(conn: &Connection, key: &str) -> Result<Option<Item>> {
     .map_err(Error::from)
 }
 
-fn stored_authority(conn: &Connection, key: &str) -> Result<(Option<i64>, Option<i64>)> {
-    conn.query_row(
-        "SELECT granted_by, owner FROM config WHERE key = ?1",
-        params![key],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )
-    .optional()?
-    .ok_or_else(|| Error::NotFound(format!("config `{key}` is absent")))
-}
-
 pub fn get(conn: &Connection, reader: &Reader, key: &str) -> Result<Option<Item>> {
     let key = normalize_key(key)?;
     Ok(load(conn, &key)?.filter(|item| reader.sees(&item.read_audience)))
@@ -164,51 +153,6 @@ impl<'a> ConfigGuard<'a> {
             ),
         };
         Err(Error::Forbidden(message))
-    }
-
-    fn has_acl_authority(&self, conn: &Connection, old: &Item) -> Result<bool> {
-        if self.reader.is_root() {
-            return Ok(true);
-        }
-        let Some(me) = self.reader.pen_name() else {
-            return Ok(false);
-        };
-        let me = Pen::new(me)?;
-        let Some(me_id) = pen::id(conn, &me)? else {
-            return Ok(false);
-        };
-        let (granted_by, owner) = stored_authority(conn, &old.key)?;
-        let target_id = match granted_by {
-            Some(id) => id,
-            None => {
-                if !self.reader.sees(&old.set_audience) {
-                    return Ok(false);
-                }
-                let Some(owner_id) = owner else {
-                    return Ok(false);
-                };
-                owner_id
-            }
-        };
-        if me_id == target_id {
-            return Ok(true);
-        }
-        pen::is_below(conn, me_id, target_id)
-    }
-
-    fn authorize_acl_change(&self, conn: &Connection, old: &Item, who: Option<&Pen>) -> Result<()> {
-        if self.has_acl_authority(conn, old)? {
-            return Ok(());
-        }
-        if !self.reader.sees(&old.set_audience) {
-            return self.authorize(old, WriteVerb::Redefine, who);
-        }
-        let who = who.map(Pen::as_str).unwrap_or_default();
-        Err(Error::Forbidden(format!(
-            "{} may not change `set_audience` for `{}`: only its grantor, an ancestor of that \
-             grantor, or root may rewrite the ACL",
-            who, old.key
-        )))
     }
 
     fn may_address(&self, conn: &Connection, name: &Pen) -> Result<bool> {
@@ -280,14 +224,11 @@ pub fn set(
 /// absent is already the requested state, not an error). The row's value and `source` are gone
 /// afterwards: `config` keeps no versions, which is why this is a separate, deliberate act.
 ///
-/// The removal writes one `config_event` row first: the actor, the old `set_audience`,
-/// `read_audience`, owner and `updated_at`, and a SHA-256 of the value — never the value.
 /// **An unset releases the key's NAME**: nothing reserves it, so the next `config_define` of
 /// that key creates a fresh row and owns it, whoever it is.
 pub fn unset(conn: &Connection, reader: &Reader, who: &Pen, key: &str) -> Result<Option<Item>> {
     let key = normalize_key(key)?;
-    let tx = conn.unchecked_transaction()?;
-    let Some(old) = load(&tx, &key)? else {
+    let Some(old) = load(conn, &key)? else {
         return Ok(None);
     };
     ConfigGuard::new(reader).authorize(&old, WriteVerb::Unset, Some(who))?;
@@ -295,7 +236,7 @@ pub fn unset(conn: &Connection, reader: &Reader, who: &Pen, key: &str) -> Result
     // the write conditional on the SAME value it decided on, so a writer that narrowed
     // `set_audience` between the two cannot ride a stale authorisation. 0 rows is a REFUSAL,
     // not a quiet "absent": the only `absent` answer is the load miss above.
-    let removed = tx.execute(
+    let removed = conn.execute(
         "DELETE FROM config WHERE key = ?1 AND set_audience = ?2",
         params![key, old.set_audience],
     )?;
@@ -305,35 +246,6 @@ pub fn unset(conn: &Connection, reader: &Reader, who: &Pen, key: &str) -> Result
              authorised this call — re-read it and try again"
         )));
     }
-    // Durable record: config keeps no versions, so this is the only trace of what was removed.
-    // It holds the OLD ACL/owner and a hash of the value — never the value itself.
-    let mut hasher = Sha256::new();
-    hasher.update(old.value.as_bytes());
-    let value_sha256 = format!("{:x}", hasher.finalize());
-    let actor = pen::id(&tx, who)?;
-    // `Item.owner` is the owner NAME; the audit row keeps the referential id so the
-    // record joins back to `pen` instead of holding a name a rename would outlive.
-    let old_owner_id = match &old.owner {
-        Some(name) => pen::id(&tx, name)?,
-        None => None,
-    };
-    tx.execute(
-        "INSERT INTO config_event
-           (key, action, actor, pen_id, old_set_audience, old_read_audience, old_owner,
-            old_updated_at, value_sha256)
-         VALUES (?1, 'unset', ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
-            old.key,
-            who,
-            actor,
-            old.set_audience,
-            old.read_audience,
-            old_owner_id,
-            old.updated_at,
-            value_sha256
-        ],
-    )?;
-    tx.commit()?;
     Ok(Some(old))
 }
 
@@ -369,31 +281,22 @@ pub fn define(conn: &Connection, reader: &Reader, spec: ConfigSpec<'_>) -> Resul
         }
     }
 
-    let actor = spec.who.and_then(|w| pen::id(conn, w).ok().flatten());
-    let mut granted_by = actor;
     if let Some(old) = load(conn, &key)? {
-        let acl_changed = !old.set_audience.same(&set_aud);
-        if acl_changed {
-            guard.authorize_acl_change(conn, &old, spec.who)?;
-        } else {
-            guard.authorize(&old, WriteVerb::Redefine, spec.who)?;
-            granted_by = stored_authority(conn, &key)?.0;
-        }
+        guard.authorize(&old, WriteVerb::Redefine, spec.who)?;
     }
-
+    let owner = spec.who.and_then(|w| pen::id(conn, w).ok().flatten());
     conn.execute(
         "INSERT INTO config
-            (key, value, set_audience, read_audience, owner, updated_at, source, granted_by)
-         VALUES (?1, ?2, ?3, ?4, ?5, datetime('now'), ?6, ?7)
+            (key, value, set_audience, read_audience, owner, updated_at, source)
+         VALUES (?1, ?2, ?3, ?4, ?5, datetime('now'), ?6)
          ON CONFLICT (key) DO UPDATE
             SET value = ?2,
                 set_audience = ?3,
                 read_audience = ?4,
                 owner = ?5,
                 updated_at = datetime('now'),
-                source = ?6,
-                granted_by = ?7",
-        params![key, value, set_aud, read_aud, actor, source, granted_by],
+                source = ?6",
+        params![key, value, set_aud, read_aud, owner, source],
     )?;
     load(conn, &key)?
         .ok_or_else(|| Error::NotFound(format!("config `{key}` vanished while writing it")))

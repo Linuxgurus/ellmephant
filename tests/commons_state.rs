@@ -85,6 +85,13 @@ fn migration_classifies_commons_by_release_receipt_and_reports_counts_and_rule()
         )
         .unwrap();
     }
+    conn.execute(
+        "ALTER TABLE config ADD COLUMN granted_by INTEGER REFERENCES pen(id)",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch(include_str!("../migrations/0044_config_event.sql"))
+        .unwrap();
     conn.pragma_update(None, "user_version", 64).unwrap();
     drop(conn);
 

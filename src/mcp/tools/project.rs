@@ -190,11 +190,9 @@ impl MemoryServer {
                        authority, not editing it. Two rules stop a pen manufacturing reach: every \
                        address named in `set_audience` or `read_audience` must be one the caller can \
                        reach (itself, a pen below it, or anything under the root's break-glass), and \
-                       an EXISTING item may only be redefined by a caller who could already WRITE it \
-                       (its `set_audience`, not its `read_audience` — so a writer can republish a row \
-                       it cannot read; that follows from write implying read), and changing an \
-                       existing item's `set_audience` itself is limited to its grantor, an ancestor \
-                       of that grantor, or root; a value-only redefinition preserves the grantor. \
+                       an EXISTING item may only be redefined by a caller its current `set_audience` \
+                       admits (not its `read_audience` — so a writer can republish a row it cannot \
+                       read; that follows from write implying read). \
                        `subtree:` is the \
                        WIDEST grant this permits: one word hands the right to every descendant. \
                        `set_audience` may NOT be `public` — a value anyone can write is a shared \
@@ -247,7 +245,7 @@ impl MemoryServer {
                        status says `absent`. This is how a mis-typed key is cleaned up and how a \
                        grant is withdrawn by the pen holding its boundary. NO VERSIONS: the value \
                        and its `source` are gone, so the reason is worth having written down \
-                       before this call; the removal leaves a durable config_event row (actor, old ACL and owner, a hash of the value, never the value). An unset RELEASES THE KEY NAME: nothing reserves it, so the next config_define creates a fresh row and owns it, whoever it is. Prefer `config_set` when the policy is right and only the \
+                       before this call. An unset RELEASES THE KEY NAME: nothing reserves it, so the next config_define creates a fresh row and owns it, whoever it is. Prefer `config_set` when the policy is right and only the \
                        value is wrong.",
         annotations(
             title = "Unset config",

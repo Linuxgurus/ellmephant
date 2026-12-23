@@ -65,6 +65,7 @@ fn render(
         .expect("http response"))
 }
 
+#[derive(Clone)]
 pub struct Server(MemoryServer);
 
 impl std::ops::Deref for Server {

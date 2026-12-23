@@ -58,14 +58,6 @@ fn drop_sent_under(conn: &Connection) {
     // 0052 adds `from_record` and its index; older fixtures drop both.
     let _ = conn.execute("DROP INDEX IF EXISTS memory_from_record", []);
     let _ = conn.execute("ALTER TABLE memory DROP COLUMN from_record", []);
-    // 0062 adds recheck_by and edge authorship; older fixtures drop all of them.
-    let _ = conn.execute("DROP INDEX IF EXISTS idx_memory_recheck_by", []);
-    let _ = conn.execute("ALTER TABLE memory DROP COLUMN recheck_by", []);
-    let _ = conn.execute("DROP INDEX IF EXISTS idx_project_recheck_by", []);
-    let _ = conn.execute("ALTER TABLE project DROP COLUMN recheck_by", []);
-    let _ = conn.execute("DROP INDEX IF EXISTS idx_memory_link_rel", []);
-    let _ = conn.execute("ALTER TABLE memory_link DROP COLUMN asserted_by", []);
-    let _ = conn.execute("ALTER TABLE memory_link DROP COLUMN asserted_at", []);
     // 0054-0058 add the short_term family; older fixtures drop the whole
     // family (DROP TABLE takes its triggers and FTS shadow tables with it).
     for table in [
@@ -148,6 +140,25 @@ fn fresh_store_is_at_latest_schema_with_every_object() {
         object_exists(&conn, "index", "idx_link_to"),
         "missing index"
     );
+    assert!(column_exists(&conn, "memory_link", "rel"));
+    assert!(!column_exists(&conn, "memory", "recheck_by"));
+    assert!(!column_exists(&conn, "project", "recheck_by"));
+    for column in ["asserted_by", "asserted_at"] {
+        assert!(
+            !column_exists(&conn, "memory_link", column),
+            "memory_link.{column} should have been dropped by 0068"
+        );
+    }
+    for index in [
+        "idx_memory_recheck_by",
+        "idx_project_recheck_by",
+        "idx_memory_link_rel",
+    ] {
+        assert!(
+            !object_exists(&conn, "index", index),
+            "{index} should have been dropped by 0068"
+        );
+    }
     assert!(paths.db().exists(), "memory.db was not created");
 }
 
@@ -163,6 +174,16 @@ fn a_pre_0066_store_drops_config_granted_by_and_config_event_and_keeps_rows() {
     .unwrap();
     conn.execute_batch(include_str!("../migrations/0044_config_event.sql"))
         .unwrap();
+    conn.execute_batch(
+        "ALTER TABLE memory ADD COLUMN recheck_by TEXT;
+         ALTER TABLE project ADD COLUMN recheck_by TEXT;
+         ALTER TABLE memory_link ADD COLUMN asserted_by TEXT NOT NULL DEFAULT 'anonymous';
+         ALTER TABLE memory_link ADD COLUMN asserted_at TEXT;
+         CREATE INDEX idx_memory_recheck_by ON memory(recheck_by);
+         CREATE INDEX idx_project_recheck_by ON project(recheck_by);
+         CREATE INDEX idx_memory_link_rel ON memory_link(rel);",
+    )
+    .unwrap();
     conn.execute(
         "INSERT INTO config (key, value, set_audience, read_audience, source)
          VALUES ('kept', 'v', 'pen:estate', 'public', 'before 0066')",
@@ -240,6 +261,71 @@ fn migrations_are_idempotent_across_reopen() {
 
     let conn = db::open(&paths).expect("second open");
     assert_eq!(db::migrate::version(&conn).unwrap(), db::migrate::latest());
+    assert_eq!(count(&conn, "SELECT count(*) FROM memory"), 1);
+}
+
+#[test]
+fn a_v65_store_loses_the_consistency_schema_on_open() {
+    let (_dir, paths) = temp_store();
+    {
+        let conn = db::open(&paths).unwrap();
+        conn.execute(
+            "ALTER TABLE config ADD COLUMN granted_by INTEGER REFERENCES pen(id)",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch(include_str!("../migrations/0044_config_event.sql"))
+            .unwrap();
+        conn.execute_batch(
+            "ALTER TABLE memory ADD COLUMN recheck_by TEXT;
+             ALTER TABLE project ADD COLUMN recheck_by TEXT;
+             ALTER TABLE memory_link ADD COLUMN asserted_by TEXT NOT NULL DEFAULT 'anonymous';
+             ALTER TABLE memory_link ADD COLUMN asserted_at TEXT;
+             CREATE INDEX idx_memory_recheck_by ON memory(recheck_by);
+             CREATE INDEX idx_project_recheck_by ON project(recheck_by);
+             CREATE INDEX idx_memory_link_rel ON memory_link(rel);",
+        )
+        .unwrap();
+        insert(&conn, "kept", "Kept", "still here");
+        conn.execute(
+            "INSERT INTO memory_link (from_id, to_key, to_type, rel, asserted_by)
+             SELECT id, 'ghost', 'memory', 'see', 'james' FROM memory WHERE key = 'kept'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE memory SET recheck_by = '2030-01-01' WHERE key = 'kept'",
+            [],
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 65).unwrap();
+    }
+
+    let conn = db::open(&paths).expect("reopen");
+    assert_eq!(db::migrate::version(&conn).unwrap(), db::migrate::latest());
+    assert!(!column_exists(&conn, "memory", "recheck_by"));
+    assert!(!column_exists(&conn, "project", "recheck_by"));
+    for column in ["asserted_by", "asserted_at"] {
+        assert!(
+            !column_exists(&conn, "memory_link", column),
+            "memory_link.{column}"
+        );
+    }
+    for index in [
+        "idx_memory_recheck_by",
+        "idx_project_recheck_by",
+        "idx_memory_link_rel",
+    ] {
+        assert!(!object_exists(&conn, "index", index), "{index}");
+    }
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT count(*) FROM memory_link WHERE to_key = 'ghost' AND rel = 'see'"
+        ),
+        1,
+        "ordinary links survive the upgrade"
+    );
     assert_eq!(count(&conn, "SELECT count(*) FROM memory"), 1);
 }
 
@@ -753,6 +839,16 @@ fn a_v65_store_drops_borrowed_authority_tables_and_borrowed_read_rows() {
     .unwrap();
     conn.execute_batch(include_str!("../migrations/0044_config_event.sql"))
         .unwrap();
+    conn.execute_batch(
+        "ALTER TABLE memory ADD COLUMN recheck_by TEXT;
+         ALTER TABLE project ADD COLUMN recheck_by TEXT;
+         ALTER TABLE memory_link ADD COLUMN asserted_by TEXT NOT NULL DEFAULT 'anonymous';
+         ALTER TABLE memory_link ADD COLUMN asserted_at TEXT;
+         CREATE INDEX idx_memory_recheck_by ON memory(recheck_by);
+         CREATE INDEX idx_project_recheck_by ON project(recheck_by);
+         CREATE INDEX idx_memory_link_rel ON memory_link(rel);",
+    )
+    .unwrap();
     conn.execute_batch(
         "DROP TABLE private_read;
          CREATE TABLE private_read (

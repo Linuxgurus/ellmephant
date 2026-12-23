@@ -124,8 +124,7 @@ pub struct Health {
     pub edges_per_row: Option<f64>,
     pub dangling: i64,
 
-    /// Rows physically present past their deadline: a sweep that is behind. A
-    /// stale row is a work queue, not a fault, so `recheck_by` would not be here.
+    /// Rows physically present past their deadline: a sweep that is behind.
     pub expired_unswept: i64,
 
     pub suppressed: Vec<String>,

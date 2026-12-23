@@ -255,12 +255,10 @@ pub(super) fn stats_text(s: &store::stats::Stats) -> String {
                 0 if s.unattributed_total.is_none() => "0".to_string(),
                 n => match s.unattributed_total {
                     Some(total) => format!(
-                        "{} (no currently existing pen wrote these — no owner, no author; claim them)",
+                        "{} (lost-owner anomalies — owner IS NULL; adopt them)",
                         counted(n, Some(total))
                     ),
-                    None => format!(
-                        "{n} (no currently existing pen wrote these — no owner, no author; claim them)"
-                    ),
+                    None => format!("{n} (lost-owner anomalies — owner IS NULL; adopt them)"),
                 },
             },
         ),

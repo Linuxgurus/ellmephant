@@ -1298,6 +1298,66 @@ fn a_boundary_token_stops_working_once_it_is_stale() {
 }
 
 #[test]
+fn the_commons_sentinel_is_never_a_channel_member() {
+    let (_dir, conn) = store();
+    let kind: String = conn
+        .query_row("SELECT kind FROM pen WHERE name = 'commons'", [], |r| {
+            r.get(0)
+        })
+        .expect("commons pen");
+    assert_eq!(kind, "sentinel");
+
+    let names: Vec<String> = channel::members(&conn, &ChannelKey::new("general").unwrap())
+        .expect("members")
+        .into_iter()
+        .map(|m| m.pen.as_str().to_string())
+        .collect();
+    assert!(
+        !names.iter().any(|n| n == "commons"),
+        "the sentinel is not on an open channel roster: {names:?}"
+    );
+
+    let m = channel::send(
+        &conn,
+        &Pen::new("james").unwrap(),
+        &ChannelKey::new("general").unwrap(),
+        "no sentinel delivery",
+        None,
+    )
+    .expect("send");
+    let delivered_to_commons: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM channel_delivery d JOIN pen p ON p.id = d.pen_id
+              WHERE d.seq = ?1 AND p.name = 'commons'",
+            params![m.seq],
+            |r| r.get(0),
+        )
+        .expect("count");
+    assert_eq!(
+        delivered_to_commons, 0,
+        "open-channel fan-out must not deliver to commons"
+    );
+
+    let err = channel::invite(
+        &conn,
+        &Pen::new("james").unwrap(),
+        &Pen::new("commons").unwrap(),
+        &ChannelKey::new("ops_team").unwrap(),
+    )
+    .expect_err("the sentinel can never be invited");
+    assert!(
+        err.to_string().contains("never be a channel member"),
+        "{err}"
+    );
+    assert!(
+        channel::members(&conn, &ChannelKey::new("ops_team").unwrap())
+            .expect("members")
+            .iter()
+            .all(|m| m.pen != "commons")
+    );
+}
+
+#[test]
 fn a_finger_cannot_be_invited_to_a_channel() {
     let (_dir, conn) = store();
     conn.execute(

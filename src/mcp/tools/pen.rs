@@ -128,7 +128,7 @@ impl MemoryServer {
 
     #[tool(
         name = "who_can",
-        description = "Audit which pens may currently write one memory row: its owner, ancestors, and holders of a live borrowed authority, with frozen pens excluded. Returns `key`, `owner` (or null for the commons), `commons`, and `writers` sorted by name. Read-only.",
+        description = "Audit which pens may currently write one memory row: its owner, ancestors, and holders of a live borrowed authority, with frozen pens excluded. Returns `key`, `owner` (`commons` for a deliberate commons row, null for a lost-owner anomaly), `commons`, and `writers` sorted by name. Read-only.",
         annotations(
             title = "Who can write this row",
             read_only_hint = true,

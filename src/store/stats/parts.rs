@@ -192,11 +192,11 @@ pub(super) fn attribution(conn: &Connection, sides: &Sides) -> Result<Attributio
     sides.query_row(
         conn,
         "SELECT \
-            coalesce(sum(CASE WHEN lower(trim(asserted_by)) NOT IN ('', 'anonymous') THEN 1 ELSE 0 END), 0), \
-            coalesce(sum(CASE WHEN {vis} AND lower(trim(asserted_by)) NOT IN ('', 'anonymous') THEN 1 ELSE 0 END), 0), \
-            coalesce(sum(CASE WHEN lower(trim(asserted_by)) IN ('', 'anonymous') THEN 1 ELSE 0 END), 0), \
-            coalesce(sum(CASE WHEN {vis} AND lower(trim(asserted_by)) IN ('', 'anonymous') THEN 1 ELSE 0 END), 0) \
-           FROM memory WHERE owner IS NULL AND {all}",
+            coalesce(sum(CASE WHEN owner = (SELECT id FROM pen WHERE lower(name) = 'commons') THEN 1 ELSE 0 END), 0), \
+            coalesce(sum(CASE WHEN {vis} AND owner = (SELECT id FROM pen WHERE lower(name) = 'commons') THEN 1 ELSE 0 END), 0), \
+            coalesce(sum(CASE WHEN owner IS NULL THEN 1 ELSE 0 END), 0), \
+            coalesce(sum(CASE WHEN {vis} AND owner IS NULL THEN 1 ELSE 0 END), 0) \
+           FROM memory WHERE {all}",
         &[],
         |r| {
             Ok(Attribution {

@@ -118,7 +118,7 @@ fn who_can_lists_the_writers_the_tree_grants() {
     .unwrap();
     let facts = store::who_can(&conn, &reader, &Key::new("stets-note").unwrap()).unwrap();
     assert!(facts.commons);
-    assert_eq!(facts.owner, None);
+    assert_eq!(facts.owner.as_deref(), Some("commons"));
     assert!(facts.writers.iter().any(|p| p == "cline"));
 
     let err = store::who_can(&conn, &reader, &Key::new("missing").unwrap()).unwrap_err();

@@ -53,6 +53,12 @@ fn authorize_freeze(conn: &Connection, target: &Pen, caller: &Pen) -> Result<i64
     let target_id = pen::require(conn, target)?;
     let caller_id = pen::require(conn, caller)?;
     let row = pen::by_id(conn, target_id)?;
+    if row.name.is(pen::COMMONS) {
+        return Err(Error::Invalid(format!(
+            "`{}` is the commons sentinel and cannot be frozen",
+            row.name
+        )));
+    }
     if row.ceased.is_some() {
         return Err(Error::Invalid(format!(
             "{target} has been retired: a ceased pen is not frozen or unfrozen"
@@ -115,6 +121,7 @@ pub fn who_can(conn: &Connection, reader: &Reader, key: &Key) -> Result<WhoCan> 
     if !reader.sees(&audience) {
         return Err(Error::NotFound(key.to_string()));
     }
+    let commons_id = pen::commons_id(conn)?;
     let owner = match owner_id {
         Some(id) => pen::PenTree::new(conn).name_of(id)?,
         None => None,
@@ -127,6 +134,9 @@ pub fn who_can(conn: &Connection, reader: &Reader, key: &Key) -> Result<WhoCan> 
     let mut writers = Vec::new();
     for name in names {
         let candidate = Pen::new(&name)?;
+        if candidate.is(pen::COMMONS) {
+            continue;
+        }
         if may_write(conn, key, Some(&candidate)).is_ok() {
             writers.push(candidate);
         }
@@ -134,7 +144,7 @@ pub fn who_can(conn: &Connection, reader: &Reader, key: &Key) -> Result<WhoCan> 
     Ok(WhoCan {
         key: key.clone(),
         owner,
-        commons: owner_id.is_none(),
+        commons: owner_id.is_some() && owner_id == commons_id,
         writers,
     })
 }

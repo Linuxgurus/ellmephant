@@ -82,8 +82,8 @@ pub fn invite(conn: &Connection, actor: &Pen, pen: &Pen, channel: &ChannelKey) -
     )?;
     if kind != "self" || name.eq_ignore_ascii_case("estate") {
         return Err(Error::Invalid(format!(
-            "refused: `{pen}` can never be a channel member — a finger is a mechanism and `estate` \
-             has no entity behind it"
+            "refused: `{pen}` can never be a channel member — a finger or sentinel is a mechanism \
+             and `estate` has no entity behind it"
         )));
     }
     let ch = channel_row(conn, channel)?;

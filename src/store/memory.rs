@@ -40,7 +40,7 @@ pub fn unowned(conn: &Connection, reader: &audience::Reader, limit: i64) -> Resu
         {
             "unrecorded"
         } else {
-            "disclaimed"
+            "lost-owner"
         };
         Ok(Unowned {
             key: r.get(0)?,

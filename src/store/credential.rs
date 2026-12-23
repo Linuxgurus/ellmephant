@@ -34,6 +34,12 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 }
 
 fn refuse_root(stored: &str, parent: Option<i64>) -> Result<()> {
+    if stored.eq_ignore_ascii_case(pen::COMMONS) {
+        return Err(Error::Invalid(format!(
+            "{stored} is the commons sentinel and cannot hold a credential: it owns deliberate \
+             commons rows and never acts"
+        )));
+    }
     if parent.is_none() {
         return Err(Error::Invalid(format!(
             "{stored} is a root pen and cannot hold a credential: a root's standing changes by \
@@ -210,6 +216,10 @@ fn import_pair(tx: &Connection, pair: &str, tally: &mut ImportTally) -> Result<(
 /// predates the pen tree. `None` means this name cannot be credentialed safely.
 fn resolve_import_pen(tx: &Connection, name: &str) -> Result<Option<i64>> {
     let pen_name = Pen::new(name)?;
+    if pen_name.is(pen::COMMONS) {
+        tracing::warn!(name = %name, "identities: the commons sentinel cannot hold a credential; skipped");
+        return Ok(None);
+    }
     if let Err(e) = pen_name.ensure_ascii() {
         tracing::warn!(name = %name, error = %e, "identities: pen name is not ASCII; credential skipped");
         return Ok(None);

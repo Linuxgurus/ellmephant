@@ -83,7 +83,11 @@ fn disclaim_makes_a_row_commons_and_says_so() {
     .expect("disclaim");
 
     let mem = store::get(&conn, "released").unwrap().unwrap();
-    assert_eq!(mem.owner, None, "nobody is answerable now");
+    assert_eq!(
+        mem.owner.as_deref(),
+        Some("commons"),
+        "the commons sentinel answers for it"
+    );
     assert_eq!(
         mem.audience, "public",
         "a disclaimed row is public: protected/private do not apply to the commons"
@@ -227,7 +231,11 @@ fn disclaim_on_retirement_publishes_private_rows() {
     .expect("retire");
 
     let mem = store::get(&conn, "secret-work").unwrap().unwrap();
-    assert_eq!(mem.owner, None, "the commons: nobody is answerable");
+    assert_eq!(
+        mem.owner.as_deref(),
+        Some("commons"),
+        "the commons sentinel answers for it"
+    );
     assert_eq!(
         mem.audience, "public",
         "a disclaimed private row is published"
@@ -402,7 +410,7 @@ fn retirement_memorializes_or_forgets_versions_by_policy() {
         versions("kept-work") > 0,
         "Memorialize keeps the version trail"
     );
-    assert_eq!(owner(&conn, "kept-work"), None);
+    assert_eq!(owner(&conn, "kept-work").as_deref(), Some("commons"));
     assert_eq!(versions("lost-work"), 0, "Forget erases the version trail");
     assert_eq!(
         owner(&conn, "lost-work").as_deref(),
@@ -433,7 +441,7 @@ fn an_ancestor_may_disclaim_across_generations() {
         false,
     )
     .expect("an ancestor may disclaim a descendant's row");
-    assert_eq!(owner(&conn, "deep-work"), None);
+    assert_eq!(owner(&conn, "deep-work").as_deref(), Some("commons"));
 }
 
 #[test]
@@ -662,9 +670,9 @@ fn the_commons_belongs_to_every_pen() {
         "nobody owns the commons, so anyone may write it: {err}"
     );
     assert_eq!(
-        owner(&conn, "everyones"),
-        None,
-        "and nobody becomes answerable by writing"
+        owner(&conn, "everyones").as_deref(),
+        Some("commons"),
+        "and writing does not make a pen answerable for the commons"
     );
 }
 
@@ -827,18 +835,21 @@ fn the_ownerless_rows_can_be_listed_not_only_counted() {
         [],
     )
     .unwrap();
+    conn.execute(
+        "INSERT INTO memory (key, title, body, created, updated, asserted_by, audience)
+         VALUES ('named-lost', 't', 'b', datetime('now'), datetime('now'), 'stet', 'pen:stet')",
+        [],
+    )
+    .unwrap();
 
     let rows = store::unowned(&conn, &store::audience::Reader::everything(), 50).expect("list");
     assert_eq!(rows.len(), 2);
     let by_key: std::collections::HashMap<_, _> =
         rows.iter().map(|r| (r.key.as_str(), r)).collect();
-
-    let released = by_key["released"];
-    assert_eq!(
-        released.why, "disclaimed",
-        "released by a pen, author still named"
+    assert!(
+        !by_key.contains_key("released"),
+        "a deliberate commons row is owned by the commons sentinel, not an anomaly"
     );
-    assert_eq!(released.asserted_by, "stet");
 
     let unwitnessed = by_key["unwitnessed"];
     assert_eq!(
@@ -846,6 +857,10 @@ fn the_ownerless_rows_can_be_listed_not_only_counted() {
         "no currently existing pen wrote it"
     );
     assert_eq!(unwitnessed.asserted_by, "anonymous");
+
+    let lost = by_key["named-lost"];
+    assert_eq!(lost.why, "lost-owner", "an author is named, owner lost");
+    assert_eq!(lost.asserted_by, "stet");
 
     assert!(
         rows.iter()
@@ -877,12 +892,12 @@ fn the_unowned_listing_obeys_the_audience_tier() {
     let anon = store::unowned(&conn, &store::audience::Reader::anonymous(), 50).expect("list");
     let keys: Vec<&str> = anon.iter().map(|r| r.key.as_str()).collect();
     assert!(
-        keys.contains(&"released"),
-        "the commons is anybody's: {keys:?}"
+        !keys.contains(&"released"),
+        "a commons row is not a lost-owner anomaly: {keys:?}"
     );
     assert!(
         !keys.contains(&"secret"),
-        "a private row's ADDRESS is not the commons: {keys:?}"
+        "a private row's ADDRESS is not visible to anon: {keys:?}"
     );
 
     let owner = store::unowned(
@@ -893,6 +908,10 @@ fn the_unowned_listing_obeys_the_audience_tier() {
     .expect("list");
     let keys: Vec<&str> = owner.iter().map(|r| r.key.as_str()).collect();
     assert!(keys.contains(&"secret"), "its own pen may see it: {keys:?}");
+    assert!(
+        !keys.contains(&"released"),
+        "the commons is not lost: {keys:?}"
+    );
 }
 
 #[test]
@@ -1374,6 +1393,7 @@ fn deeper_tree(conn: &rusqlite::Connection) {
     conn.execute_batch(
         "DELETE FROM pen;
          INSERT INTO pen (name, kind) VALUES ('estate', 'self');
+         INSERT INTO pen (name, kind, parent_id) VALUES ('commons', 'self', (SELECT id FROM pen WHERE name='estate'));
          INSERT INTO pen (name, kind, parent_id) VALUES ('james', 'self', (SELECT id FROM pen WHERE name='estate'));
          INSERT INTO pen (name, kind, parent_id) VALUES ('stet', 'self', (SELECT id FROM pen WHERE name='james'));
          INSERT INTO pen (name, kind, parent_id) VALUES ('cline', 'self', (SELECT id FROM pen WHERE name='james'));
@@ -1572,7 +1592,11 @@ fn an_ancestor_writes_a_descendants_row_and_the_attribution_says_so() {
 #[test]
 fn the_tree_attaches_from_configuration_and_becomes_one_root() {
     let (_dir, conn) = subtree();
-    conn.execute("UPDATE pen SET parent_id = NULL", []).unwrap();
+    conn.execute(
+        "UPDATE pen SET parent_id = NULL WHERE lower(name) <> 'commons'",
+        [],
+    )
+    .unwrap();
     let roots = |c: &rusqlite::Connection| -> i64 {
         c.query_row(
             "SELECT count(*) FROM pen WHERE parent_id IS NULL",
@@ -1628,7 +1652,11 @@ fn the_tree_attaches_from_configuration_and_becomes_one_root() {
 #[test]
 fn a_bad_edge_is_refused_by_name_and_the_rest_apply() {
     let (_dir, conn) = subtree();
-    conn.execute("UPDATE pen SET parent_id = NULL", []).unwrap();
+    conn.execute(
+        "UPDATE pen SET parent_id = NULL WHERE lower(name) <> 'commons'",
+        [],
+    )
+    .unwrap();
 
     store::set_parent(
         &conn,
@@ -1719,7 +1747,11 @@ fn a_seed_never_overwrites_what_the_table_already_says() {
 #[test]
 fn a_seed_attaches_a_bare_pen_and_agrees_when_repeated() {
     let (_dir, conn) = subtree();
-    conn.execute("UPDATE pen SET parent_id = NULL", []).unwrap();
+    conn.execute(
+        "UPDATE pen SET parent_id = NULL WHERE lower(name) <> 'commons'",
+        [],
+    )
+    .unwrap();
     assert_eq!(
         store::seed_parent(
             &conn,

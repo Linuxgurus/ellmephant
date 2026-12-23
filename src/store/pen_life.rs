@@ -69,8 +69,6 @@ fn move_owner(
     log_pen_event(conn, key, action, Some(pen_id), from, Some(to), detail)
 }
 
-/// The one place a row is released to the commons (owner cleared, audience public) and the
-/// release is entered in the pen ledger.
 fn release_row(
     conn: &Connection,
     key: &str,
@@ -79,14 +77,28 @@ fn release_row(
     from: Option<i64>,
     detail: &str,
 ) -> Result<()> {
+    let commons = pen::commons_id(conn)?.ok_or_else(|| {
+        Error::Invalid(format!(
+            "no `{}` pen: the store has no commons owner",
+            pen::COMMONS
+        ))
+    })?;
     let n = conn.execute(
-        "UPDATE memory SET owner = NULL, audience = ?2 WHERE key = ?1",
-        params![key, audience::PUBLIC],
+        "UPDATE memory SET owner = ?2, audience = ?3 WHERE key = ?1",
+        params![key, commons, audience::PUBLIC],
     )?;
     if n == 0 {
         return Err(Error::NotFound(key.to_string()));
     }
-    log_pen_event(conn, key, action, Some(pen_id), from, None, Some(detail))
+    log_pen_event(
+        conn,
+        key,
+        action,
+        Some(pen_id),
+        from,
+        Some(commons),
+        Some(detail),
+    )
 }
 
 pub fn adopt(conn: &Connection, key: &Key, pen: &Pen, force: bool) -> Result<()> {
@@ -118,7 +130,9 @@ pub fn assign(conn: &Connection, key: &Key, actor: &Pen, to: &Pen, force: bool) 
         )));
     }
     let from = row_owner(conn, key)?;
-    if let Some(owner_id) = from {
+    let commons = pen::commons_id(conn)?;
+    let owned = from.filter(|id| Some(*id) != commons);
+    if let Some(owner_id) = owned {
         if owner_id == to_id {
             return Ok(());
         }
@@ -145,7 +159,9 @@ pub fn disclaim(conn: &Connection, key: &Key, pen: &Pen, publish: bool) -> Resul
     let who = pen::id(conn, pen)?.ok_or_else(|| Error::Invalid(format!("no pen named {pen}")))?;
     let owner_id = row_owner(conn, key)?;
     let tree = pen::PenTree::new(conn);
+    let commons = pen::commons_id(conn)?;
     let allowed = match owner_id {
+        Some(id) if Some(id) == commons => true,
         Some(id) => who == id || tree.is_below(who, id)?,
         None => true,
     };
@@ -368,6 +384,11 @@ pub fn mint(conn: &Connection, caller: &Pen, name: &Pen, kind: &str) -> Result<M
             "`{name}` is reserved: it means NO currently existing pen, so it can never be one"
         )));
     }
+    if name.is(pen::COMMONS) {
+        return Err(Error::Invalid(format!(
+            "`{name}` is reserved: it owns deliberate commons rows and can never be a pen"
+        )));
+    }
     if let Some(existing) = pen::find(conn, name)? {
         if let Some(at) = existing.ceased {
             return Err(Error::Invalid(format!(
@@ -579,10 +600,16 @@ fn authorize_retire(conn: &Connection, pen: &Pen, caller: &Pen) -> Result<Retire
         pen::id(conn, caller)?.ok_or_else(|| Error::Invalid(format!("no pen named {caller}")))?;
     let pen::Row {
         id,
+        name: stored,
         parent: parent_id,
         ceased: ceased_at,
         ..
     } = pen::row(conn, pen)?;
+    if stored.is(pen::COMMONS) {
+        return Err(Error::Invalid(format!(
+            "`{stored}` is the commons sentinel and is not retirable"
+        )));
+    }
     if ceased_at.is_some() {
         return Err(Error::Invalid(format!("{pen} is already retired")));
     }

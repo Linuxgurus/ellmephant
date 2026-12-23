@@ -115,6 +115,9 @@ pub(in crate::store) fn may_read_audience(
     Ok(reader.sees(audience))
 }
 
+pub const COMMONS_WRITE_RULE: &str =
+    "a commons row is deliberately writable by every pen, independent of visibility";
+
 pub(in crate::store) fn may_write(
     conn: &Connection,
     key: &str,
@@ -133,23 +136,21 @@ pub(in crate::store) fn may_write(
     let Some((owner, audience)) = row else {
         return Ok(());
     };
-    let Some(caller) = caller else {
-        return if owner.is_none() {
-            Ok(())
-        } else {
-            Err(Error::Invalid(format!(
-                "{key} has an owner; a write must name the pen doing it"
-            )))
-        };
-    };
+    let commons = super::pen::commons_id(conn)?;
+    if owner.is_some() && owner == commons {
+        return Ok(());
+    }
     let Some(owner_id) = owner else {
-        return if may_read_audience(conn, caller, &audience)? {
-            Ok(())
-        } else {
-            Err(Error::Forbidden(format!(
-                "{caller} may not write {key}: its audience does not include you"
-            )))
-        };
+        return Err(Error::Forbidden(format!(
+            "{key} has no owner: a lost-owner row is an anomaly and is not writable by any pen \
+             until it is adopted; a commons row is owned by `{}`",
+            super::pen::COMMONS
+        )));
+    };
+    let Some(caller) = caller else {
+        return Err(Error::Invalid(format!(
+            "{key} has an owner; a write must name the pen doing it"
+        )));
     };
     let caller_exact =
         pen::id(conn, caller)?.ok_or_else(|| Error::Invalid(format!("no pen named {caller}")))?;
@@ -619,6 +620,15 @@ fn update_row(tx: &Connection, id: i64, mem: &Memory, audience: &str) -> Result<
 }
 
 fn insert_row(tx: &Connection, key: &str, mem: &Memory, audience: &str) -> Result<i64> {
+    let owner = match mem.asserted_by.as_ref() {
+        Some(name) => ensure_pen(tx, name)?,
+        None => pen::commons_id(tx)?.ok_or_else(|| {
+            Error::Invalid(format!(
+                "no `{}` pen: the store has no commons owner to assign",
+                pen::COMMONS
+            ))
+        })?,
+    };
     tx.execute(
         "INSERT INTO memory (key, title, body, tags, source, created, updated, asserted_by, origin, audience,
                             edited_by, owner, keep_until, from_record, recheck_by)
@@ -639,10 +649,7 @@ fn insert_row(tx: &Connection, key: &str, mem: &Memory, audience: &str) -> Resul
             mem.origin,
             audience,
             mem.edited_by,
-            match mem.asserted_by.as_ref() {
-                Some(name) => Some(ensure_pen(tx, name)?),
-                None => None,
-            },
+            owner,
             mem.keep_until,
             mem.from_record,
             mem.recheck_by

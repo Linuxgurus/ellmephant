@@ -116,9 +116,9 @@ fn print_weights(spec: &model::Spec) -> Result<()> {
 fn print_index_health(conn: &Connection) -> Result<()> {
     let memories: i64 = conn.query_row("SELECT count(*) FROM memory", [], |r| r.get(0))?;
     let (commons, unattributed): (i64, i64) = conn.query_row(
-        "SELECT sum(CASE WHEN lower(trim(asserted_by)) NOT IN ('', 'anonymous') THEN 1 ELSE 0 END),
-                sum(CASE WHEN lower(trim(asserted_by)) IN ('', 'anonymous') THEN 1 ELSE 0 END)
-           FROM memory WHERE owner IS NULL",
+        "SELECT sum(CASE WHEN owner = (SELECT id FROM pen WHERE lower(name) = 'commons') THEN 1 ELSE 0 END),
+                sum(CASE WHEN owner IS NULL THEN 1 ELSE 0 END)
+           FROM memory",
         [],
         |r| {
             Ok((
@@ -127,10 +127,10 @@ fn print_index_health(conn: &Connection) -> Result<()> {
             ))
         },
     )?;
-    println!("  commons        {commons} row(s) released to nobody, author still named");
     println!(
-        "  unattributed   {unattributed} row(s) no currently existing pen wrote — no owner, no author; claim them"
+        "  commons        {commons} row(s) owned by the commons sentinel — deliberately writable by every pen"
     );
+    println!("  lost-owner     {unattributed} row(s) with NULL owner — an anomaly; adopt them");
     let dim = index::vec::stored_dim(conn)?;
     let vectors = match dim {
         Some(_) => index::vec::count(conn)?,

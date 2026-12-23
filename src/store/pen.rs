@@ -13,6 +13,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::error::{Error, Result};
 use crate::names::Pen;
 
+pub const COMMONS: &str = "commons";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub id: i64,
@@ -74,6 +76,10 @@ pub fn id(conn: &Connection, name: &Pen) -> Result<Option<i64>> {
 /// The exact row named; a missing pen is an error naming it.
 pub fn require(conn: &Connection, name: &Pen) -> Result<i64> {
     id(conn, name)?.ok_or_else(|| Error::Invalid(format!("no pen named {name}")))
+}
+
+pub fn commons_id(conn: &Connection) -> Result<Option<i64>> {
+    id(conn, &Pen::new(COMMONS)?)
 }
 
 /// The pen that ANSWERS for `name`: a finger's parent, or the pen itself. `None` when no name was

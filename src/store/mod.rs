@@ -66,7 +66,7 @@ pub use pen_life::{
     ensure_name_uniqueness, may_act_as, mint, pen_events, retire, retire_preview, transfer, whois,
 };
 pub use telemetry::{UsefulSweep, record_useful, record_useful_many, record_visit};
-pub use write::{MAX_BODY_CHARS, PROTECTED, add, live_version, merge};
+pub use write::{COMMONS_WRITE_RULE, MAX_BODY_CHARS, PROTECTED, add, live_version, merge};
 
 pub(in crate::store) use write::{
     guard_protected, guard_protected_lease, may_read_audience, may_write, write_links,

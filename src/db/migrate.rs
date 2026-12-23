@@ -323,7 +323,14 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0064_pen_authority.sql"),
         "pen freeze and declared external identities (#109/#131)",
     ),
+    (
+        65,
+        include_str!("../../migrations/0065_commons_state.sql"),
+        "commons state (#196): a NULL-owner row is commons only with a recorded release receipt; every other NULL-owner row is lost and reported by count and rule",
+    ),
 ];
+
+pub const COMMONS_REPORT: &str = "migration.0065.commons_state";
 
 /// The SQL a new store will run is checked in twice: once as the file `include_str!` reads, and
 /// once as a digest in this manifest. `verify_manifest` compares them, so an edit to an
@@ -443,6 +450,11 @@ pub fn run_with(conn: &Connection, allow_ahead: bool) -> Result<()> {
         tx.execute_batch(sql)?;
         tx.pragma_update(None, "user_version", version)?;
         tx.commit()?;
+        if *version == 65
+            && let Ok(Some(report)) = crate::db::meta::get(conn, COMMONS_REPORT)
+        {
+            tracing::info!(report = %report, "migration 0065 commons state report");
+        }
         current = *version;
     }
     Ok(())

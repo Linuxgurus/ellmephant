@@ -27,3 +27,8 @@ rebuild_max_documents = 2000
 
 # Proceed with a rebuild that exceeds the ceiling above, deliberately. Config, never a caller.
 rebuild_allow_over_budget = false
+
+# How many memory versions each key keeps. Older versions are swept on open and hourly, and their
+# history word-index rows are removed with them; `memory_history`, `memory_diff` and
+# `memory_history_search` see the retained window. Minimum 1; the newest version is always kept.
+history_keep = 3

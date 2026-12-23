@@ -30,6 +30,7 @@ pub fn serve(
     );
     let encode_interval = std::time::Duration::from_millis(cfg.encode_interval_ms);
     let expiry_paths = paths.clone();
+    let history_keep = cfg.history_keep;
     let server = MemoryServer::with_watch(
         Arc::new(Mutex::new(Session::open(paths, cfg, spec)?)),
         watch,
@@ -38,7 +39,7 @@ pub fn serve(
     let _worker = server.spawn_encode_worker(encode_interval);
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async move {
-        spawn_expirer(expiry_paths);
+        spawn_expirer(expiry_paths, history_keep);
         match transport {
             Transport::Stdio => {
                 let running = server
@@ -394,20 +395,28 @@ fn spawn_snapshotter(paths: crate::config::Paths) {
 
 /// On start and hourly: reclaim what the read filter already hides. A deadline
 /// is not a command, so no pen needs to be present for it to be kept.
-fn spawn_expirer(paths: crate::config::Paths) {
+fn spawn_expirer(paths: crate::config::Paths, history_keep: usize) {
     tokio::spawn(async move {
         let mut every = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
         loop {
             every.tick().await;
             let root = paths.clone();
-            let done = tokio::task::spawn_blocking(move || -> crate::error::Result<usize> {
+            let done = tokio::task::spawn_blocking(move || {
                 let conn = crate::db::open(&root)?;
-                crate::store::expire::sweep(&conn)
+                let removed = crate::store::expire::sweep(&conn)?;
+                let retention = crate::store::version::sweep(&conn, history_keep)?;
+                Ok::<_, crate::error::Error>((removed, retention))
             })
             .await;
             match done {
-                Ok(Ok(0)) => {}
-                Ok(Ok(removed)) => tracing::info!(removed, "expired memories swept"),
+                Ok(Ok((0, retention))) if retention.versions_erased == 0 => {}
+                Ok(Ok((removed, retention))) => tracing::info!(
+                    removed,
+                    kept = retention.keep,
+                    versions = retention.versions_erased,
+                    keys = retention.keys_pruned,
+                    "expiry and history swept"
+                ),
                 Ok(Err(err)) => tracing::warn!(error = %err, "expiry sweep failed"),
                 Err(err) => tracing::warn!(error = %err, "expiry sweep task failed"),
             }

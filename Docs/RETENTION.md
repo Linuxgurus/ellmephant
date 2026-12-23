@@ -211,3 +211,17 @@ description, as the contrast):
 - A row that must go **now** already has a path: `memory_delete` then `memory_history_erase` (or
   `retire` with `rows: delete, history: purge`). `keep_until` adds only the unattended future, not
   a new authority.
+
+
+## Version history retention (#449)
+
+`memory_version` and its word index (`history_fts`) are bounded by a keep-N policy per key:
+`history_keep` in `config.toml` (default 3; minimum 1). The sweep runs on open, hourly alongside
+`keep_until`, and via `ellmephant history prune [--keep N]`; it deletes older snapshots and their
+`history_fts` rows, then runs FTS5 `optimize` to compact the index. The newest N snapshots stay
+addressable to `memory_history`, `memory_get version=N`, `memory_diff` and
+`memory_history_search`. An orphaned key (memory row gone) keeps its newest snapshot, which is the
+only copy of its last state. `memory_stats`, `memory_health` and the `/health` probe report the
+retained version rows/bytes (and `memory_stats`/`doctor` also report the `history_fts` mirror).
+Manual `memory_history_erase keep=N` remains available and still enforces per-row ownership and
+protected leases; the configured sweep is a store-housekeeping policy, not a pen write.

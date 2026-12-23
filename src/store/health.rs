@@ -111,6 +111,8 @@ pub struct Health {
     pub versions_per_row_median: Option<f64>,
     pub outbound_link_pct: Option<f64>,
     pub shape_definition: &'static str,
+    pub versions: i64,
+    pub version_bytes: i64,
     pub versions_7d: WeeklyVersions,
     pub weekly_definition: &'static str,
 
@@ -176,6 +178,8 @@ pub fn compute_seen(conn: &Connection, reader: &Reader) -> Result<Health> {
         versions_per_row_mean: shape.versions_mean,
         versions_per_row_median: shape.versions_median,
         outbound_link_pct: shape.outbound_link_pct,
+        versions: s.versions,
+        version_bytes: s.version_bytes,
         shape_definition: SHAPE_DEFINITION,
         versions_7d,
         weekly_definition: WEEKLY_DEFINITION,

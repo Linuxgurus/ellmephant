@@ -171,10 +171,12 @@ fn print_index_health(conn: &Connection) -> Result<()> {
     let project_rot = project::dangling(conn)?.len();
     println!("  projects       {projects} project(s), {project_rot} dangling preload key(s)");
     let (versions, version_bytes) = version::count(conn)?;
+    let (fts_rows, fts_bytes) = version::fts_count(conn)?;
     let version_orphans = version::index(conn)?.iter().filter(|i| i.orphan).count();
     println!(
-        "  versions       {versions} row(s), {}, {version_orphans} of a deleted key",
-        human_bytes(version_bytes as u64)
+        "  versions       {versions} row(s), {}, {version_orphans} of a deleted key; word index {fts_rows} row(s), {}",
+        human_bytes(version_bytes as u64),
+        human_bytes(fts_bytes as u64)
     );
     println!(
         "  vectors        {} row(s) without a vector",

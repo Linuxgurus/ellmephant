@@ -75,6 +75,11 @@ pub enum Command {
     /// Purge every memory past its `keep_until`: no version, no tombstone. The read
     /// filter already hides them; this reclaims the space.
     Expire,
+    /// Version retention: prune old history to the keep-N policy and compact its word index.
+    History {
+        #[command(subcommand)]
+        command: HistoryCommand,
+    },
     /// The PROVISIONING door: attach | mint | tree. Standing, on purpose.
     Pen {
         #[command(subcommand)]
@@ -84,6 +89,17 @@ pub enum Command {
     Model {
         #[command(subcommand)]
         command: ModelCommand,
+    },
+}
+
+/// `ellmephant history …` — retention over the version table and its word index.
+#[derive(Debug, Subcommand)]
+pub enum HistoryCommand {
+    /// Keep the newest N versions per key (default: config `history_keep`) and compact the index.
+    Prune {
+        /// Override the configured keep-N for this sweep.
+        #[arg(long, value_name = "N")]
+        keep: Option<usize>,
     },
 }
 
@@ -258,6 +274,26 @@ pub fn run(cli: Cli) -> Result<()> {
             println!("expired {removed} memory(ies)");
             Ok(())
         }
+        Command::History { command } => match command {
+            HistoryCommand::Prune { keep } => {
+                let keep = keep.unwrap_or(cfg.history_keep);
+                let before = crate::db::open_read_only(&paths)
+                    .ok()
+                    .and_then(|c| crate::store::version::count(&c).ok())
+                    .map(|(rows, _)| rows)
+                    .unwrap_or(0);
+                cfg.history_keep = keep;
+                let conn = crate::db::open_with(&paths, &cfg)?;
+                let (remaining, _) = crate::store::version::count(&conn)?;
+                println!(
+                    "kept newest {} version(s) per key; erased {} version(s); {} remain",
+                    keep,
+                    (before - remaining).max(0),
+                    remaining
+                );
+                Ok(())
+            }
+        },
         Command::Pen { command } => match command {
             PenCommand::Attach { edges } => pen::attach(&paths, &cfg, &edges),
             PenCommand::Mint { name, parent, kind } => {

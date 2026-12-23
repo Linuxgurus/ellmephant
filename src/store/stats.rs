@@ -155,6 +155,8 @@ pub struct Stats {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version_bytes_total: Option<i64>,
     pub version_orphans: i64,
+    pub version_fts_rows: i64,
+    pub version_fts_bytes: i64,
     pub expiring_7d: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expiring_7d_total: Option<i64>,
@@ -353,6 +355,8 @@ pub fn compute_with(conn: &Connection, reader: &Reader, with_tags: bool) -> Resu
         version_bytes: versions.bytes,
         version_bytes_total: diff(versions.bytes, versions.bytes_total),
         version_orphans: versions.orphans,
+        version_fts_rows: versions.fts_rows,
+        version_fts_bytes: versions.fts_bytes,
         expiring_7d,
         expiring_7d_total: diff(expiring_7d, expiring_7d_total),
         expired_unswept,
@@ -458,6 +462,8 @@ mod tests {
             version_bytes: 0,
             version_bytes_total: None,
             version_orphans: 0,
+            version_fts_rows: 0,
+            version_fts_bytes: 0,
             expiring_7d: 0,
             expiring_7d_total: None,
             expired_unswept: 0,

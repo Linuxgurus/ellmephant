@@ -129,6 +129,8 @@ pub(crate) struct HealthReport {
     pub(crate) links: i64,
     pub(crate) links_dangling: usize,
     pub(crate) tags: usize,
+    pub(crate) versions: i64,
+    pub(crate) version_bytes: i64,
     pub(crate) projects: i64,
     pub(crate) projects_dangling: usize,
     pub(crate) writer: String,
@@ -159,6 +161,8 @@ impl HealthReport {
             links: 0,
             links_dangling: 0,
             tags: 0,
+            versions: 0,
+            version_bytes: 0,
             projects: 0,
             projects_dangling: 0,
             writer: "free".to_string(),
@@ -194,6 +198,10 @@ impl HealthReport {
             "links", self.links, self.links_dangling
         ));
         out.push_str(&format!("  {:<12}{} tag(s)\n", "tags", self.tags));
+        out.push_str(&format!(
+            "  {:<12}{} row(s), {} bytes\n",
+            "versions", self.versions, self.version_bytes
+        ));
         out.push_str(&format!(
             "  {:<12}{} project(s), {} dangling preload key(s)\n",
             "projects", self.projects, self.projects_dangling
@@ -250,6 +258,8 @@ impl HealthReport {
             "links": self.links,
             "links_dangling": self.links_dangling,
             "tags": self.tags,
+            "versions": self.versions,
+            "version_bytes": self.version_bytes,
             "projects": self.projects,
             "projects_dangling": self.projects_dangling,
             "writer": self.writer,
@@ -278,6 +288,8 @@ pub(crate) fn probe(paths: &Paths, watch: &LockWatch, started: Instant) -> Healt
         links: 0,
         links_dangling: 0,
         tags: 0,
+        versions: 0,
+        version_bytes: 0,
         projects: 0,
         projects_dangling: 0,
         writer: watch.witness(),
@@ -335,6 +347,9 @@ fn read_store(paths: &Paths, report: &mut HealthReport) -> crate::error::Result<
     let reader = crate::store::audience::Reader::maintenance();
     report.links_dangling = links::dangling(&conn, &reader)?.len();
     report.tags = tags::list(&conn, &reader)?.len();
+    let (versions, version_bytes) = crate::store::version::count(&conn)?;
+    report.versions = versions;
+    report.version_bytes = version_bytes;
     report.projects = project::count(&conn)?;
     report.projects_dangling = project::dangling(&conn)?.len();
     if report.schema >= encode::SCHEMA {

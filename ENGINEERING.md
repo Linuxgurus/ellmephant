@@ -209,6 +209,7 @@ is rebuildable.
   Claim under a short lock, embed with the lock held nowhere, settle under a second short lock, sleep,
   repeat. It is why a write returns in milliseconds and why a rebuild cannot stall one.
 - `rename` runs in one transaction and refuses to clobber an existing key.
+- **Version retention** is a deliberate keep-N policy: `history_keep` (in `config.toml`, default 3) bounds `memory_version` per key. The sweep runs on open, hourly with the expiry sweep, and through `ellmephant history prune [--keep N]`; it removes retired rows from `history_fts` and compacts that index (`optimize`). `memory_history`, `memory_diff` and `memory_history_search` read the retained window; `memory_stats`/`memory_health`/`doctor` report retained version rows, bytes and word-index rows/bytes. Each key always keeps at least its newest snapshot (the only copy after a delete); the manual `memory_history_erase keep=N` path still enforces per-row write authority and protected leases.
 
 ## Model weights cache
 

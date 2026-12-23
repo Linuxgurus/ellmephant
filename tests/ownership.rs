@@ -1123,75 +1123,18 @@ fn a_hand_may_credit_its_finger_and_nothing_else() {
     )
     .expect("itself");
 
-    let err = store::may_act_as(
-        &conn,
-        &Pen::new("stet/hand").unwrap(),
-        &Pen::new("stet/hand/finger-1").unwrap(),
-    )
-    .unwrap_err();
-    assert!(format!("{err}").contains("LIVE lend"), "{err}");
-
-    let lent = store::sudo::lend(
-        &conn,
-        &Pen::new("stet/hand").unwrap(),
-        &Pen::new("stet/hand/finger-1").unwrap(),
-        60,
-    )
-    .expect("lend");
-    assert_eq!(lent.powerful, "stet/hand");
-    assert_eq!(lent.weak, "stet/hand/finger-1");
     store::may_act_as(
         &conn,
         &Pen::new("stet/hand").unwrap(),
         &Pen::new("stet/hand/finger-1").unwrap(),
     )
-    .expect("its own finger, while lent");
-    store::sudo::lend(
-        &conn,
-        &Pen::new("stet").unwrap(),
-        &Pen::new("stet/hand/finger-1").unwrap(),
-        60,
-    )
-    .expect("lend down the subtree");
+    .expect("its own finger");
     store::may_act_as(
         &conn,
         &Pen::new("stet").unwrap(),
         &Pen::new("stet/hand/finger-1").unwrap(),
     )
-    .expect("down the whole subtree, while lent");
-
-    store::sudo::release(
-        &conn,
-        &Pen::new("stet/hand/finger-1").unwrap(),
-        &Pen::new("stet/hand").unwrap(),
-    )
-    .expect("release");
-    let err = store::may_act_as(
-        &conn,
-        &Pen::new("stet/hand").unwrap(),
-        &Pen::new("stet/hand/finger-1").unwrap(),
-    )
-    .unwrap_err();
-    assert!(
-        format!("{err}").contains("LIVE lend"),
-        "revocation is immediate: {err}"
-    );
-
-    conn.execute(
-        "UPDATE active_sudo SET expires_at = datetime('now', '-1 second')",
-        [],
-    )
-    .unwrap();
-    let err = store::may_act_as(
-        &conn,
-        &Pen::new("stet").unwrap(),
-        &Pen::new("stet/hand/finger-1").unwrap(),
-    )
-    .unwrap_err();
-    assert!(
-        format!("{err}").contains("LIVE lend"),
-        "expiry is immediate: {err}"
-    );
+    .expect("down the whole subtree");
 
     let err = store::may_act_as(
         &conn,
@@ -1235,13 +1178,6 @@ fn a_fingers_work_is_its_hands_and_retirement_moves_it() {
     )
     .expect("mint");
 
-    store::sudo::lend(
-        &conn,
-        &Pen::new("stet/hand").unwrap(),
-        &Pen::new("stet/hand/finger-2").unwrap(),
-        300,
-    )
-    .expect("lend");
     store::may_act_as(
         &conn,
         &Pen::new("stet/hand").unwrap(),
@@ -1827,204 +1763,6 @@ fn the_case_folded_index_is_built_once_the_table_is_clean() {
     );
 }
 
-#[test]
-fn holding_a_session_reaches_the_powerful_pens_rows_and_stops_when_released() {
-    let (_dir, conn) = subtree();
-    store::set_parent(
-        &conn,
-        &Pen::new("stet").unwrap(),
-        &Pen::new("estate").unwrap(),
-    )
-    .unwrap();
-    let embedder = HashEmbedder::new(DIM);
-    registry(&conn, "stets-hand", Some("stet"));
-    row(&conn, &embedder, "stets-private", "stets-hand");
-    conn.execute(
-        "UPDATE memory SET audience = 'pen:stets-hand',
-                           owner = (SELECT id FROM pen WHERE name = 'stets-hand')
-          WHERE key = 'stets-private'",
-        [],
-    )
-    .unwrap();
-
-    let sees = |who: &str| {
-        ellmephant::store::audience::Reader::pen(&Pen::new(who).unwrap())
-            .in_tree(&conn)
-            .with_borrowed(&conn)
-            .sees(&ellmephant::names::Audience::new("pen:stets-hand").unwrap())
-    };
-    assert!(!sees("cline"), "with no session, a nephew is refused");
-    assert!(
-        !sees("james"),
-        "and so is an uncle-of-nobody: james is not an ancestor of stet"
-    );
-
-    store::sudo::grant(
-        &conn,
-        &Pen::new("estate").unwrap(),
-        &Pen::new("james").unwrap(),
-        60,
-        "test",
-    )
-    .unwrap();
-    store::sudo::sudo(
-        &conn,
-        &Pen::new("james").unwrap(),
-        &Pen::new("estate").unwrap(),
-        30,
-    )
-    .unwrap();
-    assert!(sees("james"), "holding the estate reaches every branch");
-
-    store::sudo::release(
-        &conn,
-        &Pen::new("james").unwrap(),
-        &Pen::new("estate").unwrap(),
-    )
-    .unwrap();
-    assert!(!sees("james"), "released means released");
-}
-
-#[test]
-fn a_lend_dies_when_the_parentage_that_justified_it_moves() {
-    let (_dir, conn) = subtree();
-    let embedder = HashEmbedder::new(DIM);
-    registry(&conn, "james-secret-hand", Some("james"));
-    row(&conn, &embedder, "james-private", "james");
-    conn.execute(
-        "UPDATE memory SET audience = 'pen:james' WHERE key = 'james-private'",
-        [],
-    )
-    .unwrap();
-
-    let sees = |who: &str| {
-        ellmephant::store::audience::Reader::pen(&Pen::new(who).unwrap())
-            .in_tree(&conn)
-            .with_borrowed(&conn)
-            .sees(&ellmephant::names::Audience::new("pen:james").unwrap())
-    };
-    assert!(
-        !sees("cline"),
-        "no session: a child does not read its parent's rows"
-    );
-
-    store::sudo::lend(
-        &conn,
-        &Pen::new("james").unwrap(),
-        &Pen::new("cline").unwrap(),
-        600,
-    )
-    .unwrap();
-    assert!(sees("cline"), "the lend is live");
-
-    store::set_parent(
-        &conn,
-        &Pen::new("cline").unwrap(),
-        &Pen::new("estate").unwrap(),
-    )
-    .unwrap();
-    assert!(
-        !sees("cline"),
-        "a lend whose parentage has moved grants nothing, even before it expires"
-    );
-}
-
-#[test]
-fn a_borrowed_read_is_recorded_as_borrowed_not_as_a_subtree_read() {
-    let (_dir, conn) = subtree();
-    store::set_parent(
-        &conn,
-        &Pen::new("stet").unwrap(),
-        &Pen::new("estate").unwrap(),
-    )
-    .unwrap();
-    store::sudo::grant(
-        &conn,
-        &Pen::new("estate").unwrap(),
-        &Pen::new("james").unwrap(),
-        60,
-        "test",
-    )
-    .unwrap();
-    store::sudo::sudo(
-        &conn,
-        &Pen::new("james").unwrap(),
-        &Pen::new("estate").unwrap(),
-        30,
-    )
-    .unwrap();
-
-    let reader = ellmephant::store::audience::Reader::pen(&Pen::new("james").unwrap())
-        .in_tree(&conn)
-        .with_borrowed(&conn);
-    assert!(
-        reader.is_borrowed(&ellmephant::names::Audience::new("pen:stet").unwrap()),
-        "stet's rows are reached by SPENDING a session, not by ancestry"
-    );
-    assert!(
-        !reader.is_borrowed(&ellmephant::names::Audience::new("subtree:james").unwrap()),
-        "a share aimed at the reader's own branch is a subtree read and must stay labelled so"
-    );
-    store::audit::record(
-        &conn,
-        &Pen::new("james").unwrap(),
-        Some(&Key::new("k").unwrap()),
-        store::audit::Why::Borrowed,
-        None,
-    );
-    let recent = store::audit::recent(&conn, 1).unwrap();
-    assert_eq!(recent[0].3, "borrowed");
-}
-
-#[test]
-fn sessions_are_listable_and_expiry_is_visible() {
-    let (_dir, conn) = subtree();
-    store::sudo::grant(
-        &conn,
-        &Pen::new("estate").unwrap(),
-        &Pen::new("james").unwrap(),
-        60,
-        "test",
-    )
-    .unwrap();
-    assert!(store::sudo::live_sessions(&conn, None).unwrap().is_empty());
-
-    store::sudo::sudo(
-        &conn,
-        &Pen::new("james").unwrap(),
-        &Pen::new("estate").unwrap(),
-        30,
-    )
-    .unwrap();
-    store::sudo::lend(
-        &conn,
-        &Pen::new("james").unwrap(),
-        &Pen::new("cline").unwrap(),
-        60,
-    )
-    .unwrap();
-
-    let all = store::sudo::live_sessions(&conn, None).unwrap();
-    assert_eq!(all.len(), 2, "both sessions are listed");
-    assert!(
-        all.iter()
-            .any(|s| s.weak == "james" && s.powerful == "estate")
-    );
-    assert!(all.iter().any(|s| s.weak == "cline" && s.source == "lend"));
-
-    let one = store::sudo::live_sessions(&conn, Some(&Pen::new("cline").unwrap())).unwrap();
-    assert_eq!(one.len(), 1, "narrowed to one pen");
-
-    store::sudo::release(
-        &conn,
-        &Pen::new("james").unwrap(),
-        &Pen::new("estate").unwrap(),
-    )
-    .unwrap();
-    let after = store::sudo::live_sessions(&conn, None).unwrap();
-    assert_eq!(after.len(), 1, "a released session is gone from the list");
-}
-
 fn planted(
     conn: &rusqlite::Connection,
     embedder: &HashEmbedder,
@@ -2048,7 +1786,6 @@ fn sees(conn: &rusqlite::Connection, who: &str, key: &str) -> bool {
     let mem = store::get(conn, key).unwrap().unwrap();
     ellmephant::store::audience::Reader::pen(&Pen::new(who).unwrap())
         .in_tree(conn)
-        .with_borrowed(conn)
         .sees(&mem.audience)
 }
 
@@ -2311,7 +2048,7 @@ fn an_ancestor_may_not_overwrite_a_row_it_cannot_read() {
 }
 
 #[test]
-fn a_write_credited_to_a_finger_needs_a_live_lend_and_records_the_hand_as_the_writer() {
+fn a_write_credited_to_a_finger_records_the_hand_as_the_writer() {
     let (_dir, conn) = subtree();
     let _embedder = HashEmbedder::new(DIM);
     store::mint(
@@ -2341,19 +2078,6 @@ fn a_write_credited_to_a_finger_needs_a_live_lend_and_records_the_hand_as_the_wr
         ..Default::default()
     };
 
-    let err = store::merge(&conn, &patch()).unwrap_err();
-    assert!(
-        format!("{err}").contains("LIVE lend"),
-        "a descendant is necessary, a live lend is what permits: {err}"
-    );
-
-    store::sudo::lend(
-        &conn,
-        &Pen::new("stet/hand").unwrap(),
-        &Pen::new("stet/hand/finger-1").unwrap(),
-        60,
-    )
-    .expect("lend");
     store::merge(&conn, &patch()).expect("credited write");
 
     let mem = store::get(&conn, "credited").unwrap().unwrap();
@@ -2435,13 +2159,6 @@ fn a_hand_may_reclassify_its_own_row_while_crediting_its_finger() {
         "finger",
     )
     .expect("mint");
-    store::sudo::lend(
-        &conn,
-        &Pen::new("stet/hand").unwrap(),
-        &Pen::new("stet/hand/finger-1").unwrap(),
-        60,
-    )
-    .expect("lend");
 
     row_with_audience(&conn, &embedder, "hands-note", "stet/hand", "public");
 
@@ -2527,13 +2244,6 @@ fn a_protected_row_asks_the_pen_that_acts_for_the_lease() {
         "finger",
     )
     .expect("mint");
-    store::sudo::lend(
-        &conn,
-        &Pen::new("stet/hand").unwrap(),
-        &Pen::new("stet/hand/finger-1").unwrap(),
-        60,
-    )
-    .expect("lend");
 
     row_with_audience(&conn, &embedder, "protected-note", "stet/hand", "public");
     store::claim::acquire(
@@ -2686,7 +2396,7 @@ fn an_update_on_an_owned_row_must_name_the_pen_that_acts() {
 }
 
 #[test]
-fn a_lend_grants_the_credit_and_not_the_owners_blind_write() {
+fn a_credit_does_not_grant_the_owners_blind_write() {
     let (_dir, conn) = subtree();
     let embedder = HashEmbedder::new(DIM);
     store::mint(
@@ -2703,13 +2413,6 @@ fn a_lend_grants_the_credit_and_not_the_owners_blind_write() {
         "finger",
     )
     .expect("mint");
-    store::sudo::lend(
-        &conn,
-        &Pen::new("stet/hand").unwrap(),
-        &Pen::new("stet/hand/finger-1").unwrap(),
-        60,
-    )
-    .expect("lend");
 
     row_with_audience(
         &conn,
@@ -2874,13 +2577,6 @@ fn private_names_the_pen_that_acts_not_the_pen_it_credits() {
         "finger",
     )
     .expect("mint");
-    store::sudo::lend(
-        &conn,
-        &Pen::new("stet/hand").unwrap(),
-        &Pen::new("stet/hand/finger-1").unwrap(),
-        60,
-    )
-    .expect("lend");
 
     let patch = store::Patch {
         keep_until: None,

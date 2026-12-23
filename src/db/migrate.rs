@@ -333,6 +333,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0066_drop_config_granted_by_event.sql"),
         "drop config.granted_by and config_event: the config ACL boundary stays without the grantor record (#445)",
     ),
+    (
+        67,
+        include_str!("../../migrations/0067_drop_borrowed_authority.sql"),
+        "drop sudo/lend sessions and policies, declared external IDs and borrowed read-audit rows (#444)",
+    ),
 ];
 
 pub const COMMONS_REPORT: &str = "migration.0065.commons_state";

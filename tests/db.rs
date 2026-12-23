@@ -114,6 +114,12 @@ fn fresh_store_is_at_latest_schema_with_every_object() {
         !object_exists(&conn, "table", "project_memory"),
         "project_memory should have been dropped by 0007"
     );
+    for name in ["active_sudo", "sudoers", "pen_external_id"] {
+        assert!(
+            !object_exists(&conn, "table", name),
+            "{name} should have been dropped by 0066"
+        );
+    }
     assert!(
         object_exists(&conn, "table", "memory_fts"),
         "the word index is now part of the schema (0017)"
@@ -680,6 +686,29 @@ fn a_ghost_pen_called_anonymous_is_repaired_not_preserved() {
         .unwrap();
     conn.execute("ALTER TABLE pen DROP COLUMN frozen_at", [])
         .unwrap();
+    conn.execute_batch(
+        "CREATE TABLE sudoers (
+             id                INTEGER PRIMARY KEY AUTOINCREMENT,
+             powerful          INTEGER NOT NULL REFERENCES pen(id),
+             weak              INTEGER NOT NULL REFERENCES pen(id),
+             max_duration_secs INTEGER NOT NULL CHECK (max_duration_secs > 0 AND max_duration_secs <= 86400),
+             source            TEXT NOT NULL,
+             granted_at        TEXT NOT NULL DEFAULT (datetime('now')),
+             CHECK (powerful <> weak),
+             UNIQUE (powerful, weak)
+         );
+         CREATE TABLE active_sudo (
+             id         INTEGER PRIMARY KEY AUTOINCREMENT,
+             powerful   INTEGER NOT NULL REFERENCES pen(id),
+             weak       INTEGER NOT NULL REFERENCES pen(id),
+             started_at TEXT NOT NULL DEFAULT (datetime('now')),
+             expires_at TEXT NOT NULL,
+             via        INTEGER REFERENCES active_sudo(id),
+             source     TEXT NOT NULL CHECK (source IN ('policy', 'lend')),
+             CHECK (powerful <> weak)
+         );",
+    )
+    .unwrap();
     conn.pragma_update(None, "user_version", 24).unwrap();
     drop(conn);
 
@@ -711,4 +740,91 @@ fn a_ghost_pen_called_anonymous_is_repaired_not_preserved() {
         .query_row("SELECT count(*) FROM pen_event WHERE pen_id IS NOT NULL AND pen_id NOT IN (SELECT id FROM pen)", [], |r| r.get(0))
         .unwrap();
     assert_eq!(dangling, 0);
+}
+
+#[test]
+fn a_v65_store_drops_borrowed_authority_tables_and_borrowed_read_rows() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).unwrap();
+    conn.execute(
+        "ALTER TABLE config ADD COLUMN granted_by INTEGER REFERENCES pen(id)",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch(include_str!("../migrations/0044_config_event.sql"))
+        .unwrap();
+    conn.execute_batch(
+        "DROP TABLE private_read;
+         CREATE TABLE private_read (
+             id     INTEGER PRIMARY KEY AUTOINCREMENT,
+             at     TEXT NOT NULL DEFAULT (datetime('now')),
+             pen    TEXT NOT NULL,
+             key    TEXT,
+             reason TEXT NOT NULL CHECK (reason IN ('subtree', 'search', 'forensic', 'borrowed')),
+             detail TEXT
+         );
+         CREATE INDEX private_read_at ON private_read(at);
+         CREATE INDEX private_read_pen ON private_read(pen, at);
+         INSERT INTO private_read (pen, key, reason) VALUES ('james', 'k1', 'subtree');
+         INSERT INTO private_read (pen, key, reason) VALUES ('james', 'k2', 'borrowed');
+         CREATE TABLE sudoers (
+             id                INTEGER PRIMARY KEY AUTOINCREMENT,
+             powerful          INTEGER NOT NULL REFERENCES pen(id),
+             weak              INTEGER NOT NULL REFERENCES pen(id),
+             max_duration_secs INTEGER NOT NULL CHECK (max_duration_secs > 0 AND max_duration_secs <= 86400),
+             source            TEXT NOT NULL,
+             granted_at        TEXT NOT NULL DEFAULT (datetime('now')),
+             CHECK (powerful <> weak),
+             UNIQUE (powerful, weak)
+         );
+         CREATE TABLE active_sudo (
+             id         INTEGER PRIMARY KEY AUTOINCREMENT,
+             powerful   INTEGER NOT NULL REFERENCES pen(id),
+             weak       INTEGER NOT NULL REFERENCES pen(id),
+             started_at TEXT NOT NULL DEFAULT (datetime('now')),
+             expires_at TEXT NOT NULL,
+             via        INTEGER REFERENCES active_sudo(id),
+             source     TEXT NOT NULL CHECK (source IN ('policy', 'lend')),
+             CHECK (powerful <> weak)
+         );
+         CREATE TABLE pen_external_id (
+             id        INTEGER PRIMARY KEY AUTOINCREMENT,
+             pen_id    INTEGER NOT NULL REFERENCES pen(id) ON DELETE CASCADE,
+             namespace TEXT NOT NULL CHECK (length(trim(namespace)) > 0),
+             name      TEXT NOT NULL CHECK (length(trim(name)) > 0),
+             declared  TEXT NOT NULL DEFAULT (datetime('now')),
+             UNIQUE(namespace, name)
+         );
+         PRAGMA user_version = 65;",
+    )
+    .unwrap();
+    drop(conn);
+
+    let conn = db::open(&paths).expect("reopen and migrate");
+    assert_eq!(db::migrate::version(&conn).unwrap(), db::migrate::latest());
+    for table in ["active_sudo", "sudoers", "pen_external_id"] {
+        assert!(
+            !object_exists(&conn, "table", table),
+            "{table} should be dropped by 0067"
+        );
+    }
+    assert_eq!(
+        count(&conn, "SELECT count(*) FROM private_read"),
+        1,
+        "borrowed read rows are deleted, other audit rows stay"
+    );
+    let reason: String = conn
+        .query_row("SELECT reason FROM private_read", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(reason, "subtree");
+    let err = conn
+        .execute(
+            "INSERT INTO private_read (pen, key, reason) VALUES ('james', 'k3', 'borrowed')",
+            [],
+        )
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("CHECK"),
+        "the rebuilt table refuses borrowed again: {err}"
+    );
 }

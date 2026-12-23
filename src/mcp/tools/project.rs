@@ -118,8 +118,7 @@ impl MemoryServer {
                        `recess_daily_time`), with TWO boundaries written on the row — `set_audience` \
                        (who may CHANGE the value) and `read_audience` (who may see it). Both use the \
                        memory audience grammar (`public`, `pen:<name>`, `subtree:<name>`, \
-                       comma-separated), so ancestry and borrowed sessions work exactly as they do on \
-                       a memory. Returns the item, or `null` when there is no such item OR it is not \
+                       comma-separated), so ancestry works exactly as it does on a memory. Returns the item, or `null` when there is no such item OR it is not \
                        addressed to you: ABSENCE, not a refusal, because a refusal would confirm the \
                        item exists. Use `config_list` to see every item you may read.",
         annotations(

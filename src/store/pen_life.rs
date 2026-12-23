@@ -5,7 +5,7 @@ use super::delete::delete_rows;
 use super::write::may_read_audience;
 use crate::error::{Error, Result};
 use crate::names::{Audience, Key, Pen};
-use crate::store::{audience, pen, relation, sudo, version};
+use crate::store::{audience, pen, relation, version};
 
 pub(in crate::store) fn log_pen_event(
     tx: &Connection,
@@ -121,12 +121,10 @@ pub fn assign(conn: &Connection, key: &Key, actor: &Pen, to: &Pen, force: bool) 
         pen::id(conn, actor)?.ok_or_else(|| Error::Invalid(format!("no pen named {actor}")))?;
     let actor_owns = pen::owner(conn, Some(actor))?
         .ok_or_else(|| Error::Invalid(format!("no pen named {actor}")))?;
-    let root = crate::store::sudo::live(conn, actor, &Pen::new("estate")?)?.is_some();
     let tree = pen::PenTree::new(conn);
-    if actor_owns != to_id && !root && !tree.is_below(actor_id, to_id)? {
+    if actor_owns != to_id && !tree.is_below(actor_id, to_id)? {
         return Err(Error::Invalid(format!(
-            "{actor} may assign only to itself or its own subtree; assigning to {to} needs a live \
-             borrow of estate"
+            "{actor} may assign only to itself or its own subtree"
         )));
     }
     let from = row_owner(conn, key)?;
@@ -136,7 +134,7 @@ pub fn assign(conn: &Connection, key: &Key, actor: &Pen, to: &Pen, force: bool) 
         if owner_id == to_id {
             return Ok(());
         }
-        if !root && !tree.is_below(actor_id, owner_id)? {
+        if !tree.is_below(actor_id, owner_id)? {
             return Err(Error::Invalid(format!(
                 "{actor} may not reassign {key}: only an ancestor of its owner may take an owned row"
             )));
@@ -248,7 +246,6 @@ pub struct Whois {
     pub ceased: Option<String>,
     pub frozen_at: Option<String>,
     pub frozen_by: Option<Pen>,
-    pub identities: Vec<super::pen_authority::ExternalId>,
     pub relation: Option<String>,
     pub owns: i64,
     pub descendants: i64,
@@ -315,7 +312,6 @@ pub fn whois(conn: &Connection, viewer: &Pen, name: &Pen) -> Result<Whois> {
         Some(id) => parent_name(conn, Some(id))?,
         None => None,
     };
-    let identities = super::pen_authority::external_ids(conn, id)?;
     Ok(Whois {
         name: stored_name.clone(),
         kind,
@@ -324,7 +320,6 @@ pub fn whois(conn: &Connection, viewer: &Pen, name: &Pen) -> Result<Whois> {
         ceased,
         frozen_at,
         frozen_by,
-        identities,
         relation: relation::relation(conn, viewer, &stored_name)?.map(|k| k.gloss()),
         owns,
         descendants,
@@ -462,13 +457,7 @@ pub fn may_act_as(conn: &Connection, proven: &Pen, claimed: &Pen) -> Result<()> 
              peer and never an ancestor"
         )));
     }
-    if sudo::live(conn, claimed, proven)?.is_some() {
-        return Ok(());
-    }
-    Err(Error::Invalid(format!(
-        "{proven} may not write as {claimed} yet: that needs a LIVE lend — open one with `lend` (it \
-         expires, and it can be revoked) rather than inheriting by tree shape"
-    )))
+    Ok(())
 }
 
 pub fn retire_preview(conn: &Connection, pen: &Pen) -> Result<RetirePreview> {
@@ -665,19 +654,6 @@ fn delete_on_retirement(tx: &Transaction<'_>, id: i64, key: &Key) -> Result<()> 
 }
 
 fn drop_authority(conn: &Connection, id: i64) -> Result<()> {
-    conn.execute(
-        "WITH RECURSIVE chain(id) AS (
-             SELECT id FROM active_sudo WHERE powerful = ?1 OR weak = ?1
-             UNION
-             SELECT child.id FROM active_sudo child JOIN chain ON child.via = chain.id
-         )
-         DELETE FROM active_sudo WHERE id IN (SELECT id FROM chain)",
-        params![id],
-    )?;
-    conn.execute(
-        "DELETE FROM sudoers WHERE powerful = ?1 OR weak = ?1",
-        params![id],
-    )?;
     conn.execute(
         "UPDATE pen SET ceased_at = datetime('now') WHERE id = ?1",
         params![id],

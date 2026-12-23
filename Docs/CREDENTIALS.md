@@ -9,7 +9,7 @@ re-read on every call. It is now a table, `pen_credential`, owned by `pen`.
 The old table and the pen registry could disagree, and did:
 
 - `twine` had a `pen` row and no secret — standing, but nothing could prove it.
-- `estate` had a row and must never have one: it is a chair, used only by borrowing.
+- `estate` had a row and must never have one: it is the structural root, not a party that acts.
 - A **retired** pen kept its secret, because the authentication path never looked at `ceased_at`.
   Retiring a pen removed its rows and its policy, but its credential still opened the door.
 - Rotating one secret meant editing a Kubernetes Secret and restarting every consumer.
@@ -49,27 +49,21 @@ not ride along into a log line or a paste.
 | `ellmephant pen rotate NAME` | provisioning | same, from the CLI |
 
 Minting is downward only: the parent is the caller, never an argument. A pen may rotate itself or a
-descendant — never a peer and never an ancestor, because authority is granted downward and borrowed
-only by policy.
+descendant — never a peer and never an ancestor, because authority is granted downward.
 
 ★ **The minter knows the child's secret until the child rotates.** That is inherent in "whoever
 creates a credential sees it". `pen_rotate` is the remedy: a rotation makes the parent's copy dead on
-the next call. There is no read-back verb; a lost secret is recovered by rotating again.
-
-★ **A minted secret is a second door past the lend rule.** `may_act_as` requires a live lend to
-write `as:` a descendant. But a minter holds the child's plaintext, so it can authenticate *as* the
-child directly — the child's name on the proof, no lend at all. That is inherent in "mint returns a
-secret", not a defect in lending: revoking a lend does not revoke the copy the minter was given. The
-remedy is the same rotation. Read the lend rule as a guarantee about the `as:` path, not as a
-guarantee that authority cannot be exercised.
+the next call. There is no read-back verb; a lost secret is recovered by rotating again. The `as:`
+credit only names a descendant, but a minter holding the plaintext can authenticate *as* the child
+directly until it rotates.
 
 ★ **The root never takes a credential.** `issue` and `rotate` refuse a pen whose `parent_id IS NULL`,
-symmetric with `retire`: the root is where identities borrow from, never a party that acts. The
+symmetric with `retire`: the root is the structural top of the tree, never a party that acts. The
 refusal is a sentence, not a `NULL` that a config happened to omit. The one-shot import follows the
 same rule: a name with no pen row is attached **under** the existing root (so it keeps working and
 stays retirable), and the root itself is skipped with a warning. There is never a second root.
 
-★ **No cache, exactly like sudo.** Every authenticated call reads the row, so a rotation or a
+★ **No cache.** Every authenticated call reads the row, so a rotation or a
 retirement takes effect on the very next call.
 
 ## Retirement
@@ -97,10 +91,11 @@ $ kubectl -n agent-stet exec deploy/stet-memory -- \
 
 These are seeds into tables, not the authority itself, and are unaffected by this change:
 
-- `ELLMEPHANT_SUDOERS` → `sudoers` (read at boot, never fatal)
 - `ELLMEPHANT_PEN_TREE` → `pen.parent_id` (a seed only; the table wins on disagreement)
 - `ELLMEPHANT_LEASERS` → **still env-only.** It gates who may take a lease; the natural next step is
   a column or capability table, not part of this change.
+
+`ELLMEPHANT_SUDOERS` and the sudo/lend model were removed in #444; there is no sudoers table to seed.
 
 ## A write requires a proven pen, on both doors
 

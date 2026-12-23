@@ -19,16 +19,12 @@ impl Session {
         value: &str,
         source: Option<&str>,
     ) -> Result<config::Item> {
-        let reader = store::audience::Reader::pen(who)
-            .in_tree(&self.conn)
-            .with_borrowed(&self.conn);
+        let reader = store::audience::Reader::pen(who).in_tree(&self.conn);
         config::set(&self.conn, &reader, who, key, value, source)
     }
 
     pub fn config_unset(&self, who: &Pen, key: &str) -> Result<Option<config::Item>> {
-        let reader = store::audience::Reader::pen(who)
-            .in_tree(&self.conn)
-            .with_borrowed(&self.conn);
+        let reader = store::audience::Reader::pen(who).in_tree(&self.conn);
         config::unset(&self.conn, &reader, who, key)
     }
 
@@ -41,9 +37,7 @@ impl Session {
         read_audience: &Audience,
         source: &str,
     ) -> Result<config::Item> {
-        let reader = store::audience::Reader::pen(who)
-            .in_tree(&self.conn)
-            .with_borrowed(&self.conn);
+        let reader = store::audience::Reader::pen(who).in_tree(&self.conn);
         config::define(
             &self.conn,
             &reader,

@@ -139,7 +139,7 @@ sibling or a stranger who happens to notice it. A row you cannot read cannot be 
 private row by noticing it exists is not a right. A finger adopts as its parent. Recorded in the \
 pen ledger (`adopt`, with the previous owner). An ownerless row is a legitimate state — adopting is \
 a choice, never a duty. PASS `to` TO GIVE THE ROW TO ANOTHER PEN: a pen may name itself or its own \
-subtree, and naming anyone else needs a LIVE BORROW of `estate` (root reach is lent, never assumed). \
+subtree, and naming anyone else is refused. \
 Taking an already-owned row needs `force: true`.";
 
 pub(super) const PROJECT_UPSERT_DESCRIPTION: &str = "\
@@ -249,7 +249,7 @@ pub struct UpsertParams {
     pub tags: Option<Vec<String>>,
     #[serde(default, rename = "as")]
     #[schemars(
-        description = "Credit this write to one of your OWN DESCENDANTS — a finger doing the work — instead of yourself. The store checks that it is below you AND that you hold a LIVE lend for it (`pen_lend`): parentage alone is not enough, because a lend expires and can be revoked, and an inheritance cannot. `asserted_by` names the descendant; `owner` stays with the pen that answers for it (a finger's work is its parent's). Omit to write as yourself."
+        description = "Credit this write to one of your OWN DESCENDANTS — a finger doing the work — instead of yourself. The store checks that it is below you: parentage is the grant. `asserted_by` names the descendant; `owner` stays with the pen that answers for it (a finger's work is its parent's). Omit to write as yourself."
     )]
     pub as_pen: Option<String>,
     #[serde(default)]
@@ -565,13 +565,6 @@ pub struct FreezeParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct WhoCanParams {
-    #[schemars(description = "Memory key to audit.")]
-    pub key: String,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct MintParams {
     #[schemars(
         description = "Name of the pen to create. A name is SPENT once minted: a retired pen keeps its name, so a minting parent must generate a unique one (a hash suffix is the obvious way: `finger-9f3a1c`)."
@@ -589,72 +582,6 @@ pub struct RotateParams {
     #[schemars(
         description = "The pen whose secret to replace. Omitted = YOURS. A pen may rotate itself or a DESCENDANT, never a peer and never an ancestor."
     )]
-    pub pen: Option<String>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct LendParams {
-    #[schemars(
-        description = "The DESCENDANT to lend to — a finger you minted. It must be below you."
-    )]
-    pub pen: String,
-    #[schemars(
-        description = "How long the lend lasts, in seconds. It expires on its own; `sudo_release` ends it sooner. Maximum 86400."
-    )]
-    pub secs: i64,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SudoParams {
-    #[schemars(
-        description = "The pen whose authority you want — usually `estate`, which has no identity of its own and can only ever be used this way."
-    )]
-    pub powerful: String,
-    #[schemars(
-        description = "How long the session lasts. It cannot outlive the policy that permits it, expires by itself, and `sudo_release` ends it sooner. No cache: revocation takes effect on the next call."
-    )]
-    pub secs: i64,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SudoPassParams {
-    #[schemars(
-        description = "The authority being passed — the `powerful` pen of the session you hold."
-    )]
-    pub powerful: String,
-    #[schemars(
-        description = "A DESCENDANT of yours. A session may be passed down, never sideways to a peer and never back up."
-    )]
-    pub pen: String,
-    #[schemars(
-        description = "How long the receiver holds it. It cannot outlive the session it came from; asking for more is refused, not clamped."
-    )]
-    pub secs: i64,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SudoSessionsParams {
-    #[schemars(
-        description = "Whose live sessions to list. Omit to see ALL pens — the question an operator asks before an audit; name a pen to see just that one. A session is live until it expires, and `expires_at` is the store's own clock."
-    )]
-    #[serde(default)]
-    pub pen: Option<String>,
-}
-
-#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
-pub struct SudoReleaseParams {
-    #[schemars(
-        description = "The `powerful` pen of the session to end. Its whole pass-down chain dies with it."
-    )]
-    pub powerful: String,
-    #[schemars(
-        description = "Whose session to end: omit for your own, or name a DESCENDANT (a finger you lent to). A pen that lent authority must be able to stop what it lent, or a runaway finger is stoppable only by the finger."
-    )]
-    #[serde(default)]
     pub pen: Option<String>,
 }
 
@@ -839,7 +766,7 @@ pub struct AdoptParams {
     )]
     pub force: Option<bool>,
     #[schemars(
-        description = "Optional owner: give the row to this pen instead of taking it yourself. A pen may name itself or its own subtree; naming anyone else needs a live borrow of `estate`. Omit to adopt as yourself."
+        description = "Optional owner: give the row to this pen instead of taking it yourself. A pen may name itself or its own subtree; naming anyone else is refused. Omit to adopt as yourself."
     )]
     pub to: Option<String>,
 }

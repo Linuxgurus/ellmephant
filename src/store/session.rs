@@ -120,7 +120,7 @@ impl Session {
         reader: store::audience::Reader,
     ) -> Result<Self> {
         let conn = db::open_read_only(paths)?;
-        let reader = reader.in_tree(&conn).with_borrowed(&conn);
+        let reader = reader.in_tree(&conn);
         Ok(Self {
             paths: paths.clone(),
             cfg,
@@ -189,56 +189,13 @@ impl Session {
             return Err(Error::NotFound(key.to_string()));
         }
         if self.reader.crosses(&mem.audience) {
-            let why = if self.reader.is_borrowed(&mem.audience) {
-                store::audit::Why::Borrowed
-            } else {
-                store::audit::Why::Subtree
-            };
-            self.audit(Some(key), why, None);
+            self.audit(Some(key), store::audit::Why::Subtree, None);
         }
         Ok(mem)
     }
 
     pub fn may_act_as(&self, proven: &Pen, claimed: &Pen) -> Result<()> {
         store::may_act_as(&self.conn, proven, claimed)
-    }
-
-    pub fn lend(&self, powerful: &Pen, weak: &Pen, secs: i64) -> Result<store::sudo::Session> {
-        store::sudo::lend(&self.conn, powerful, weak, secs)
-    }
-
-    pub fn sudo(&self, weak: &Pen, powerful: &Pen, secs: i64) -> Result<store::sudo::Session> {
-        store::sudo::sudo(&self.conn, weak, powerful, secs)
-    }
-
-    pub fn sudo_pass(
-        &self,
-        weak: &Pen,
-        powerful: &Pen,
-        to: &Pen,
-        secs: i64,
-    ) -> Result<store::sudo::Session> {
-        store::sudo::pass(&self.conn, weak, powerful, to, secs)
-    }
-
-    pub fn sudo_release(&self, weak: &Pen, powerful: &Pen) -> Result<usize> {
-        store::sudo::release(&self.conn, weak, powerful)
-    }
-
-    pub fn sudo_sessions(&self, weak: Option<&Pen>) -> Result<Vec<store::sudo::Session>> {
-        store::sudo::live_sessions(&self.conn, weak)
-    }
-
-    pub fn sudo_release_of(
-        &self,
-        caller: &Pen,
-        target: Option<&Pen>,
-        powerful: &Pen,
-    ) -> Result<usize> {
-        match target {
-            Some(pen) => store::sudo::release_by(&self.conn, caller, pen, powerful),
-            None => store::sudo::release(&self.conn, caller, powerful),
-        }
     }
 
     pub fn mint(&self, caller: &Pen, name: &Pen, kind: &str) -> Result<store::Minted> {
@@ -259,10 +216,6 @@ impl Session {
 
     pub fn unfreeze(&self, caller: &Pen, target: &Pen) -> Result<()> {
         store::unfreeze(&self.conn, target, caller)
-    }
-
-    pub fn who_can(&self, key: &Key) -> Result<store::WhoCan> {
-        store::who_can(&self.conn, &self.reader, key)
     }
 
     pub fn owner_relation(&self, mem: &Memory) -> Option<String> {
@@ -589,9 +542,7 @@ impl Session {
         verdict: &str,
         note: Option<&str>,
     ) -> Result<store::triage::Verdict> {
-        let reader = store::audience::Reader::pen(caller)
-            .in_tree(&self.conn)
-            .with_borrowed(&self.conn);
+        let reader = store::audience::Reader::pen(caller).in_tree(&self.conn);
         store::triage::record(&self.conn, &reader, caller, keys, verdict, note)
     }
 
@@ -610,9 +561,7 @@ impl Session {
         to: &str,
         dry_run: bool,
     ) -> Result<store::tags::MergeReport> {
-        let reader = store::audience::Reader::pen(caller)
-            .in_tree(&self.conn)
-            .with_borrowed(&self.conn);
+        let reader = store::audience::Reader::pen(caller).in_tree(&self.conn);
         store::tags::merge_tags(&self.conn, &reader, caller, from, to, dry_run)
     }
 

@@ -327,6 +327,46 @@ fn every_tool_has_a_route() {
     }
 }
 
+#[test]
+fn removed_pen_governance_surfaces_stay_gone() {
+    use ellmephant::http_surface::ROUTES;
+    use ellmephant::mcp::TOOLS;
+    for tool in [
+        "who_can",
+        "pen_lend",
+        "sudo",
+        "sudo_pass",
+        "sudo_release",
+        "sudo_sessions",
+    ] {
+        assert!(
+            !TOOLS.iter().any(|spec| spec.name == tool),
+            "{tool} is still in TOOLS"
+        );
+        assert!(
+            ellmephant::mcp::spec(tool).is_none(),
+            "{tool} is still catalogued"
+        );
+        assert!(
+            !ROUTES.iter().any(|route| route.tool == tool),
+            "{tool} still has a route"
+        );
+    }
+    for path in [
+        "/who_can",
+        "/pen/lend",
+        "/sudo",
+        "/sudo/pass",
+        "/sudo/release",
+        "/sudo/sessions",
+    ] {
+        assert!(
+            !ROUTES.iter().any(|route| route.path == path),
+            "{path} still has a route"
+        );
+    }
+}
+
 fn app_with_token(dir: &std::path::Path, token: &str) -> axum::Router {
     let watch = Arc::new(LockWatch::new());
     let state = HttpState::new(
@@ -2206,6 +2246,10 @@ async fn whois_answers_on_both_doors() {
         doc["ceased"].is_null(),
         "a live pen has no tombstone: {got}"
     );
+    assert!(
+        doc.get("identities").is_none(),
+        "declared external identities were removed: {got}"
+    );
 
     let (status, body, _) = get(&app, "/whois/tester?format=json").await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -2225,7 +2269,7 @@ async fn whois_answers_on_both_doors() {
 }
 
 #[tokio::test]
-async fn the_pen_authority_audit_and_freeze_round_trip_on_the_doors() {
+async fn the_freeze_round_trip_on_the_doors() {
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
     let watch = Arc::new(LockWatch::new());
@@ -2238,7 +2282,7 @@ async fn the_pen_authority_audit_and_freeze_round_trip_on_the_doors() {
         Instant::now(),
     )
     .with_write_token(Some("tok".into()));
-    let app = http_router(
+    let _app = http_router(
         MemoryServer::with_watch(Arc::clone(&shared), Arc::clone(&watch)),
         "127.0.0.1",
         state,
@@ -2251,18 +2295,6 @@ async fn the_pen_authority_audit_and_freeze_round_trip_on_the_doors() {
         json!({ "key": "mine", "title": "Mine", "body": "the facts" }),
     )
     .await;
-    let audit = tool(service.peer(), "who_can", json!({ "key": "mine" })).await;
-    let audit: serde_json::Value = serde_json::from_str(&audit).unwrap();
-    assert_eq!(audit["owner"], json!("tester"), "{audit}");
-    assert_eq!(audit["commons"], json!(false), "{audit}");
-    let writers: Vec<&str> = audit["writers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap())
-        .collect();
-    assert_eq!(writers, vec!["estate", "tester"], "{audit}");
-
     let frozen = tool(service.peer(), "pen_freeze", json!({ "pen": "tester" })).await;
     assert!(frozen.contains("frozen_at"), "{frozen}");
     let refused = tool(
@@ -2274,11 +2306,6 @@ async fn the_pen_authority_audit_and_freeze_round_trip_on_the_doors() {
     assert!(refused.contains("frozen"), "{refused}");
     let read = tool(service.peer(), "memory_get", json!({ "key": "mine" })).await;
     assert!(read.contains("the facts"), "reads still work: {read}");
-
-    let (status, body, _) = get(&app, "/who_can?key=mine&format=json").await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let over_http: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(over_http["writers"], json!(["estate"]), "{body}");
 
     let unfrozen = tool(service.peer(), "pen_unfreeze", json!({ "pen": "tester" })).await;
     assert!(unfrozen.contains("unfrozen"), "{unfrozen}");
@@ -2365,7 +2392,7 @@ async fn pen_mint_creates_a_child_under_the_caller() {
 }
 
 #[tokio::test]
-async fn a_write_may_be_credited_to_a_finger_it_holds_a_lend_for() {
+async fn a_write_may_be_credited_to_a_descendant() {
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
     let watch = Arc::new(LockWatch::new());
@@ -2397,25 +2424,6 @@ async fn a_write_may_be_credited_to_a_finger_it_holds_a_lend_for() {
         json!({ "name": "tester/f-1", "kind": "finger" }),
     )
     .await;
-
-    let refused = tool(
-        service.peer(),
-        "memory_upsert",
-        json!({ "key": "finger-work", "title": "Finger work", "body": "b", "as": "tester/f-1" }),
-    )
-    .await;
-    assert!(refused.contains("LIVE lend"), "{refused}");
-
-    let lent = tool(
-        service.peer(),
-        "pen_lend",
-        json!({ "pen": "tester/f-1", "secs": 60 }),
-    )
-    .await;
-    let session: serde_json::Value = serde_json::from_str(&lent).unwrap();
-    assert_eq!(session["powerful"], json!("tester"), "{lent}");
-    assert_eq!(session["weak"], json!("tester/f-1"), "{lent}");
-    assert!(session["expires_at"].is_string(), "a lend expires: {lent}");
 
     let done = tool(
         service.peer(),
@@ -2464,7 +2472,7 @@ fn identity_fixture(paths: &Paths) {
 }
 
 #[tokio::test]
-async fn the_http_write_accepts_an_as_claim_but_only_with_a_live_lend() {
+async fn the_http_write_accepts_an_as_claim_for_a_descendant() {
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
     let app = app_with_token(dir.path(), "tok");
@@ -2506,28 +2514,6 @@ async fn the_http_write_accepts_an_as_claim_but_only_with_a_live_lend() {
         "as": "http-as-tester/f-1"
     }))
     .await;
-    assert_ne!(
-        status,
-        StatusCode::OK,
-        "no lend, no credit: {status} {body}"
-    );
-    assert!(body.contains("LIVE lend"), "{status} {body}");
-
-    {
-        let conn = ellmephant::db::open(&paths).unwrap();
-        ellmephant::store::sudo::lend(
-            &conn,
-            &Pen::new("http-as-tester").unwrap(),
-            &Pen::new("http-as-tester/f-1").unwrap(),
-            60,
-        )
-        .unwrap();
-    }
-    let (status, body) = post(json!({
-        "key": "finger-note", "title": "Finger note", "body": "b",
-        "as": "http-as-tester/f-1"
-    }))
-    .await;
     assert!(status.is_success(), "{status} {body}");
     assert!(body.contains("finger-note"), "{status} {body}");
 
@@ -2544,105 +2530,6 @@ async fn the_http_write_accepts_an_as_claim_but_only_with_a_live_lend() {
         mem.owner.as_deref(),
         Some("http-as-tester"),
         "who answers for it"
-    );
-}
-
-#[tokio::test]
-async fn the_sudo_verbs_are_on_the_door() {
-    use serde_json::json;
-    let dir = tempfile::tempdir().unwrap();
-    let watch = Arc::new(LockWatch::new());
-    let shared = Arc::new(Mutex::new(session(dir.path())));
-    let mcp = MemoryServer::with_watch(Arc::clone(&shared), Arc::clone(&watch));
-    let state = HttpState::new(
-        Paths::from_root(dir.path()),
-        Config::default(),
-        Arc::clone(&watch),
-        Instant::now(),
-    )
-    .with_write_token(Some("tok".into()));
-    let _app = http_router(
-        MemoryServer::with_watch(Arc::clone(&shared), Arc::clone(&watch)),
-        "127.0.0.1",
-        state,
-    );
-    let service = mcp_peer(mcp).await;
-
-    tool(
-        service.peer(),
-        "memory_upsert",
-        json!({ "key": "seed", "title": "Seed", "body": "s" }),
-    )
-    .await;
-
-    let refused = tool(
-        service.peer(),
-        "sudo",
-        json!({ "powerful": "estate", "secs": 60 }),
-    )
-    .await;
-    assert!(refused.contains("no sudo policy"), "{refused}");
-
-    {
-        let conn = ellmephant::db::open(&Paths::from_root(dir.path())).unwrap();
-        ellmephant::store::sudo::grant(
-            &conn,
-            &Pen::new("estate").unwrap(),
-            &Pen::new("tester").unwrap(),
-            600,
-            "test",
-        )
-        .unwrap();
-    }
-
-    let borrowed = tool(
-        service.peer(),
-        "sudo",
-        json!({ "powerful": "estate", "secs": 300 }),
-    )
-    .await;
-    let session: serde_json::Value = serde_json::from_str(&borrowed).unwrap();
-    assert_eq!(session["weak"], json!("tester"), "{borrowed}");
-    assert_eq!(session["powerful"], json!("estate"), "{borrowed}");
-
-    let too_long = tool(
-        service.peer(),
-        "sudo",
-        json!({ "powerful": "estate", "secs": 601 }),
-    )
-    .await;
-    assert!(too_long.contains("at most 600s"), "{too_long}");
-
-    tool(
-        service.peer(),
-        "pen_mint",
-        json!({ "name": "tester/hand", "kind": "self" }),
-    )
-    .await;
-    let passed = tool(
-        service.peer(),
-        "sudo_pass",
-        json!({ "powerful": "estate", "pen": "tester/hand", "secs": 60 }),
-    )
-    .await;
-    let passed: serde_json::Value = serde_json::from_str(&passed).unwrap();
-    assert_eq!(passed["weak"], json!("tester/hand"), "{passed}");
-    assert!(
-        passed["via"].is_i64(),
-        "a passed session names its source: {passed}"
-    );
-
-    let released = tool(
-        service.peer(),
-        "sudo_release",
-        json!({ "powerful": "estate" }),
-    )
-    .await;
-    let released: serde_json::Value = serde_json::from_str(&released).unwrap();
-    assert_eq!(
-        released["sessions"],
-        json!(2),
-        "both sessions died: {released}"
     );
 }
 
@@ -2677,12 +2564,6 @@ async fn reading_into_the_subtree_is_recorded_on_the_door() {
         service.peer(),
         "pen_mint",
         json!({ "name": "tester/f-1", "kind": "finger" }),
-    )
-    .await;
-    tool(
-        service.peer(),
-        "pen_lend",
-        json!({ "pen": "tester/f-1", "secs": 60 }),
     )
     .await;
     let wrote = tool(
@@ -2750,12 +2631,6 @@ async fn reading_a_past_state_of_a_descendants_private_row_is_recorded() {
         service.peer(),
         "pen_mint",
         json!({ "name": "tester/f-1", "kind": "finger" }),
-    )
-    .await;
-    tool(
-        service.peer(),
-        "pen_lend",
-        json!({ "pen": "tester/f-1", "secs": 60 }),
     )
     .await;
     tool(

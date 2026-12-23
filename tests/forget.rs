@@ -42,7 +42,7 @@ fn pen(name: &str) -> Pen {
 }
 
 fn reader(conn: &Connection, name: &str) -> Reader {
-    Reader::pen(&pen(name)).in_tree(conn).with_borrowed(conn)
+    Reader::pen(&pen(name)).in_tree(conn)
 }
 
 fn add_memory(conn: &Connection, key: &str, title: &str, body: &str, owner: &str, audience: &str) {

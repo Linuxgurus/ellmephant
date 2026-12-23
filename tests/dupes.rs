@@ -1074,9 +1074,7 @@ fn a_plan_refuses_a_merge_the_caller_cannot_write_and_the_owner_can_still_plan()
     add_owned_duplicate(&conn, &embedder, "aaa-dup", "stet", "2026-01-01 00:00:00");
     add_owned_duplicate(&conn, &embedder, "bbb-dup", "stet", "2026-01-02 00:00:00");
 
-    let cline = Reader::pen(&ellmephant::names::Pen::new("cline").unwrap())
-        .in_tree(&conn)
-        .with_borrowed(&conn);
+    let cline = Reader::pen(&ellmephant::names::Pen::new("cline").unwrap()).in_tree(&conn);
     let plan = dupes::plan_for(&conn, &cline, 0.05, 50).unwrap();
     assert!(
         plan.steps.is_empty(),
@@ -1091,9 +1089,7 @@ fn a_plan_refuses_a_merge_the_caller_cannot_write_and_the_owner_can_still_plan()
         "{reason}"
     );
 
-    let stet = Reader::pen(&ellmephant::names::Pen::new("stet").unwrap())
-        .in_tree(&conn)
-        .with_borrowed(&conn);
+    let stet = Reader::pen(&ellmephant::names::Pen::new("stet").unwrap()).in_tree(&conn);
     let plan = dupes::plan_for(&conn, &stet, 0.05, 50).unwrap();
     assert_eq!(
         plan.steps.len(),
@@ -1119,9 +1115,7 @@ fn authority_is_checked_for_both_the_keeper_and_the_absorbed_row() {
         "stet",
         "2026-01-02 00:00:00",
     );
-    let cline = Reader::pen(&ellmephant::names::Pen::new("cline").unwrap())
-        .in_tree(&conn)
-        .with_borrowed(&conn);
+    let cline = Reader::pen(&ellmephant::names::Pen::new("cline").unwrap()).in_tree(&conn);
     let plan = dupes::plan_for(&conn, &cline, 0.05, 50).unwrap();
     assert!(
         plan.steps.is_empty(),
@@ -1142,9 +1136,7 @@ fn authority_is_checked_for_both_the_keeper_and_the_absorbed_row() {
         "stet",
         "2026-01-01 00:00:00",
     );
-    let cline = Reader::pen(&ellmephant::names::Pen::new("cline").unwrap())
-        .in_tree(&conn)
-        .with_borrowed(&conn);
+    let cline = Reader::pen(&ellmephant::names::Pen::new("cline").unwrap()).in_tree(&conn);
     let plan = dupes::plan_for(&conn, &cline, 0.05, 50).unwrap();
     assert!(
         plan.steps.is_empty(),

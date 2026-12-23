@@ -1,6 +1,5 @@
 use ellmephant::embed::HashEmbedder;
 use ellmephant::names::{Key, Pen};
-use ellmephant::store::audience::Reader;
 use ellmephant::store::{self, Memory};
 
 mod common;
@@ -93,91 +92,4 @@ fn a_frozen_pen_cannot_write_while_its_rows_still_answer() {
 
     store::unfreeze(&conn, &hand, &james).unwrap();
     assert!(rewrite(&conn, "hand-work", "hand").is_empty());
-}
-
-#[test]
-fn who_can_lists_the_writers_the_tree_grants() {
-    let (_dir, conn) = tree();
-    let embedder = HashEmbedder::new(DIM);
-    add(&conn, &embedder, "stets-note", "stet");
-
-    let reader = Reader::pen(&Pen::new("cline").unwrap()).in_tree(&conn);
-    let facts = store::who_can(&conn, &reader, &Key::new("stets-note").unwrap()).unwrap();
-    assert_eq!(facts.owner.as_deref(), Some("stet"));
-    assert!(!facts.commons);
-    let names: Vec<&str> = facts.writers.iter().map(Pen::as_str).collect();
-    assert_eq!(names, vec!["estate", "james", "stet"]);
-    assert!(!names.contains(&"cline"), "a sibling may not write it");
-
-    store::disclaim(
-        &conn,
-        &Key::new("stets-note").unwrap(),
-        &Pen::new("stet").unwrap(),
-        false,
-    )
-    .unwrap();
-    let facts = store::who_can(&conn, &reader, &Key::new("stets-note").unwrap()).unwrap();
-    assert!(facts.commons);
-    assert_eq!(facts.owner.as_deref(), Some("commons"));
-    assert!(facts.writers.iter().any(|p| p == "cline"));
-
-    let err = store::who_can(&conn, &reader, &Key::new("missing").unwrap()).unwrap_err();
-    assert!(err.to_string().contains("missing"));
-}
-
-#[test]
-fn who_can_omits_a_frozen_pen() {
-    let (_dir, conn) = tree();
-    let embedder = HashEmbedder::new(DIM);
-    add(&conn, &embedder, "stets-note", "stet");
-    store::freeze(
-        &conn,
-        &Pen::new("stet").unwrap(),
-        &Pen::new("james").unwrap(),
-    )
-    .unwrap();
-    let reader = Reader::pen(&Pen::new("james").unwrap()).in_tree(&conn);
-    let facts = store::who_can(&conn, &reader, &Key::new("stets-note").unwrap()).unwrap();
-    let names: Vec<&str> = facts.writers.iter().map(Pen::as_str).collect();
-    assert_eq!(names, vec!["estate", "james"]);
-}
-
-#[test]
-fn a_pen_declares_its_external_names_and_whois_reports_them() {
-    let (_dir, conn) = tree();
-    let james = Pen::new("james").unwrap();
-    let stet = Pen::new("stet").unwrap();
-    let first =
-        store::declare_external_id(&conn, &james, "forge:git.vn.linuxguru.net", "jblack").unwrap();
-    assert_eq!(first.namespace, "forge:git.vn.linuxguru.net");
-    assert_eq!(first.name, "jblack");
-    assert!(!first.declared.is_empty());
-
-    let again =
-        store::declare_external_id(&conn, &james, "forge:git.vn.linuxguru.net", "jblack").unwrap();
-    assert_eq!(
-        again.declared, first.declared,
-        "declaring twice is idempotent"
-    );
-
-    let err = store::declare_external_id(&conn, &stet, "forge:git.vn.linuxguru.net", "jblack")
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("already declared by james"), "{err}");
-
-    store::declare_external_id(&conn, &james, "email", "james@linuxguru.net").unwrap();
-    let plain = store::whois(&conn, &james, &james).unwrap();
-    let names: Vec<(&str, &str)> = plain
-        .identities
-        .iter()
-        .map(|i| (i.namespace.as_str(), i.name.as_str()))
-        .collect();
-    assert_eq!(
-        names,
-        vec![
-            ("email", "james@linuxguru.net"),
-            ("forge:git.vn.linuxguru.net", "jblack"),
-        ]
-    );
-    assert!(store::declare_external_id(&conn, &james, " ", "x").is_err());
 }

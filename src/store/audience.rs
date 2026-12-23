@@ -138,10 +138,8 @@ pub struct Reader {
     pen: Option<String>,
     extra: Vec<String>,
     own_subtree: Vec<String>,
-    borrowed_pens: Vec<String>,
     root: bool,
     down: Vec<String>,
-    borrowed: Vec<String>,
     all: bool,
 }
 
@@ -180,10 +178,8 @@ impl Reader {
             pen: Some(pen(name.as_str())),
             extra: Vec::new(),
             own_subtree: Vec::new(),
-            borrowed_pens: Vec::new(),
             root: false,
             down: Vec::new(),
-            borrowed: Vec::new(),
             all: false,
         }
     }
@@ -210,59 +206,6 @@ impl Reader {
             }
         }
         self
-    }
-
-    pub fn with_borrowed(mut self, conn: &rusqlite::Connection) -> Self {
-        let Some(p) = self.pen.clone() else {
-            return self;
-        };
-        let me = p.strip_prefix(PEN).unwrap_or(&p);
-        let Ok(me) = Pen::new(me) else {
-            return self;
-        };
-        let Ok(held) = crate::store::sudo::reachable(conn, &me) else {
-            return self;
-        };
-        for (pid, name, _source) in held {
-            let bare = name.key();
-            let token = format!("{PEN}{bare}");
-            if !self.extra.contains(&token) {
-                self.extra.push(token.clone());
-            }
-            if !self.borrowed_pens.contains(&bare) {
-                self.borrowed_pens.push(bare.clone());
-                self.borrowed.push(token);
-            }
-            let Ok(row) = crate::store::pen::by_id(conn, pid) else {
-                continue;
-            };
-            if row.parent.is_none() {
-                self.root = true;
-            }
-            let Ok(ancestors) = crate::store::pen::PenTree::new(conn).ancestors(&row) else {
-                continue;
-            };
-            for row in std::iter::once(row).chain(ancestors) {
-                let t = format!("{SUBTREE}{}", row.name.to_ascii_lowercase());
-                if !self.extra.contains(&t) {
-                    self.extra.push(t.clone());
-                    if !self.borrowed.contains(&t) {
-                        self.borrowed.push(t);
-                    }
-                }
-            }
-        }
-        self
-    }
-
-    pub fn is_borrowed(&self, audience: &Audience) -> bool {
-        if self.exact(audience) {
-            return false;
-        }
-        if Self::matches(audience, &self.own_subtree) {
-            return false;
-        }
-        self.root || Self::matches(audience, &self.borrowed)
     }
 
     pub fn as_root(mut self) -> Self {
@@ -301,9 +244,7 @@ impl Reader {
             pen: None,
             extra: Vec::new(),
             own_subtree: Vec::new(),
-            borrowed_pens: Vec::new(),
             root: true,
-            borrowed: Vec::new(),
             down: Vec::new(),
             all: true,
         }
@@ -374,13 +315,6 @@ impl Reader {
             let token = t.token();
             token == *me || self.extra.contains(&token)
         })
-    }
-
-    fn matches(audience: &Audience, tokens: &[String]) -> bool {
-        audience
-            .parse()
-            .iter()
-            .any(|t| tokens.iter().any(|x| *x == t.token()))
     }
 
     pub fn scope(&self) -> Scope {

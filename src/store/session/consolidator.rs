@@ -22,9 +22,7 @@ impl Session {
 
     pub fn short_term_group_pull(&self, caller: &Pen, limit: usize) -> Result<GroupPull> {
         let max_distance = self.default_max_distance();
-        let reader = Reader::pen(caller)
-            .in_tree(&self.conn)
-            .with_borrowed(&self.conn);
+        let reader = Reader::pen(caller).in_tree(&self.conn);
         self.encoder.with_optional(|embedder, embedder_error| {
             consolidator::group_pull_with(
                 &self.conn,

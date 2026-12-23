@@ -170,16 +170,6 @@ fn a_lost_owner_row_is_not_writable_until_adopted_and_the_finder_lists_it() {
     assert_eq!(rows[0].key, "lost");
     assert_eq!(rows[0].why, "lost-owner");
 
-    let reader = Reader::pen(&Pen::new("stet").unwrap());
-    let facts = store::who_can(&conn, &reader, &Key::new("lost").unwrap()).unwrap();
-    assert!(!facts.commons);
-    assert_eq!(facts.owner, None);
-    assert!(
-        facts.writers.is_empty(),
-        "no pen may write a lost-owner row: {:?}",
-        facts.writers
-    );
-
     store::adopt(
         &conn,
         &Key::new("lost").unwrap(),
@@ -208,17 +198,6 @@ fn a_commons_row_is_deliberately_writable_by_every_pen_and_owned_by_commons() {
     .expect("disclaim");
 
     assert_eq!(owner(&conn, "shared").as_deref(), Some("commons"));
-    let reader = Reader::pen(&Pen::new("cline").unwrap());
-    let facts = store::who_can(&conn, &reader, &Key::new("shared").unwrap()).unwrap();
-    assert!(facts.commons);
-    assert_eq!(facts.owner.as_deref(), Some("commons"));
-    let writers: Vec<&str> = facts.writers.iter().map(Pen::as_str).collect();
-    assert!(writers.contains(&"cline"), "{writers:?}");
-    assert!(writers.contains(&"stet"), "{writers:?}");
-    assert!(
-        !writers.contains(&"commons"),
-        "the sentinel never acts: {writers:?}"
-    );
     rewrite(&conn, "shared", "cline").expect("every pen writes the commons");
     assert_eq!(owner(&conn, "shared").as_deref(), Some("commons"));
 

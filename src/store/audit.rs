@@ -8,7 +8,6 @@ pub enum Why {
     Subtree,
     Search,
     Forensic,
-    Borrowed,
 }
 
 impl Why {
@@ -17,7 +16,6 @@ impl Why {
             Why::Subtree => "subtree",
             Why::Search => "search",
             Why::Forensic => "forensic",
-            Why::Borrowed => "borrowed",
         }
     }
 }

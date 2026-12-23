@@ -156,7 +156,7 @@ fn record_relearning(conn: &Connection, information: &str, pen: &Pen) -> Result<
         return Ok(0);
     };
     let now = clock::now(conn)?;
-    let reader = Reader::pen(pen).in_tree(conn).with_borrowed(conn);
+    let reader = Reader::pen(pen).in_tree(conn);
     let candidates: Vec<(i64, String, Option<String>)> = {
         let mut stmt = conn.prepare(
             "SELECT id, pen, audience FROM short_term_discard
@@ -599,7 +599,7 @@ fn exact_live_key(conn: &Connection, information: &str) -> Result<Option<String>
 }
 
 fn lexical_targets(conn: &Connection, information: &str, pen: &Pen) -> Result<Vec<String>> {
-    let reader = Reader::pen(pen).in_tree(conn).with_borrowed(conn);
+    let reader = Reader::pen(pen).in_tree(conn);
     let visible = reader.visible_ids(conn)?;
     let hits = crate::index::fts::search(conn, information, 200)?;
     let mut keys = BTreeSet::new();

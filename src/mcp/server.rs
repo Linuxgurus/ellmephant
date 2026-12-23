@@ -134,29 +134,6 @@ impl MemoryServer {
         }
     }
 
-    /// Advisory `near` receipt for a created row (#257). Runs on a read-only session after the
-    /// write commits, so it never holds the writer lock or changes the write.
-    pub(crate) async fn near_receipt(
-        &self,
-        key: &str,
-        reader: crate::store::audience::Reader,
-    ) -> Vec<crate::store::near::Near> {
-        let Ok(key) = crate::names::Key::new(key) else {
-            return Vec::new();
-        };
-        let label = key.to_string();
-        match self
-            .with_read("memory_upsert_near", reader, move |s| s.near_for_key(&key))
-            .await
-        {
-            Ok(near) => near,
-            Err(err) => {
-                tracing::warn!(key = %label, error = %err, "near receipt failed; omitting");
-                Vec::new()
-            }
-        }
-    }
-
     pub(crate) fn bump_visit(&self, key: &str) -> Option<i64> {
         let session = self.session.try_lock().ok()?;
         let key = crate::names::Key::new(key).ok()?;

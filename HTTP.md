@@ -57,6 +57,7 @@ so a client that falls back between them must `initialize` twice:
 | --- | --- | --- |
 | `/mcp` | every tool | clients that cannot call REST (opencode, TypingMind, fingers) |
 | `/mcp/core` | the `core` rows of [`TOOLS`] — recall, writes, projects, communication | a brain that can call the REST API for the rest |
+| `tool_sets` (MCP tool) | the menu index: default `core` tools and named loadable `sets` with one-line notes | a client that wants a small menu and loads sets on demand |
 
 The split is an **advertisement**, not a permission: a client on `/mcp/core` that names a non-core
 tool still reaches it. `GET /api` is the surface map: every op, the core door's included, one entry

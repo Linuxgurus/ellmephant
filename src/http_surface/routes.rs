@@ -7,6 +7,11 @@ pub struct Route {
 pub const ROUTES: &[Route] = &[
     Route {
         method: "GET",
+        path: "/tool_sets",
+        tool: "tool_sets",
+    },
+    Route {
+        method: "GET",
         path: "/whoami",
         tool: "whoami",
     },

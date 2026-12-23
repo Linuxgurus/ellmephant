@@ -108,6 +108,7 @@ fn routes(
     use crate::http_surface as surface;
     axum::Router::new()
         .route("/health", axum::routing::get(crate::http::health))
+        .route("/tool_sets", axum::routing::get(surface::tool_sets))
         .route("/whoami", axum::routing::get(surface::whoami))
         .route("/whois/{pen}", axum::routing::get(surface::whois))
         .route("/who_can", axum::routing::get(surface::who_can))

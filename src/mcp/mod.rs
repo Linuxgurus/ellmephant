@@ -182,6 +182,56 @@ mod tests {
         }
     }
 
+    #[test]
+    fn every_tool_has_exactly_one_home_in_the_menu_classification() {
+        let mut seen = std::collections::BTreeSet::new();
+        for set in tool_sets() {
+            assert!(!set.note.is_empty(), "set {} has no note", set.name);
+            for name in set.tools {
+                assert!(
+                    TOOLS.iter().any(|spec| spec.name == *name),
+                    "set {} names `{name}`, which is not in TOOLS",
+                    set.name
+                );
+                assert!(
+                    seen.insert(*name),
+                    "`{name}` appears in more than one bucket of the tool classification"
+                );
+            }
+        }
+        for spec in TOOLS {
+            assert!(
+                seen.contains(spec.name),
+                "`{}` is in TOOLS but in no core/set bucket — give it a home",
+                spec.name
+            );
+        }
+    }
+
+    #[test]
+    fn tool_sets_index_reports_core_sets_and_notes() {
+        let json = tool_sets_json();
+        let core: Vec<&str> = json["core"]
+            .as_array()
+            .expect("core array")
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert!(core.contains(&"tool_sets"));
+        assert_eq!(core, CORE_SET.tools);
+        for set in SETS {
+            assert_eq!(
+                json["sets"][set.name],
+                serde_json::json!(set.tools),
+                "set {} missing from tool_sets JSON",
+                set.name
+            );
+            assert_eq!(json["notes"][set.name], set.note);
+        }
+        assert_eq!(set_tools("channels"), Some(set_tools("channels").unwrap()));
+        assert_eq!(set_tools("nope"), None);
+    }
+
     /// #317: the catalogue must not name an instrument the binary no longer has. `mail_ack`
     /// and a mail cursor were dropped with migration 0046 (#283); a description that still
     /// promises them makes an agent report a consequence that cannot happen.
@@ -597,7 +647,10 @@ mod tools;
 mod transport;
 
 pub(crate) use catalog::group_of;
-pub use catalog::{TOOLS, ToolSpec, core_count, core_tools, is_core, spec};
+pub use catalog::{
+    CORE_SET, SETS, TOOLS, ToolSet, ToolSpec, core_count, core_tools, is_core, set_tools, spec,
+    tool_sets, tool_sets_json,
+};
 pub use params::*;
 pub use transport::*;
 

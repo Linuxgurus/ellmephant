@@ -1,4 +1,4 @@
-# Measuring `learn()` — the week after the flags go on (#401)
+# Measuring `learn()` — the week after learn() ships (#401)
 
 This is the baseline and the pass/fail thresholds for the one-week measurement of the
 short-term memory queue (`soma/ellmephant#390`). The thresholds are written **before** the
@@ -6,14 +6,14 @@ week starts. The reporting schedule lives in soma/brain; the store only exposes 
 
 ## Setup
 
-1. `short_term_enabled_pens = stet` in store config. No other pen is enabled during the trial. The writer calls `learn(about, facts, expiration?, tags?)`: `about` is the entity/place the facts are about, `facts` one or more facts (each ≤250 chars), `tags` optional.
+1. `learn()` is enabled for all pens; there is no per-pen flag. The writer calls `learn(about, facts, expiration?, tags?)`: `about` is the entity/place the facts are about, `facts` one or more facts (each ≤250 chars), `tags` optional.
    `memory_upsert` and `memory_append` remain available as the admin/migration path.
 2. A lightweight gate runs every **60 seconds**: it calls the read-only `short_term_group_peek`
    (the same grouping as `short_term_group_pull`, without claiming). Only when a group is due does it
    wake the brain's consolidator LLM task; that turn loops `short_term_group_pull` until empty,
    processing every due group with receipts. Prompt, model and budget live in soma/brain — the store
    has no key and no schedule.
-3. Record the baseline the day the flag turns on. Do not edit the thresholds afterwards.
+3. Record the baseline the day the week starts. Do not edit the thresholds afterwards.
 
 ## Baseline to record before the week
 
@@ -30,7 +30,7 @@ From `memory_health` (visible scope for the maintenance/brain reader):
 | `dangling` | |
 
 From the store's short-term report verb (`short_term_report(days, sample_limit)` — `days` 1..365,
-default 7; there is no `window` parameter, so record the baseline snapshot when the flag turns
+default 7; there is no `window` parameter, so record the baseline snapshot when the week starts
 on and read the week with `days = 7`):
 
 | field | baseline |

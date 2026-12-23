@@ -54,15 +54,6 @@ fn reader(conn: &Connection, name: &str) -> Reader {
     Reader::pen(&pen(name)).in_tree(conn).with_borrowed(conn)
 }
 
-fn enable(conn: &Connection, pens: &str) {
-    conn.execute(
-        "INSERT INTO config (key, value) VALUES ('short_term_enabled_pens', ?1) \
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        [pens],
-    )
-    .expect("enable flag");
-}
-
 fn enqueue(conn: &Connection, information: &str, author: &str, audience: Option<&str>) -> i64 {
     conn.execute(
         "INSERT INTO short_term (information, pen, kind, audience, status)
@@ -213,7 +204,6 @@ fn discard_window_reason_breakdown_and_sample_are_scoped() {
 #[test]
 fn a_later_remember_matching_a_discard_increments_and_never_reenqueues() {
     let (_dir, conn) = store();
-    enable(&conn, "stet");
     let first = discard(
         &conn,
         "the gateway is a pod, not a VIP",
@@ -290,7 +280,6 @@ fn a_later_remember_matching_a_discard_increments_and_never_reenqueues() {
 #[test]
 fn refused_remembers_do_not_trigger_relearning() {
     let (_dir, conn) = store();
-    enable(&conn, "stet");
     let id = discard(
         &conn,
         "gateway is a pod",
@@ -314,9 +303,6 @@ fn refused_remembers_do_not_trigger_relearning() {
     let too_long = format!("gateway pod {}", "x".repeat(250));
     assert!(learn(&conn, &too_long, None).is_err());
     assert!(learn(&conn, "   ", None).is_err());
-    enable(&conn, "cline");
-    assert!(learn(&conn, "gateway pod", None).is_err());
-    enable(&conn, "stet");
 
     let after: i64 = conn
         .query_row(
@@ -331,7 +317,6 @@ fn refused_remembers_do_not_trigger_relearning() {
 #[test]
 fn refusals_report_histogram_rate_and_visibility() {
     let (_dir, conn) = store();
-    enable(&conn, "stet");
     learn(&conn, "accepted one", None).expect("accepted 1");
     learn(&conn, "accepted two", None).expect("accepted 2");
     learn(&conn, "accepted three", None).expect("accepted 3");
@@ -363,7 +348,6 @@ fn refusals_report_histogram_rate_and_visibility() {
 #[test]
 fn old_discards_relearned_in_the_window_are_counted() {
     let (_dir, conn) = store();
-    enable(&conn, "stet");
     let _old = discard(
         &conn,
         "gateway is a pod",
@@ -383,7 +367,6 @@ fn old_discards_relearned_in_the_window_are_counted() {
 #[test]
 fn forget_discards_are_not_relearning_or_in_the_discard_queue() {
     let (_dir, conn) = store();
-    enable(&conn, "stet");
     conn.execute(
         "INSERT INTO short_term_discard
             (information, pen, kind, created, discarded_at, reason)
@@ -401,7 +384,6 @@ fn forget_discards_are_not_relearning_or_in_the_discard_queue() {
 #[test]
 fn relearning_matches_only_visible_rows_and_all_content_words() {
     let (_dir, conn) = store();
-    enable(&conn, "stet");
     let hidden = discard(
         &conn,
         "gateway is a pod",
@@ -581,7 +563,6 @@ async fn report_round_trips_over_mcp_and_http() {
     {
         let conn = db::open(&paths).expect("open");
         seed_pens(&conn);
-        enable(&conn, "stet");
         discard(
             &conn,
             "gateway is a pod",

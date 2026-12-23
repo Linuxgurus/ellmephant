@@ -37,10 +37,7 @@ never be empty. A new key needs both a `title` and a `body`. The reply's \
 the store's encode worker, so a semantic search straight after a write may not see it yet. Nothing on \
 the ROW records encoding state — the queue holds the work and the index holds the result, by design. \
 The same reply carries `body_chars` (stored body length) and `links` (only the `[[...]]` edges this \
-write created, project targets as `prj:key`; empty when none). On a CREATE the reply also carries \
-`near`: up to three visible existing rows whose stored vectors sit within cosine distance 0.10 of \
-the new document, each as `{key, distance, title}` (empty when nothing is near). It is an advisory \
-receipt naming what matched, never a refusal and never a change to the write; updates omit it. \
+write created, project targets as `prj:key`; empty when none). \
 PROVENANCE: pass `from_record: <record id>` when promoting a record-shelf row to a memory; the id \
 must name an existing record at write time, is stored in the `from_record` column, echoed in the \
 reply, and survives later pruning of the record. On merge/fold the keeper keeps its OWN \

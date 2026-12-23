@@ -18,7 +18,6 @@ mod consolidator;
 mod encode_batch;
 mod history;
 mod mail;
-mod near;
 mod record;
 mod short_term;
 

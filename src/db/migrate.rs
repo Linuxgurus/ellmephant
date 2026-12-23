@@ -446,10 +446,15 @@ pub fn run_with(conn: &Connection, allow_ahead: bool) -> Result<()> {
         if *version <= current {
             continue;
         }
-        let tx = conn.unchecked_transaction()?;
-        tx.execute_batch(sql)?;
-        tx.pragma_update(None, "user_version", version)?;
-        tx.commit()?;
+        let rebuilds_pen = *version == 65;
+        if rebuilds_pen {
+            conn.pragma_update(None, "foreign_keys", "OFF")?;
+        }
+        let applied = apply(conn, version, sql);
+        if rebuilds_pen {
+            conn.pragma_update(None, "foreign_keys", "ON")?;
+        }
+        applied?;
         if *version == 65
             && let Ok(Some(report)) = crate::db::meta::get(conn, COMMONS_REPORT)
         {
@@ -457,6 +462,14 @@ pub fn run_with(conn: &Connection, allow_ahead: bool) -> Result<()> {
         }
         current = *version;
     }
+    Ok(())
+}
+
+fn apply(conn: &Connection, version: &i32, sql: &str) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(sql)?;
+    tx.pragma_update(None, "user_version", version)?;
+    tx.commit()?;
     Ok(())
 }
 

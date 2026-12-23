@@ -1,5 +1,56 @@
+CREATE TABLE pen_new (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    name      TEXT NOT NULL UNIQUE,
+    kind      TEXT NOT NULL DEFAULT 'self' CHECK (kind IN ('self', 'finger', 'sentinel')),
+    parent_id INTEGER REFERENCES pen(id),
+    created   TEXT NOT NULL DEFAULT (datetime('now')),
+    ceased_at TEXT,
+    frozen_at TEXT,
+    frozen_by INTEGER REFERENCES pen(id)
+);
+
+INSERT INTO pen_new (id, name, kind, parent_id, created, ceased_at, frozen_at, frozen_by)
+SELECT id, name, kind, parent_id, created, ceased_at, frozen_at, frozen_by FROM pen;
+
+DROP TABLE pen;
+ALTER TABLE pen_new RENAME TO pen;
+
+CREATE INDEX pen_parent ON pen(parent_id);
+
+CREATE TRIGGER IF NOT EXISTS pen_name_unique_ci_insert
+BEFORE INSERT ON pen
+WHEN EXISTS (
+    SELECT 1 FROM pen WHERE lower(name) = lower(NEW.name) AND name <> NEW.name
+)
+BEGIN
+    SELECT RAISE(ABORT, 'a pen name is unique regardless of case');
+END;
+
+CREATE TRIGGER IF NOT EXISTS pen_name_unique_ci_update
+BEFORE UPDATE OF name ON pen
+WHEN EXISTS (
+    SELECT 1 FROM pen WHERE lower(name) = lower(NEW.name) AND id <> NEW.id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'a pen name is unique regardless of case');
+END;
+
+CREATE TRIGGER IF NOT EXISTS pen_name_ascii_insert
+BEFORE INSERT ON pen
+WHEN length(CAST(NEW.name AS BLOB)) <> length(NEW.name)
+BEGIN
+    SELECT RAISE(ABORT, 'a pen name is ASCII-only: case is folded with ASCII rules, so non-ASCII letters are refused');
+END;
+
+CREATE TRIGGER IF NOT EXISTS pen_name_ascii_update
+BEFORE UPDATE OF name ON pen
+WHEN length(CAST(NEW.name AS BLOB)) <> length(NEW.name)
+BEGIN
+    SELECT RAISE(ABORT, 'a pen name is ASCII-only: case is folded with ASCII rules, so non-ASCII letters are refused');
+END;
+
 INSERT OR IGNORE INTO pen (name, kind, parent_id)
-SELECT 'commons', 'self', (SELECT id FROM pen WHERE lower(name) = 'estate');
+SELECT 'commons', 'sentinel', (SELECT id FROM pen WHERE lower(name) = 'estate');
 
 WITH last_event AS (
     SELECT e.key, e.action

@@ -1393,7 +1393,7 @@ fn deeper_tree(conn: &rusqlite::Connection) {
     conn.execute_batch(
         "DELETE FROM pen;
          INSERT INTO pen (name, kind) VALUES ('estate', 'self');
-         INSERT INTO pen (name, kind, parent_id) VALUES ('commons', 'self', (SELECT id FROM pen WHERE name='estate'));
+         INSERT INTO pen (name, kind, parent_id) VALUES ('commons', 'sentinel', (SELECT id FROM pen WHERE name='estate'));
          INSERT INTO pen (name, kind, parent_id) VALUES ('james', 'self', (SELECT id FROM pen WHERE name='estate'));
          INSERT INTO pen (name, kind, parent_id) VALUES ('stet', 'self', (SELECT id FROM pen WHERE name='james'));
          INSERT INTO pen (name, kind, parent_id) VALUES ('cline', 'self', (SELECT id FROM pen WHERE name='james'));

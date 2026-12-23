@@ -213,58 +213,14 @@ fn routes(
             "/channels",
             axum::routing::get(surface::channel_list).post(surface::channel_create),
         )
-        .route(
-            "/channels/breach",
-            axum::routing::get(surface::channel_breach),
-        )
         .route("/channels/wait", axum::routing::get(surface::channel_wait))
         .route(
             "/channels/stream",
             axum::routing::get(surface::channel_stream),
         )
         .route(
-            "/channels/{channel}/members",
-            axum::routing::get(surface::channel_members),
-        )
-        .route(
-            "/channels/{channel}/invite",
-            axum::routing::post(surface::channel_invite),
-        )
-        .route(
-            "/channels/{channel}/gate",
-            axum::routing::post(surface::channel_set_gate),
-        )
-        .route(
-            "/channels/{channel}/events",
-            axum::routing::get(surface::channel_events),
-        )
-        .route(
-            "/channels/{channel}/retention",
-            axum::routing::post(surface::channel_set_retention),
-        )
-        .route(
-            "/channels/prune",
-            axum::routing::post(surface::channel_prune),
-        )
-        .route(
-            "/channels/fetch",
-            axum::routing::post(surface::channel_fetch),
-        )
-        .route(
-            "/channels/present",
-            axum::routing::post(surface::channel_present),
-        )
-        .route(
             "/channels/{channel}/messages",
             axum::routing::get(surface::channel_history).post(surface::channel_send),
-        )
-        .route(
-            "/channels/{channel}/join",
-            axum::routing::post(surface::channel_join),
-        )
-        .route(
-            "/channels/{channel}/leave",
-            axum::routing::post(surface::channel_leave),
         )
         .route(
             "/mail/surrogate/grant",

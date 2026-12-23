@@ -465,7 +465,7 @@ async fn http_refuses_an_unproven_writer_with_401() {
             StatusCode::UNAUTHORIZED,
             "HTTP {} must refuse a caller with NO identity at the authority gate (401), not later \
              and not by accident — the store would otherwise stamp `anonymous`, own nothing, and \
-             skip the channel gate",
+             skip the write gate",
             case.tool
         );
     }

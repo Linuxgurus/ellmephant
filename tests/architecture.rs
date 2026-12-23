@@ -36,21 +36,6 @@ fn code_only(source: &str) -> String {
         .join("\n")
 }
 
-#[test]
-fn only_ops_places_the_channel_gate() {
-    for dir in ["src/http_surface", "src/mcp/tools"] {
-        for (path, text) in sources(&root().join(dir)) {
-            let code = code_only(&text);
-            assert!(
-                !code.contains("channel_gate("),
-                "{} calls `channel_gate` directly — the gate belongs in `ops::`, once, or the next \
-                 verb copies whichever door its author read (the divergence #231 was filed over)",
-                path.display()
-            );
-        }
-    }
-}
-
 /// What this checks: no second `const`/`static` item named `*TOOLS` under `src/` outside the
 /// catalog. What it does not check: a list under another name, a function-local slice, a
 /// runtime `Vec`, a `match` arm, or anything under `tests/`. The name says exactly the former.
@@ -281,14 +266,7 @@ fn doors_never_place_authority_law_directly() {
     for dir in ["src/http_surface", "src/mcp/tools"] {
         for (path, text) in sources(&root().join(dir)) {
             let code = code_only(&text);
-            for needle in [
-                "channel_gate(",
-                "may_act_as(",
-                "Class::Record",
-                "Class::Acting",
-                "mail_grant(",
-                "mail_revoke(",
-            ] {
+            for needle in ["may_act_as(", "mail_grant(", "mail_revoke("] {
                 assert!(
                     !code.contains(needle),
                     "{} names `{needle}` directly — that decision belongs in `ops::` (or the \

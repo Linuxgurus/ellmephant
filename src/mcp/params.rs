@@ -1268,74 +1268,17 @@ pub struct ChannelHistoryParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ChannelFetchParams {
-    #[serde(default)]
-    #[schemars(
-        description = "Fetch only this channel's unread messages. Omit to listen to everything at once."
-    )]
-    pub channel: Option<String>,
-    #[serde(default)]
-    #[schemars(
-        description = "Maximum messages to FETCH (default 50, capped at 500). Fetching marks them listened; use `channel_history` to re-read without touching the ledger."
-    )]
-    pub limit: Option<i64>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ChannelMemberParams {
-    #[schemars(
-        description = "The channel key, without the `#`. Joining `ops_team` also joins `emergency`, in the same transaction: a team that runs the cluster must be reachable when it falls over."
-    )]
-    pub channel: String,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ChannelInviteParams {
-    #[schemars(description = "The channel key, without the `#`.")]
-    pub channel: String,
-    #[schemars(
-        description = "The pen to put in the channel. `estate` or `james` only: an invitation has an inviter. Inviting to `ops_team` also puts the pen in `emergency`."
-    )]
-    pub pen: String,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ChannelPresentParams {
-    #[serde(default)]
-    #[schemars(
-        description = "A token for THIS step boundary (e.g. the task key plus a counter). The same token twice inside the short boundary window is the SAME opportunity and adds no miss; a long turn needs `turn_id` to stay one opportunity. Omit only if every call really is a new boundary."
-    )]
-    pub boundary: Option<String>,
-    #[serde(default)]
-    #[schemars(
-        description = "Optional token for the TURN, distinct from the per-step `boundary` (e.g. `brain-48369`). While the same turn_id is presented inside the turn fail-safe window, it is the SAME opportunity and adds no miss even when the step token changes or the turn runs past two minutes. A different turn_id is a new opportunity; absent falls back to the short boundary window. The ledger records both tokens."
-    )]
-    pub turn_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct ChannelWaitParams {
     #[serde(default)]
     #[schemars(
-        description = "Return messages the pen was TOLD with `seq` greater than this. Omit (or 0) for everything it has been told."
+        description = "Return messages from other pens with `seq` greater than this. Omit to start at the current head; `0` replays the log."
     )]
     pub after: Option<i64>,
     #[serde(default)]
     #[schemars(
-        description = "Seconds to wait for something to arrive (default 0 = answer now, max 25). ★ This is a WAIT, not a listen: it moves no receipt, so it can never make a pen look up to date."
+        description = "Seconds to wait for something to arrive (default 0 = answer now, max 25). A wait does not move the read position; call `channel_history` to read."
     )]
     pub timeout_secs: Option<u64>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ChannelMembersParams {
-    #[schemars(description = "The channel key, without the `#`.")]
-    pub channel: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -1347,55 +1290,6 @@ pub struct ChannelCreateParams {
     pub channel: String,
     #[schemars(description = "Human title, shown in the listing.")]
     pub title: String,
-    #[serde(default)]
-    #[schemars(
-        description = "`open` (every live self unless it opts out, default) or `list` (invite-only)."
-    )]
-    pub members: Option<String>,
-    #[serde(default)]
-    #[schemars(
-        description = "What stops working while a member is behind: `none` (default), `writes`, or `all`. ★ A channel with any gate but `none` can only be created by `estate` or `james`, because a channel that can stop a pen writing to the record is a decision that gets a name attached."
-    )]
-    pub gate: Option<String>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ChannelGateParams {
-    #[schemars(description = "The channel key, without the `#`.")]
-    pub channel: String,
-    #[schemars(
-        description = "`none`, `writes` or `all`. ★ `estate` or `james` only: every change is recorded as a `channel_event` row, so a lock always has a name on it."
-    )]
-    pub gate: String,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ChannelEventsParams {
-    #[schemars(description = "The channel key, without the `#`.")]
-    pub channel: String,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ChannelRetentionParams {
-    #[schemars(description = "The channel key, without the `#`.")]
-    pub channel: String,
-    #[schemars(
-        description = "Seconds of message TEXT to keep; `0` = forever (the default). ★ A prune empties `body` and sets `pruned_at`; the message row, its seq and every delivery row survive, so 'you were told seq N' stays answerable. `estate` or `james` only, and the change is recorded."
-    )]
-    pub keep_secs: i64,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ChannelPruneParams {
-    #[serde(default)]
-    #[schemars(
-        description = "Prune only this channel. Omit to prune every channel that has a `keep_secs`."
-    )]
-    pub channel: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]

@@ -101,7 +101,7 @@ These are seeds into tables, not the authority itself, and are unaffected by thi
 
 Until #231 the two adapters answered "who is writing" separately, and disagreed. On HTTP a write
 with **no** proof, or with a **forged** one, was treated as `anonymous` — `owner NULL`, which since
-#119 means any pen may rewrite the row — and `channel_gate` was skipped, because the gate only runs
+#119 means any pen may rewrite the row — and the write gate was skipped, because it only ran
 `if let Some(caller)`. The MCP door refused both. The same store, two answers.
 
 Now there is one `identity::Caller` per request, and `Caller::pen()` fails on **both** cases:

@@ -3,7 +3,7 @@ mod common;
 use common::{count, temp_store};
 use ellmephant::db;
 use ellmephant::db::migrate;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 fn object_exists(conn: &Connection, kind: &str, name: &str) -> bool {
     count(
@@ -184,6 +184,35 @@ fn a_pre_0066_store_drops_config_granted_by_and_config_event_and_keeps_rows() {
          CREATE INDEX idx_memory_link_rel ON memory_link(rel);",
     )
     .unwrap();
+    conn.execute("DROP TABLE channel_read", []).unwrap();
+    for column in [
+        "members TEXT NOT NULL DEFAULT 'open'",
+        "gate TEXT NOT NULL DEFAULT 'none'",
+        "grace_secs INTEGER NOT NULL DEFAULT 0",
+        "clock TEXT NOT NULL DEFAULT 'delivery'",
+        "misses_to_gate INTEGER NOT NULL DEFAULT 1",
+        "lock_max_secs INTEGER NOT NULL DEFAULT 0",
+        "keep_secs INTEGER NOT NULL DEFAULT 0",
+    ] {
+        conn.execute(&format!("ALTER TABLE channel ADD COLUMN {column}"), [])
+            .unwrap();
+    }
+    conn.execute_batch(
+        "CREATE TABLE channel_member (channel TEXT, pen_id INTEGER, state TEXT, PRIMARY KEY (channel, pen_id));
+         CREATE TABLE channel_boundary (pen_id INTEGER PRIMARY KEY, boundary TEXT, at TEXT);
+         CREATE TABLE channel_boundary_event (id INTEGER PRIMARY KEY, pen_id INTEGER, boundary TEXT, turn_id TEXT, counted INTEGER, at TEXT);
+         CREATE TABLE channel_event (id INTEGER PRIMARY KEY, at TEXT, channel TEXT, pen_id INTEGER, action TEXT, was TEXT, now TEXT);
+         CREATE TABLE channel_delivery (
+             seq INTEGER NOT NULL,
+             pen_id INTEGER NOT NULL,
+             available_at TEXT NOT NULL,
+             presented_at TEXT,
+             fetched_at TEXT,
+             misses INTEGER NOT NULL DEFAULT 0,
+             PRIMARY KEY (seq, pen_id)
+         );",
+    )
+    .unwrap();
     conn.execute(
         "INSERT INTO config (key, value, set_audience, read_audience, source)
          VALUES ('kept', 'v', 'pen:estate', 'public', 'before 0066')",
@@ -284,6 +313,35 @@ fn a_v65_store_loses_the_consistency_schema_on_open() {
              CREATE INDEX idx_memory_recheck_by ON memory(recheck_by);
              CREATE INDEX idx_project_recheck_by ON project(recheck_by);
              CREATE INDEX idx_memory_link_rel ON memory_link(rel);",
+        )
+        .unwrap();
+        conn.execute("DROP TABLE channel_read", []).unwrap();
+        for column in [
+            "members TEXT NOT NULL DEFAULT 'open'",
+            "gate TEXT NOT NULL DEFAULT 'none'",
+            "grace_secs INTEGER NOT NULL DEFAULT 0",
+            "clock TEXT NOT NULL DEFAULT 'delivery'",
+            "misses_to_gate INTEGER NOT NULL DEFAULT 1",
+            "lock_max_secs INTEGER NOT NULL DEFAULT 0",
+            "keep_secs INTEGER NOT NULL DEFAULT 0",
+        ] {
+            conn.execute(&format!("ALTER TABLE channel ADD COLUMN {column}"), [])
+                .unwrap();
+        }
+        conn.execute_batch(
+            "CREATE TABLE channel_member (channel TEXT, pen_id INTEGER, state TEXT, PRIMARY KEY (channel, pen_id));
+             CREATE TABLE channel_boundary (pen_id INTEGER PRIMARY KEY, boundary TEXT, at TEXT);
+             CREATE TABLE channel_boundary_event (id INTEGER PRIMARY KEY, pen_id INTEGER, boundary TEXT, turn_id TEXT, counted INTEGER, at TEXT);
+             CREATE TABLE channel_event (id INTEGER PRIMARY KEY, at TEXT, channel TEXT, pen_id INTEGER, action TEXT, was TEXT, now TEXT);
+             CREATE TABLE channel_delivery (
+                 seq INTEGER NOT NULL,
+                 pen_id INTEGER NOT NULL,
+                 available_at TEXT NOT NULL,
+                 presented_at TEXT,
+                 fetched_at TEXT,
+                 misses INTEGER NOT NULL DEFAULT 0,
+                 PRIMARY KEY (seq, pen_id)
+             );",
         )
         .unwrap();
         insert(&conn, "kept", "Kept", "still here");
@@ -391,6 +449,7 @@ fn a_v4_store_gains_the_project_tables_on_open() {
          DROP TABLE IF EXISTS memory_triage;
          DROP TABLE IF EXISTS channel_event;
          DROP TABLE IF EXISTS channel_delivery;
+         DROP TABLE IF EXISTS channel_read;
          DROP TABLE IF EXISTS channel_message;
          DROP TABLE IF EXISTS channel_member;
          DROP TABLE IF EXISTS channel;
@@ -474,6 +533,7 @@ fn a_v5_store_gets_bare_keys_and_typed_edges() {
          DROP TABLE IF EXISTS memory_triage;
          DROP TABLE IF EXISTS channel_event;
          DROP TABLE IF EXISTS channel_delivery;
+         DROP TABLE IF EXISTS channel_read;
          DROP TABLE IF EXISTS channel_message;
          DROP TABLE IF EXISTS channel_member;
          DROP TABLE IF EXISTS channel;
@@ -654,6 +714,7 @@ fn a_v20_store_gains_the_pen_registry_on_open() {
          DROP TABLE IF EXISTS memory_triage;
          DROP TABLE IF EXISTS channel_event;
          DROP TABLE IF EXISTS channel_delivery;
+         DROP TABLE IF EXISTS channel_read;
          DROP TABLE IF EXISTS channel_message;
          DROP TABLE IF EXISTS channel_member;
          DROP TABLE IF EXISTS channel;
@@ -754,6 +815,7 @@ fn a_ghost_pen_called_anonymous_is_repaired_not_preserved() {
          DROP TABLE IF EXISTS memory_triage;
          DROP TABLE IF EXISTS channel_event;
          DROP TABLE IF EXISTS channel_delivery;
+         DROP TABLE IF EXISTS channel_read;
          DROP TABLE IF EXISTS channel_message;
          DROP TABLE IF EXISTS channel_member;
          DROP TABLE IF EXISTS channel;
@@ -849,6 +911,35 @@ fn a_v65_store_drops_borrowed_authority_tables_and_borrowed_read_rows() {
          CREATE INDEX idx_memory_link_rel ON memory_link(rel);",
     )
     .unwrap();
+    conn.execute("DROP TABLE channel_read", []).unwrap();
+    for column in [
+        "members TEXT NOT NULL DEFAULT 'open'",
+        "gate TEXT NOT NULL DEFAULT 'none'",
+        "grace_secs INTEGER NOT NULL DEFAULT 0",
+        "clock TEXT NOT NULL DEFAULT 'delivery'",
+        "misses_to_gate INTEGER NOT NULL DEFAULT 1",
+        "lock_max_secs INTEGER NOT NULL DEFAULT 0",
+        "keep_secs INTEGER NOT NULL DEFAULT 0",
+    ] {
+        conn.execute(&format!("ALTER TABLE channel ADD COLUMN {column}"), [])
+            .unwrap();
+    }
+    conn.execute_batch(
+        "CREATE TABLE channel_member (channel TEXT, pen_id INTEGER, state TEXT, PRIMARY KEY (channel, pen_id));
+         CREATE TABLE channel_boundary (pen_id INTEGER PRIMARY KEY, boundary TEXT, at TEXT);
+         CREATE TABLE channel_boundary_event (id INTEGER PRIMARY KEY, pen_id INTEGER, boundary TEXT, turn_id TEXT, counted INTEGER, at TEXT);
+         CREATE TABLE channel_event (id INTEGER PRIMARY KEY, at TEXT, channel TEXT, pen_id INTEGER, action TEXT, was TEXT, now TEXT);
+         CREATE TABLE channel_delivery (
+             seq INTEGER NOT NULL,
+             pen_id INTEGER NOT NULL,
+             available_at TEXT NOT NULL,
+             presented_at TEXT,
+             fetched_at TEXT,
+             misses INTEGER NOT NULL DEFAULT 0,
+             PRIMARY KEY (seq, pen_id)
+         );",
+    )
+    .unwrap();
     conn.execute_batch(
         "DROP TABLE private_read;
          CREATE TABLE private_read (
@@ -923,4 +1014,128 @@ fn a_v65_store_drops_borrowed_authority_tables_and_borrowed_read_rows() {
         err.to_string().contains("CHECK"),
         "the rebuilt table refuses borrowed again: {err}"
     );
+}
+
+#[test]
+fn a_v65_store_drops_the_channel_ledger_and_seeds_a_read_position() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    conn.execute(
+        "ALTER TABLE config ADD COLUMN granted_by INTEGER REFERENCES pen(id)",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch(include_str!("../migrations/0044_config_event.sql"))
+        .unwrap();
+    conn.execute_batch(
+        "ALTER TABLE memory ADD COLUMN recheck_by TEXT;
+         ALTER TABLE project ADD COLUMN recheck_by TEXT;
+         ALTER TABLE memory_link ADD COLUMN asserted_by TEXT NOT NULL DEFAULT 'anonymous';
+         ALTER TABLE memory_link ADD COLUMN asserted_at TEXT;
+         CREATE INDEX idx_memory_recheck_by ON memory(recheck_by);
+         CREATE INDEX idx_project_recheck_by ON project(recheck_by);
+         CREATE INDEX idx_memory_link_rel ON memory_link(rel);",
+    )
+    .unwrap();
+    conn.execute("DROP TABLE channel_read", []).unwrap();
+    for column in [
+        "members TEXT NOT NULL DEFAULT 'open'",
+        "gate TEXT NOT NULL DEFAULT 'none'",
+        "grace_secs INTEGER NOT NULL DEFAULT 0",
+        "clock TEXT NOT NULL DEFAULT 'delivery'",
+        "misses_to_gate INTEGER NOT NULL DEFAULT 1",
+        "lock_max_secs INTEGER NOT NULL DEFAULT 0",
+        "keep_secs INTEGER NOT NULL DEFAULT 0",
+    ] {
+        conn.execute(&format!("ALTER TABLE channel ADD COLUMN {column}"), [])
+            .unwrap();
+    }
+    conn.execute_batch(
+        "CREATE TABLE channel_member (channel TEXT, pen_id INTEGER, state TEXT, PRIMARY KEY (channel, pen_id));
+         CREATE TABLE channel_boundary (pen_id INTEGER PRIMARY KEY, boundary TEXT, at TEXT);
+         CREATE TABLE channel_boundary_event (id INTEGER PRIMARY KEY, pen_id INTEGER, boundary TEXT, turn_id TEXT, counted INTEGER, at TEXT);
+         CREATE TABLE channel_event (id INTEGER PRIMARY KEY, at TEXT, channel TEXT, pen_id INTEGER, action TEXT, was TEXT, now TEXT);
+         CREATE TABLE channel_delivery (
+             seq INTEGER NOT NULL,
+             pen_id INTEGER NOT NULL,
+             available_at TEXT NOT NULL,
+             presented_at TEXT,
+             fetched_at TEXT,
+             misses INTEGER NOT NULL DEFAULT 0,
+             PRIMARY KEY (seq, pen_id)
+         );",
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO pen (name, kind, parent_id) VALUES ('reader', 'self', (SELECT id FROM pen WHERE name = 'estate'));
+         INSERT INTO pen (name, kind, parent_id) VALUES ('other', 'self', (SELECT id FROM pen WHERE name = 'estate'));
+         INSERT INTO pen (name, kind, parent_id) VALUES ('reader2', 'self', (SELECT id FROM pen WHERE name = 'estate'));
+         INSERT INTO channel_message (channel, pen_id, body) VALUES ('general', (SELECT id FROM pen WHERE name = 'other'), 'one');
+         INSERT INTO channel_message (channel, pen_id, body) VALUES ('general', (SELECT id FROM pen WHERE name = 'other'), 'two');
+         INSERT INTO channel_message (channel, pen_id, body) VALUES ('changes', (SELECT id FROM pen WHERE name = 'other'), 'three');",
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO channel_delivery (seq, pen_id, available_at, fetched_at) VALUES
+            (1, (SELECT id FROM pen WHERE name = 'reader'), datetime('now'), datetime('now')),
+            (2, (SELECT id FROM pen WHERE name = 'reader'), datetime('now'), NULL),
+            (2, (SELECT id FROM pen WHERE name = 'reader2'), datetime('now'), datetime('now')),
+            (3, (SELECT id FROM pen WHERE name = 'reader2'), datetime('now'), datetime('now'));",
+    )
+    .unwrap();
+    conn.pragma_update(None, "user_version", 65).unwrap();
+    drop(conn);
+
+    let conn = db::open(&paths).expect("reopen");
+    assert_eq!(migrate::version(&conn).unwrap(), migrate::latest());
+    for table in [
+        "channel_boundary_event",
+        "channel_boundary",
+        "channel_delivery",
+        "channel_event",
+        "channel_member",
+    ] {
+        assert!(
+            !object_exists(&conn, "table", table),
+            "{table} should have been dropped"
+        );
+    }
+    assert!(object_exists(&conn, "table", "channel_read"));
+    for column in [
+        "members",
+        "gate",
+        "grace_secs",
+        "clock",
+        "misses_to_gate",
+        "lock_max_secs",
+        "keep_secs",
+    ] {
+        assert!(
+            !column_exists(&conn, "channel", column),
+            "channel.{column} should have been dropped"
+        );
+    }
+    for column in ["key", "title", "created"] {
+        assert!(column_exists(&conn, "channel", column));
+    }
+    assert_eq!(count(&conn, "SELECT count(*) FROM channel_message"), 3);
+    assert_eq!(count(&conn, "SELECT count(*) FROM channel"), 4);
+    let read = |name: &str, channel: &str| -> Option<i64> {
+        conn.query_row(
+            "SELECT last_seq FROM channel_read
+              WHERE pen_id = (SELECT id FROM pen WHERE name = ?1) AND channel = ?2",
+            params![name, channel],
+            |r| r.get(0),
+        )
+        .optional()
+        .unwrap()
+    };
+    assert_eq!(
+        read("reader", "general"),
+        Some(1),
+        "only fetched rows seed the cursor"
+    );
+    assert_eq!(read("reader", "changes"), None);
+    assert_eq!(read("reader2", "general"), Some(2));
+    assert_eq!(read("reader2", "changes"), Some(3));
 }

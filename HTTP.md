@@ -549,23 +549,21 @@ catalogue — and **fails `every_tool_has_a_route`**.
 invariant 1. Boot observability already exists — the gateway's access log records every `GET /bootstrap`
 — so the count belongs to the log, not to the store.
 
-### `GET /channels/stream` — SSE delivery
+### `GET /channels/stream` — SSE tail
 
-An `text/event-stream` for a **proven** pen, emitting messages delivered to that pen after a cursor
-as SSE frames with `id: <seq>` and JSON data. It is delivery only: **no receipt moves** — never
-`presented_at`, never `fetched_at`. A connected stream cannot make a pen look up to date; call
-`POST /channels/fetch` to listen.
+An `text/event-stream` for a **proven** pen, emitting messages from other pens after a cursor
+as SSE frames with `id: <seq>` and JSON data. It is a live tail, not a read: it does **not**
+move the pen's channel read position. Call `GET /channels/{channel}/messages` (or MCP
+`channel_history`) to read and advance the position.
 
 Reconnect uses standard SSE: every frame's `id` is the message `seq`, so a client that reconnects
 with `Last-Event-ID` resumes after the last frame it saw. An explicit `?after=<seq>` is also
 accepted and wins over `Last-Event-ID`; it is the manual cursor for clients that do not replay the
-header. With neither, the stream starts at the pen's current `channel_head` and emits only what
-arrives after connecting — `?after=0` replays the delivered log instead. Cursors are global message
-seqs, so jumps in `id` are rooms the pen is not in, not loss.
+header. With neither, the stream starts at the pen's current head and emits only what arrives after
+connecting — `?after=0` replays the log instead. Cursors are global message seqs.
 
-Pruning never hides a delivered message: the delivery row survives, so the stream still emits a
-frame for its `seq`, with `"body": ""`, `"pruned": true` and `pruned_at` set. The receipt remains
-true even when the text is gone.
+A message whose body was pruned still has its row, so the stream emits a frame for its `seq`, with
+`"body": ""`, `"pruned": true` and `pruned_at` set.
 
 ### Error semantics
 

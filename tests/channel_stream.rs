@@ -139,16 +139,17 @@ fn frame_json(frame: &str) -> serde_json::Value {
     serde_json::from_str(&data).expect("event data is JSON")
 }
 
-fn receipts(dir: &std::path::Path, seq: i64) -> (Option<String>, Option<String>) {
+fn read_position(dir: &std::path::Path, channel: &str) -> Option<i64> {
+    use rusqlite::OptionalExtension as _;
     let conn = db::open(&Paths::from_root(dir)).expect("open");
     conn.query_row(
-        "SELECT d.presented_at, d.fetched_at
-           FROM channel_delivery d JOIN pen p ON p.id = d.pen_id
-          WHERE d.seq = ?1 AND p.name = ?2",
-        rusqlite::params![seq, PEN],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        "SELECT last_seq FROM channel_read
+          WHERE pen_id = (SELECT id FROM pen WHERE name = ?1) AND channel = ?2",
+        rusqlite::params![PEN, channel],
+        |r| r.get(0),
     )
-    .expect("delivery row")
+    .optional()
+    .expect("read position")
 }
 
 #[tokio::test]
@@ -189,7 +190,7 @@ async fn stream_needs_a_proven_pen_and_a_valid_cursor() {
 }
 
 #[tokio::test]
-async fn stream_replays_after_a_cursor_without_moving_receipts() {
+async fn stream_replays_after_a_cursor_without_moving_the_read_position() {
     let (dir, app, secret) = setup();
     let one = send(dir.path(), "one");
     let two = send(dir.path(), "two");
@@ -216,9 +217,9 @@ async fn stream_replays_after_a_cursor_without_moving_receipts() {
     assert_eq!(doc["body"], serde_json::json!("two"));
     assert_eq!(doc["pruned"], serde_json::json!(false));
     assert_eq!(
-        receipts(dir.path(), two),
-        (None, None),
-        "delivery moved no presented_at and no fetched_at"
+        read_position(dir.path(), CHANNEL),
+        None,
+        "watching the stream moved no read position"
     );
     let unread =
         channel::unread(&db::open(&Paths::from_root(dir.path())).unwrap(), &pen(PEN)).unwrap();
@@ -289,7 +290,7 @@ async fn stream_without_a_cursor_starts_at_head_and_then_delivers_new_messages()
     let doc = frame_json(&frame);
     assert_eq!(doc["seq"], serde_json::json!(new));
     assert_eq!(doc["body"], serde_json::json!("new"));
-    assert_eq!(receipts(dir.path(), new), (None, None));
+    assert_eq!(read_position(dir.path(), CHANNEL), None);
     drop(stream);
 }
 
@@ -318,9 +319,9 @@ async fn pruned_text_is_an_explicit_frame_not_a_gap() {
     assert_eq!(doc["pruned"], serde_json::json!(true));
     assert!(doc["pruned_at"].is_string(), "{doc}");
     assert_eq!(
-        receipts(dir.path(), seq),
-        (None, None),
-        "the receipt survives pruning and the stream moves nothing"
+        read_position(dir.path(), CHANNEL),
+        None,
+        "the stream moves no read position"
     );
     drop(stream);
 }

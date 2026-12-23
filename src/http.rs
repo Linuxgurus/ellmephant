@@ -137,8 +137,6 @@ pub(crate) struct HealthReport {
     pub(crate) encode_pending: i64,
     pub(crate) encode_failed: i64,
     pub(crate) encode_oldest_s: Option<i64>,
-    pub(crate) short_term_pending: i64,
-    pub(crate) short_term_oldest_unencoded_age_s: Option<i64>,
     pub(crate) snapshot_age_s: Option<i64>,
     pub(crate) ready: bool,
     pub(crate) reason: Option<String>,
@@ -167,8 +165,6 @@ impl HealthReport {
             encode_pending: 0,
             encode_failed: 0,
             encode_oldest_s: None,
-            short_term_pending: 0,
-            short_term_oldest_unencoded_age_s: None,
             snapshot_age_s: None,
             ready: false,
             reason: Some(reason.to_string()),
@@ -214,14 +210,6 @@ impl HealthReport {
             format!("{} pending", self.encode_pending)
         };
         out.push_str(&format!("  {:<12}{queue}\n", "encode"));
-        let short_queue = if self.schema < 54 {
-            "not in schema v54 — the store is behind this binary".to_string()
-        } else if let Some(age) = self.short_term_oldest_unencoded_age_s {
-            format!("{} pending (oldest {}s)", self.short_term_pending, age)
-        } else {
-            format!("{} pending", self.short_term_pending)
-        };
-        out.push_str(&format!("  {:<12}{short_queue}\n", "short-term"));
         let snap = match self.snapshot_age_s {
             Some(age) => format!("{age}s ago"),
             None => "none yet — the backup is copying a LIVE database".to_string(),
@@ -255,8 +243,6 @@ impl HealthReport {
             "encode_pending": self.encode_pending,
             "encode_failed": self.encode_failed,
             "encode_oldest_s": self.encode_oldest_s,
-            "short_term_pending": self.short_term_pending,
-            "short_term_oldest_unencoded_age_s": self.short_term_oldest_unencoded_age_s,
             "snapshot_age_s": self.snapshot_age_s,
         })
     }
@@ -283,8 +269,6 @@ pub(crate) fn probe(paths: &Paths, watch: &LockWatch, started: Instant) -> Healt
         encode_pending: 0,
         encode_failed: 0,
         encode_oldest_s: None,
-        short_term_pending: 0,
-        short_term_oldest_unencoded_age_s: None,
         snapshot_age_s: None,
         ready: false,
         reason: None,

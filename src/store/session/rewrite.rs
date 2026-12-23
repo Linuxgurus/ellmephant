@@ -23,12 +23,4 @@ impl Session {
     ) -> Result<RebalanceOutcome> {
         rewrite::rebalance(&self.conn, from, to, fact, acted_by)
     }
-
-    pub fn short_term_report(
-        &self,
-        days: i64,
-        sample_limit: usize,
-    ) -> Result<crate::store::short_term_report::Report> {
-        crate::store::short_term_report::report(&self.conn, &self.reader, days, sample_limit)
-    }
 }

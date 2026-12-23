@@ -29,7 +29,6 @@ pub mod rewrite;
 mod rules;
 pub mod session;
 pub mod shape;
-pub mod short_term_report;
 pub mod slug;
 pub mod snapshot;
 pub mod stats;

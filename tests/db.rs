@@ -295,6 +295,43 @@ fn migration_71_drops_existing_short_term_tables_fts_and_vec() {
 }
 
 #[test]
+fn a_pre_0072_store_retires_short_term_enabled_pens_and_keeps_other_config_rows() {
+    let (_dir, paths) = temp_store();
+
+    let conn = db::open(&paths).unwrap();
+    conn.execute(
+        "INSERT INTO config (key, value, set_audience, read_audience, source)
+         VALUES ('short_term_enabled_pens', 'stet', 'pen:estate', 'public', 'before 0072')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO config (key, value, set_audience, read_audience, source)
+         VALUES ('kept', 'v', 'pen:estate', 'public', 'before 0072')",
+        [],
+    )
+    .unwrap();
+    conn.pragma_update(None, "user_version", 71).unwrap();
+    drop(conn);
+
+    let conn = db::open(&paths).expect("reopen");
+    assert_eq!(db::migrate::version(&conn).unwrap(), db::migrate::latest());
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT count(*) FROM config WHERE key = 'short_term_enabled_pens'"
+        ),
+        0,
+        "the retired short-term flag row is gone"
+    );
+    assert_eq!(
+        count(&conn, "SELECT count(*) FROM config WHERE key = 'kept'"),
+        1,
+        "retiring the flag leaves other config rows alone"
+    );
+}
+
+#[test]
 fn the_recess_rows_are_retired_and_a_reopen_does_not_resurrect_them() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).unwrap();

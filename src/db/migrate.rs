@@ -358,6 +358,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0071_drop_short_term.sql"),
         "retire the short-term memory queue: drop its tables, FTS indexes and vector index (#448)",
     ),
+    (
+        72,
+        include_str!("../../migrations/0072_retire_short_term_config.sql"),
+        "retire the short_term_enabled_pens config row (#450)",
+    ),
 ];
 
 pub const COMMONS_REPORT: &str = "migration.0065.commons_state";

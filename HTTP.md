@@ -204,7 +204,6 @@ becomes a compatibility shim for clients that speak it rather than a dependency 
 | `mail_search` | `GET /mail/search` | **implemented** |
 | `mail_prune` | `POST /mail/prune` | **implemented** |
 | `forget` | `POST /forget` | **implemented** |
-| `short_term_report` | `GET /short-term/report` | **implemented** |
 | — | `GET /health` | **implemented** |
 | — | `GET /bootstrap` | **implemented** |
 
@@ -294,8 +293,6 @@ healthy store, not a fault to 503 on or to fix with `reembed`. Read it as load, 
 - `encode_oldest_s` — how long the oldest pending document has waited, in seconds (`null` when the
   queue is empty). If it only grows, the worker is not running or not keeping up; nothing else in the
   store would say so.
-- `short_term_pending` / `short_term_oldest_unencoded_age_s` — legacy fields retained
-  zero/null until #450 removes the retired short-term metrics.
 
 `?format=json` returns the same fields as an object, with `"ready": false` and `"reason"`.
 
@@ -342,7 +339,6 @@ Reads — no auth, `?format=json` everywhere; pure except the `visits` counter:
 | GET | `/garbage` | `memory_garbage` | `?limit=` |
 | GET | `/projects` | `project_list` | `?status=&pattern=&mode=&tag=` |
 | GET | `/project/{key}` | `project_get` | `?hydrate=none\|snippet\|full` |
-| GET | `/short-term/report` | `short_term_report` | `?days=&sample_limit=` |
 
 Writes — **auth-gated by design and OPEN today** (invariant 3; set `ELLMEPHANT_WRITE_TOKEN` to close them):
 
@@ -359,7 +355,6 @@ Writes — **auth-gated by design and OPEN today** (invariant 3; set `ELLMEPHANT
 | POST | `/reembed` | `memory_reembed` | — **last**: heaviest lock holder, and `/health` watches it |
 | POST | `/forget` | `forget` | JSON `{"information"}` — memory key or free text; proven pen |
 
-**Direct write and delete (#448).** Callers write memories through `memory_upsert` (`POST /memory`) directly; the short-term `learn()` queue and its `short_term_*` claim / group / neighbour / receipt / list / forget verbs were retired with migration `0067_drop_short_term.sql`, which drops the short-term tables, FTS indexes and vector index. Deletes use `memory_delete` (`DELETE /memory/{key}`) or `forget` (`POST /forget`), a synchronous resolver that accepts a key or free text naming exactly one visible live memory, checks the caller's delete authority synchronously, and deletes through the existing delete path (history/versions preserved). Zero matches refuse with `no such target`; multiple matches refuse naming the candidate keys. `reminisce` now searches long-term memories only and returns a `long_term` section. The legacy `short_term_report` surface and the `short_term_pending` / `short_term_oldest_unencoded_age_s` health/stats fields are retained temporarily and report zero/null until #450 removes them.
 
 **Rewrite store verbs (#397).** `memory_split`, `memory_rebalance`, `memory_merge` and `memory_fold` write through the existing write path and emit a content-free decision row (`record` source=`consolidator`, kind=`run`, subject=`consolidator`, detail JSON with counts/sizes only — no memory keys or body text, because record rows are unscoped) for the weekly aggregate (#399). `memory_split` takes a source `key` and `parts` (each requires a NEW distinct `key`, `title`, `body`; optional `tags`, defaulting to the source's tags): the source key SURVIVES as the hub, its row rewritten to an index linking every part (previous body kept as a version with note `split into <keys>`), and each part is written with the source audience/keep_until, version note `split from <source>`, a link to the hub and its siblings, and its own encode queue entry. Incoming links to the source remain valid; outbound link edges are rebuilt from the written bodies. Refusals use the existing write authority and protected-lease rules on source and destinations; split never overwrites an existing destination row. `memory_rebalance` moves one fact from `from` to `to`: `fact` must exist in the source as an exact whitespace-normalised line or exact substring of one line; it is removed from the source and appended to the destination (not duplicated if already present), requires write authority and the protected lease on both keys, refuses an absent fact and refuses a move that would leave the source empty (naming `memory_merge`/`memory_delete`), snapshots both sides with notes `rebalance to <to>` and `rebalance from <from>`, updates links and encode queue in the same transaction. `memory_merge` also snapshots the absorbed source before deletion (note `merge into <into>`) so its dead-key history is kept, snapshots the survivor before appending (`merge from <from>`), and records its decision row; `memory_fold` records action `grow`.
 

@@ -7,7 +7,7 @@ use super::{Memory, MergeOutcome, Patch};
 use crate::error::{Error, Result};
 use crate::index;
 use crate::names::{Audience, Key, Pen};
-use crate::store::{audience, encode, links, pen, rules, slug, sudo, tags, version};
+use crate::store::{audience, encode, links, pen, rules, slug, tags, version};
 
 fn taken_variants(conn: &Connection, base: &str) -> Result<HashSet<String>> {
     let mut stmt = conn.prepare("SELECT key FROM memory WHERE key LIKE ?1")?;
@@ -97,21 +97,12 @@ fn check_body(body: &str) -> Result<()> {
     Ok(())
 }
 
-fn held_authority(conn: &Connection, caller: &Pen) -> Result<Vec<i64>> {
-    Ok(sudo::reachable(conn, caller)?
-        .into_iter()
-        .map(|(id, _, _)| id)
-        .collect())
-}
-
 pub(in crate::store) fn may_read_audience(
     conn: &Connection,
     caller: &Pen,
     audience: &Audience,
 ) -> Result<bool> {
-    let reader = crate::store::audience::Reader::pen(caller)
-        .in_tree(conn)
-        .with_borrowed(conn);
+    let reader = crate::store::audience::Reader::pen(caller).in_tree(conn);
     Ok(reader.sees(audience))
 }
 
@@ -167,12 +158,6 @@ pub(in crate::store) fn may_write(
     if pen::is_below(conn, caller_exact, owner_id)? {
         return Ok(());
     }
-    for held in held_authority(conn, caller)? {
-        if held == owner_id || pen::is_below(conn, held, owner_id)? {
-            return Ok(());
-        }
-    }
-
     let owner_name: String = conn.query_row(
         "SELECT name FROM pen WHERE id = ?1",
         params![owner_id],

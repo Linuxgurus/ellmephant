@@ -21,11 +21,6 @@ pub const ROUTES: &[Route] = &[
         tool: "whois",
     },
     Route {
-        method: "GET",
-        path: "/who_can",
-        tool: "who_can",
-    },
-    Route {
         method: "POST",
         path: "/pen/freeze",
         tool: "pen_freeze",
@@ -44,31 +39,6 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/pen/rotate",
         tool: "pen_rotate",
-    },
-    Route {
-        method: "POST",
-        path: "/pen/lend",
-        tool: "pen_lend",
-    },
-    Route {
-        method: "POST",
-        path: "/sudo",
-        tool: "sudo",
-    },
-    Route {
-        method: "POST",
-        path: "/sudo/pass",
-        tool: "sudo_pass",
-    },
-    Route {
-        method: "POST",
-        path: "/sudo/release",
-        tool: "sudo_release",
-    },
-    Route {
-        method: "GET",
-        path: "/sudo/sessions",
-        tool: "sudo_sessions",
     },
     Route {
         method: "POST",

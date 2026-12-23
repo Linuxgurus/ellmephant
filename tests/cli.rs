@@ -42,6 +42,29 @@ fn help_lists_the_surviving_subcommands() {
 }
 
 #[test]
+fn pen_help_lists_only_the_retained_lifecycle_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(dir.path(), &["pen", "--help"]);
+    assert!(
+        out.status.success(),
+        "pen --help failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = stdout(&out);
+    for kept in ["attach", "mint", "rotate", "tree"] {
+        assert!(text.contains(kept), "pen help is missing {kept}: {text}");
+    }
+    for gone in [
+        "declare", "grant", "lend", "sudo", "release", "sessions", "revoke", "policies",
+    ] {
+        assert!(
+            !text.contains(gone),
+            "pen help still advertises removed command {gone}: {text}"
+        );
+    }
+}
+
+#[test]
 fn doctor_bootstraps_a_fresh_home() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();

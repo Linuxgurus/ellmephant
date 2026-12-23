@@ -116,7 +116,7 @@ pub fn list(conn: &Connection, reader: &Reader, prefix: Option<&str>) -> Result<
 ///
 /// A row may be changed, retired or redefined only by a reader its current `set_audience`
 /// admits; a reader may grant an audience only for pens it can address (itself, its subtree, or
-/// under the root's break-glass).
+/// under the maintenance root view).
 struct ConfigGuard<'a> {
     reader: &'a Reader,
 }
@@ -275,7 +275,7 @@ pub fn define(conn: &Connection, reader: &Reader, spec: ConfigSpec<'_>) -> Resul
         if !guard.may_address(conn, &target.name)? {
             return Err(Error::Forbidden(format!(
                 "may not name `{}` in a config audience: a pen can only grant what it can reach \
-                 (itself, its subtree, or under the root's break-glass)",
+                 (itself or its subtree)",
                 target.name
             )));
         }

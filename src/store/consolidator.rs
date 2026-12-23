@@ -242,7 +242,7 @@ pub fn claim(conn: &Connection, caller: &Pen) -> Result<Option<Item>> {
     let now = clock::now(&tx)?;
     recover_stale(&tx, &now)?;
     sweep_expired(&tx, &now)?;
-    let reader = Reader::pen(caller).in_tree(&tx).with_borrowed(&tx);
+    let reader = Reader::pen(caller).in_tree(&tx);
     let candidates: Vec<(i64, String, Option<String>)> = {
         let mut stmt = tx.prepare(
             "SELECT id, pen, audience FROM short_term
@@ -318,7 +318,7 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
             input.id
         )));
     };
-    let reader = Reader::pen(caller).in_tree(&tx).with_borrowed(&tx);
+    let reader = Reader::pen(caller).in_tree(&tx);
     let visible = audience_visible(&reader, &item.pen, item.audience.as_deref());
     let holder_ok = match item.claimed_by.as_deref() {
         Some(claimed_by) => holder_allowed(&tx, caller, claimed_by)?,
@@ -434,7 +434,7 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
                      row is a lie"
                 )));
             }
-            let reader = Reader::pen(caller).in_tree(&tx).with_borrowed(&tx);
+            let reader = Reader::pen(caller).in_tree(&tx);
             let resolver = AudienceResolver::new(&reader);
             if !resolver.allows_at(&tx, key.as_str(), &now)? {
                 return Err(Error::Invalid(format!(
@@ -575,7 +575,7 @@ pub fn execute_forget(
     let Some(item) = fetch(&tx, id)? else {
         return Err(Error::Invalid(format!("no such short-term item: {id}")));
     };
-    let reader = Reader::pen(caller).in_tree(&tx).with_borrowed(&tx);
+    let reader = Reader::pen(caller).in_tree(&tx);
     let visible = audience_visible(&reader, &item.pen, item.audience.as_deref());
     let holder_ok = match item.claimed_by.as_deref() {
         Some(claimed_by) => holder_allowed(&tx, caller, claimed_by)?,

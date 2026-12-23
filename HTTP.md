@@ -144,8 +144,9 @@ against nothing else. Encryption is the `secret` tier, parked.
 
 **Forensics, for now, is direct access**: the owner reads through MCP as the `James` pen where the row
 is his, or opens the store with `sqlite3`. The `private_read` audit table **is** built — migration
-`0026_read_audit.sql`, widened by `0028_read_borrowed.sql` — and every read that crosses a boundary
-records the `pen`, the `key` (when there is one), the `reason` (`subtree`, `search`, `borrowed`) and a
+`0026_read_audit.sql`, rebuilt by `0067_drop_borrowed_authority.sql` to drop the removed `borrowed`
+reason — and every read that crosses a boundary
+records the `pen`, the `key` (when there is one), the `reason` (`subtree`, `search`, `forensic`) and a
 `detail` line; rows older than 180 days are pruned each time the store opens for writing. What is
 **not** built is the verb that turns a record into an answer: `memory_forensic(key, reason)` has no
 tool, no route and no caller (the `forensic` value exists in the table's `CHECK` constraint, but
@@ -165,10 +166,8 @@ becomes a compatibility shim for clients that speak it rather than a dependency 
 | `whois` | `GET /whois/{pen}` | **implemented** |
 | `pen_mint` | `POST /pen/mint` | **implemented** |
 | `pen_rotate` | `POST /pen/rotate` | **implemented** |
-| `pen_lend` | `POST /pen/lend` | **implemented** |
-| `sudo` | `POST /sudo` | **implemented** |
-| `sudo_pass` | `POST /sudo/pass` | **implemented** |
-| `sudo_release` | `POST /sudo/release` | **implemented** |
+| `pen_freeze` | `POST /pen/freeze` | **implemented** |
+| `pen_unfreeze` | `POST /pen/unfreeze` | **implemented** |
 | `memory_upsert` | `POST /memory` | **implemented** |
 | `memory_delete` | `DELETE /memory/{key}` | **implemented** |
 | `memory_merge` | `POST /memory/{key}/merge` | **implemented** |
@@ -224,10 +223,11 @@ time — two tables in one file disagreeing about whether the code existed.
 
 `/health` and `/bootstrap` are the rows with no MCP equivalent: new capability, not translations.
 
-The table was rebuilt from `ROUTES` on 2026-10-23, when the pen and authority verbs landed
-(`whois`, `pen_mint`, `pen_lend`, `sudo`, `sudo_pass`, `sudo_release`), and again on 2026-10-30 for `pen_rotate` (credentials are rows): it had drifted three
-tool generations behind, and a parity table that is wrong is worse than none, because it is
-read as an inventory.
+The table was rebuilt from `ROUTES` on 2026-10-23, when the pen verbs landed (`whois`, `pen_mint`),
+on 2026-10-30 for `pen_rotate` (credentials are rows), and again for #444 when borrowed authority
+(`pen_lend`, `sudo`, `sudo_pass`, `sudo_release`, `sudo_sessions`) and `who_can` were removed: it had
+drifted three tool generations behind, and a parity table that is wrong is worse than none, because
+it is read as an inventory.
 
 ### Formats: text-first, and that is a design decision, not a preference
 

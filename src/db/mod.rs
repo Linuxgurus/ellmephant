@@ -26,7 +26,6 @@ pub fn open_with(paths: &Paths, cfg: &crate::config::Config) -> Result<Connectio
     let conn = Connection::open(paths.db())?;
     configure(&conn)?;
     migrate::run(&conn)?;
-    crate::store::sudo::load_at_boot(&conn);
     crate::store::load_tree_at_boot(&conn);
     crate::store::ensure_name_uniqueness(&conn)?;
 

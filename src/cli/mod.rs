@@ -133,65 +133,8 @@ pub enum PenCommand {
         #[arg(value_name = "NAME")]
         name: String,
     },
-    /// Declare a pen's name in another system: NAME NAMESPACE ID (declared, not proven).
-    Declare {
-        #[arg(value_name = "NAME")]
-        name: String,
-        #[arg(value_name = "NAMESPACE")]
-        namespace: String,
-        #[arg(value_name = "ID")]
-        id: String,
-    },
     /// Print the shape and the root count.
     Tree,
-    /// A sudoers policy: `weak` may borrow `powerful` for at most `secs`.
-    Grant {
-        #[arg(value_name = "POWERFUL")]
-        powerful: String,
-        #[arg(value_name = "WEAK")]
-        weak: String,
-        #[arg(value_name = "SECS")]
-        secs: i64,
-    },
-    /// `powerful` lends its own authority DOWN to `weak`.
-    Lend {
-        #[arg(value_name = "POWERFUL")]
-        powerful: String,
-        #[arg(value_name = "WEAK")]
-        weak: String,
-        #[arg(value_name = "SECS")]
-        secs: i64,
-    },
-    /// `weak` borrows `powerful`, under a policy.
-    Sudo {
-        #[arg(value_name = "WEAK")]
-        weak: String,
-        #[arg(value_name = "POWERFUL")]
-        powerful: String,
-        #[arg(value_name = "SECS")]
-        secs: i64,
-    },
-    /// End a session early.
-    Release {
-        #[arg(value_name = "WEAK")]
-        weak: String,
-        #[arg(value_name = "POWERFUL")]
-        powerful: String,
-    },
-    /// Who holds what, and until when.
-    Sessions {
-        #[arg(value_name = "WEAK")]
-        weak: Option<String>,
-    },
-    /// Remove a policy AND every session it authorised, in one act.
-    Revoke {
-        #[arg(value_name = "POWERFUL")]
-        powerful: String,
-        #[arg(value_name = "WEAK")]
-        weak: String,
-    },
-    /// Every standing grant, and where it came from.
-    Policies,
 }
 
 /// `ellmephant model …` — the weights cache (SPEC §6.5).
@@ -300,31 +243,7 @@ pub fn run(cli: Cli) -> Result<()> {
                 pen::mint(&paths, &cfg, &name, &parent, &kind)
             }
             PenCommand::Rotate { name } => pen::rotate(&paths, &cfg, &name),
-            PenCommand::Declare {
-                name,
-                namespace,
-                id,
-            } => pen::declare(&paths, &cfg, &name, &namespace, &id),
             PenCommand::Tree => pen::tree(&paths, &cfg),
-            PenCommand::Grant {
-                powerful,
-                weak,
-                secs,
-            } => pen::grant(&paths, &cfg, &powerful, &weak, secs),
-            PenCommand::Lend {
-                powerful,
-                weak,
-                secs,
-            } => pen::lend(&paths, &cfg, &powerful, &weak, secs),
-            PenCommand::Sudo {
-                weak,
-                powerful,
-                secs,
-            } => pen::borrow(&paths, &cfg, &weak, &powerful, secs),
-            PenCommand::Release { weak, powerful } => pen::release(&paths, &cfg, &weak, &powerful),
-            PenCommand::Sessions { weak } => pen::sessions(&paths, &cfg, weak.as_deref()),
-            PenCommand::Revoke { powerful, weak } => pen::revoke(&paths, &cfg, &powerful, &weak),
-            PenCommand::Policies => pen::policies(&paths, &cfg),
         },
         Command::Model { command } => model::cmd(&spec, command),
         Command::Mcp { stdio, host, port } => {

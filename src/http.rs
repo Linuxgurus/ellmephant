@@ -140,8 +140,6 @@ pub(crate) struct HealthReport {
     pub(crate) short_term_pending: i64,
     pub(crate) short_term_oldest_unencoded_age_s: Option<i64>,
     pub(crate) snapshot_age_s: Option<i64>,
-    pub(crate) sudo_policies: i64,
-    pub(crate) sudo_live: i64,
     pub(crate) ready: bool,
     pub(crate) reason: Option<String>,
 }
@@ -172,8 +170,6 @@ impl HealthReport {
             short_term_pending: 0,
             short_term_oldest_unencoded_age_s: None,
             snapshot_age_s: None,
-            sudo_policies: 0,
-            sudo_live: 0,
             ready: false,
             reason: Some(reason.to_string()),
         }
@@ -234,10 +230,6 @@ impl HealthReport {
             None => "none yet — the backup is copying a LIVE database".to_string(),
         };
         out.push_str(&format!("  {:<12}{snap}\n", "snapshot"));
-        out.push_str(&format!(
-            "  {:<12}{} rule(s), {} session(s)\n",
-            "sudo", self.sudo_policies, self.sudo_live
-        ));
         if let Some(reason) = &self.reason {
             out.push_str(&format!("  {:<12}false: {reason}\n", "ready"));
         }
@@ -269,8 +261,6 @@ impl HealthReport {
             "short_term_pending": self.short_term_pending,
             "short_term_oldest_unencoded_age_s": self.short_term_oldest_unencoded_age_s,
             "snapshot_age_s": self.snapshot_age_s,
-            "sudo_policies": self.sudo_policies,
-            "sudo_live": self.sudo_live,
         })
     }
 }
@@ -299,8 +289,6 @@ pub(crate) fn probe(paths: &Paths, watch: &LockWatch, started: Instant) -> Healt
         short_term_pending: 0,
         short_term_oldest_unencoded_age_s: None,
         snapshot_age_s: None,
-        sudo_policies: 0,
-        sudo_live: 0,
         ready: false,
         reason: None,
     };
@@ -361,14 +349,6 @@ fn read_store(paths: &Paths, report: &mut HealthReport) -> crate::error::Result<
         let queue = crate::store::short_term_vec::counts(&conn)?;
         report.short_term_pending = queue.pending;
         report.short_term_oldest_unencoded_age_s = queue.oldest_s;
-    }
-    if report.schema >= 24 {
-        report.sudo_policies = conn.query_row("SELECT count(*) FROM sudoers", [], |r| r.get(0))?;
-        report.sudo_live = conn.query_row(
-            "SELECT count(*) FROM active_sudo WHERE expires_at > datetime('now')",
-            [],
-            |r| r.get(0),
-        )?;
     }
     let verdict = encode::projection(&conn)?;
     report.projection = verdict.verdict(report.vectors, report.memories);

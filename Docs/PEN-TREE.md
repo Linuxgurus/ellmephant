@@ -1,7 +1,7 @@
 # The pen tree: two doors, and the step nobody owns yet
 
 A pen is a row in `pen`. **`estate` is the root**; every other pen hangs below it, and the ancestry
-rules (ancestor read, ancestor write, adopt/disclaim by an ancestor, `whois`) only mean anything once
+rules (ancestor write, adopt/disclaim by an ancestor, `whois`) only mean anything once
 the edges exist.
 
 ## Two doors, two acts
@@ -117,12 +117,13 @@ Consequences worth knowing before you write one:
   The answer to "does a parent's read reach a child's private row?" is no by default. A row that an
   ancestor should read is addressed with `subtree:<ancestor>` or names the ancestor beside the child.
 
-### The root still sees everything
+### The root does not borrow a view
 
-`estate` is the break-glass: a session to a parentless pen reads **every** row, whatever its audience,
-and the read is recorded as `borrowed` rather than `subtree`. That is a deliberate, explicit bypass —
-*"estate can always peek"* (James) — and it is why the honest sentence is *"private to us, and to
-anyone the estate asks"*, not *"private"*.
+`estate` is the structural root: the top of the tree for ancestry and `whois`, not a break-glass
+reader. A root pen takes no credential, and the borrowed-session model was removed in #444, so no
+runtime door yields a root reader. Read what the row's audience says; a `pen:<child>` row stays the
+child's unless the row names you or your branch. The store-only maintenance reader used for rebuilds
+and diagnostics is internal, never a door credential.
 
 Nothing here is encryption. The row is plaintext in the file, in the snapshot and in the off-cluster
 copy, and it is embedded in a shared vector index: the tier protects against another **agent using the
@@ -133,17 +134,8 @@ tools**, and against nothing else.
 `pen_freeze` (MCP) / `POST /pen/freeze` stops a pen writing while its rows still answer every reader
 they did before. It is reversible and distinct from `retire`: the credential and the rows remain, and
 `pen_unfreeze` restores writes. The caller may freeze itself or one of its descendants; `whois`
-reports `frozen_at` and `frozen_by`. `who_can` audits one memory row and lists the live pens that may
-write it, with frozen pens excluded.
+reports `frozen_at` and `frozen_by`. It is a write-block, not containment: the pen itself or an
+ancestor can unfreeze it.
 
-## Declared external names
-
-A pen's names in other systems are **declared, not proven**. Provisioning records them in
-`pen_external_id`, unique per `(namespace, name)` so one external account cannot name two pens:
-
-```console
-$ ellmephant pen declare james forge:git.vn.linuxguru.net jblack
-```
-
-`whois` reports these under `identities`. There is no runtime verb: a pen that could name another's
-forge account could mis-attribute work in every tool that consumes the mapping.
+Declared external names (`pen_external_id`, `pen declare` and `whois.identities`) were removed in
+#444; they had no consumer. Migration `0067_drop_borrowed_authority.sql` drops the table.

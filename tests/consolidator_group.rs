@@ -34,7 +34,7 @@ fn pen(name: &str) -> Pen {
 }
 
 fn reader(conn: &Connection, name: &str) -> Reader {
-    Reader::pen(&pen(name)).in_tree(conn).with_borrowed(conn)
+    Reader::pen(&pen(name)).in_tree(conn)
 }
 
 fn enqueue(conn: &Connection, information: &str, author: &str, audience: Option<&str>) -> i64 {

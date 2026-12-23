@@ -125,9 +125,9 @@ pub(crate) static RULES: &[Rule] = &[
     },
     Rule {
         name: "credit",
-        why: "★ CREDITING ANOTHER PEN IS LENDING, NOT NAMING (#195): `as: <pen>` writes another \
-              pen's words, so the acting pen needs a live lend (`may_act_as`). This is authority \
-              after the boundary, stated once instead of twice in the two add paths.",
+        why: "★ CREDITING ANOTHER PEN IS NAMING, NOT INHERITING (#195): `as: <pen>` writes another \
+              pen's words, so the acting pen must be that pen's ancestor (`may_act_as`). This is \
+              authority after the boundary, stated once instead of twice in the two add paths.",
         phase: Phase::Post,
         run: credit_gate,
     },
@@ -388,13 +388,13 @@ fn addressed_author(
         Case::NoAuthor => Err(Error::Invalid(format!(
             "`{}` is addressed to others but names no author. An unattributed row has nobody to read \
              it, and the store's own default (`anonymous`) would make it the exact state the audience \
-             rule exists to prevent. Name the pen that writes it, or pass `as: <pen>` with a live lend.",
+             rule exists to prevent. Name the pen that writes it, or pass `as: <pen>`.",
             key
         ))),
         Case::AnonymousNew => Err(Error::Invalid(format!(
             "`{}` would be addressed to others only while its author claims to be unattributed \
              (`{}`). An unattributed row has nobody to read it: name the pen that writes it, or pass \
-             `as: <pen>` with a live lend so the row is theirs.",
+             `as: <pen>` so the row is theirs.",
             key,
             mem.asserted_by.as_deref().unwrap_or("")
         ))),
@@ -411,7 +411,7 @@ fn addressed_author(
                 "`{}` {} invisible to its own author: the audience is `{}` and does not include \
                  `{author}`. {}\n\nAdd `pen:{author}` — or `subtree:<one of {author}'s ancestors>` if \
                  it is for a branch — or make it `public`. If this is genuinely a note FOR someone else \
-                 and not for you, credit them (`as: <pen>`, which needs a live lend) so the row is \
+                 and not for you, credit them (`as: <pen>`) so the row is \
                  theirs and the rule has an author who can read it. A row may be addressed to others; \
                  it may not be addressed to others ONLY, because then nobody who answers for it can \
                  read it.",

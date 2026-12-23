@@ -19,7 +19,7 @@ fn tree(conn: &rusqlite::Connection) {
 
 fn reader(conn: &rusqlite::Connection, name: &str) -> Reader {
     let pen = ellmephant::names::Pen::new(name).unwrap();
-    Reader::pen(&pen).in_tree(conn).with_borrowed(conn)
+    Reader::pen(&pen).in_tree(conn)
 }
 
 #[allow(clippy::too_many_arguments)]

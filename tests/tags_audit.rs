@@ -46,9 +46,7 @@ fn merge(
     to: &str,
     dry_run: bool,
 ) -> tags::MergeReport {
-    let reader = Reader::pen(&Pen::new(caller).unwrap())
-        .in_tree(conn)
-        .with_borrowed(conn);
+    let reader = Reader::pen(&Pen::new(caller).unwrap()).in_tree(conn);
     tags::merge_tags(conn, &reader, &Pen::new(caller).unwrap(), from, to, dry_run).expect("merge")
 }
 
@@ -272,9 +270,7 @@ fn false_friends_are_refused_and_protected_rows_need_their_lease() {
     add(&conn, "todo-row", &["todos"], "tester", "");
 
     // direct call for the error path: false friends refuse outright
-    let reader = Reader::pen(&ellmephant::names::Pen::new("tester").unwrap())
-        .in_tree(&conn)
-        .with_borrowed(&conn);
+    let reader = Reader::pen(&ellmephant::names::Pen::new("tester").unwrap()).in_tree(&conn);
     let err = tags::merge_tags(
         &conn,
         &reader,

@@ -1,13 +1,15 @@
-# Rolling the pen/owner/sudo set onto the live store (v20 → v26)
+# Rolling the pen/owner set onto the live store (v20 → v26; sudo later removed in #444)
 
 Written after doing every step once on a copy. The numbers are from that rehearsal, not from hope.
+Historical note: the sudo/lend model and declared external IDs were removed by #444 in schema v66;
+the remaining pen/owner/read-audit model is current.
 
 ## What is running now
 
 | | |
 |---|---|
 | live store | image `sha-8efea40` (#113), **schema v20**, 934 memories |
-| `dev` | **v26** (pen registry, owner, sudo, read audit) |
+| `dev` | **v26** (pen registry, owner, read audit; sudo since removed in v66) |
 | the gap | six migrations: 0021–0026 |
 | served at | `https://stet.vn.linuxguru.net/mcp` — **one store, two pens** (cline and James) |
 
@@ -22,7 +24,7 @@ sqlite3 /tmp/canary/memory.db "PRAGMA integrity_check;"
 ```
 
 **Expect** (measured 2026-10-23 20:58Z): `memories 934 · links 2587 · mail 497` unchanged, `private_read 0`,
-`active_sudo 0`, `pen 5`, **no pen called `anonymous`**, **252 rows ownerless**, integrity `ok`.
+`active_sudo 0` (table since dropped by 0067), `pen 5`, **no pen called `anonymous`**, **252 rows ownerless**, integrity `ok`.
 A version count that GROWS is expected — 0022 snapshots every row once.
 
 ## 2. Attach the tree (provisioning — do this at or before the roll)
@@ -61,7 +63,7 @@ It also fails if the pen tree has more than one root.
 **The class of thing a bad bake looks like is a NEW REFUSAL**, because three land with this roll:
 
 1. `memory_delete` by a pen that is neither the owner nor an ancestor;
-2. `memory_upsert as: <descendant>` without a live lend;
+2. `memory_upsert as: <descendant>` refused (lending was later removed in #444; descendants are now credited by ancestry);
 3. an HTTP delete of an owned row with no proven pen.
 
 And the quieter changes: 669 rows acquire owners, so writes by anyone else start being refused;
@@ -75,6 +77,6 @@ the copy, compare counts, then his store — with his word, not on a schedule I 
 
 ## The one thing not in this document
 
-`ELLMEPHANT_SUDOERS` has no ConfigMap key yet, so no policy exists and **nobody can `sudo` anything** in
-production. That is deliberate — policy is the trust root and does not belong behind a bearer token —
-but it means the sudo verbs are inert until provisioning writes a policy.
+`ELLMEPHANT_SUDOERS` was never set, and the sudo/lend model was removed in #444. Migration
+`0067_drop_borrowed_authority.sql` drops `sudoers`, `active_sudo` and `pen_external_id` and removes
+`borrowed` from `private_read`.

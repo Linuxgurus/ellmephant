@@ -238,7 +238,8 @@ fn backlinks_and_history_do_not_name_it() -> Result<()> {
             ..Default::default()
         },
     )?;
-    let versions = store::version::history(&conn, "stets-note")?;
+    let versions =
+        store::version::history(&conn, ellmephant::store::links::Kind::Memory, "stets-note")?;
     assert!(!versions.is_empty(), "the author's own history is there");
     Ok(())
 }

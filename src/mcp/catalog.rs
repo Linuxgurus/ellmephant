@@ -61,6 +61,8 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("project_upsert", "core", true),
     ToolSpec::new("project_get", "core", true),
     ToolSpec::new("project_list", "core", true),
+    ToolSpec::new("project_history", "project", false),
+    ToolSpec::new("project_delete", "project", false),
     ToolSpec::new("config_get", "config", false),
     ToolSpec::new("config_set", "config", false),
     ToolSpec::new("config_define", "config", false),
@@ -227,8 +229,14 @@ pub const SETS: &[ToolSet] = &[
     ),
     ToolSet::new(
         "project",
-        "projects: upsert, get with preload, list",
-        &["project_upsert", "project_get", "project_list"],
+        "projects: upsert, get with preload, list, history and delete",
+        &[
+            "project_upsert",
+            "project_get",
+            "project_list",
+            "project_history",
+            "project_delete",
+        ],
     ),
     ToolSet::new(
         "pen",

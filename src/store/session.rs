@@ -310,8 +310,23 @@ impl Session {
     }
 
     pub fn versions(&self, key: &Key) -> Result<Vec<store::version::Version>> {
-        self.version_guard(key)?;
-        store::version::history(&self.conn, key)
+        self.versions_of(crate::store::links::Kind::Memory, key)
+    }
+
+    pub fn versions_of(
+        &self,
+        kind: crate::store::links::Kind,
+        key: &Key,
+    ) -> Result<Vec<store::version::Version>> {
+        self.version_guard_kind(kind, key)?;
+        store::version::history(&self.conn, kind, key)
+    }
+
+    fn version_guard_kind(&self, kind: crate::store::links::Kind, key: &Key) -> Result<()> {
+        match kind {
+            crate::store::links::Kind::Memory => self.version_guard(key),
+            crate::store::links::Kind::Project => Ok(()),
+        }
     }
 
     fn version_guard(&self, key: &Key) -> Result<()> {
@@ -335,15 +350,27 @@ impl Session {
 
     pub fn version(&self, key: &Key, n: i64) -> Result<Option<Memory>> {
         self.version_guard(key)?;
-        match store::version::read(&self.conn, key, n)? {
+        match store::version::read(&self.conn, crate::store::links::Kind::Memory, key, n)? {
             Some(snap) => Ok(Some(serde_json::from_value(snap)?)),
             None => Ok(None),
         }
     }
 
+    pub fn project_version(&self, key: &Key, n: i64) -> Result<Option<serde_json::Value>> {
+        store::version::read(&self.conn, crate::store::links::Kind::Project, key, n)
+    }
+
     pub fn version_index(&self, orphans_only: bool) -> Result<Vec<store::version::HistoryIndex>> {
-        let mut rows = store::version::index(&self.conn)?;
-        rows.retain(|r| self.version_guard(&r.key).is_ok());
+        self.version_index_of(crate::store::links::Kind::Memory, orphans_only)
+    }
+
+    pub fn version_index_of(
+        &self,
+        kind: crate::store::links::Kind,
+        orphans_only: bool,
+    ) -> Result<Vec<store::version::HistoryIndex>> {
+        let mut rows = store::version::index(&self.conn, kind)?;
+        rows.retain(|r| self.version_guard_kind(kind, &r.key).is_ok());
         if orphans_only {
             rows.retain(|r| r.orphan);
         }
@@ -351,7 +378,11 @@ impl Session {
     }
 
     pub fn version_count(&self, key: &Key) -> Result<i64> {
-        store::version::count_for(&self.conn, key)
+        store::version::count_for(&self.conn, crate::store::links::Kind::Memory, key)
+    }
+
+    pub fn project_version_count(&self, key: &Key) -> Result<i64> {
+        store::version::count_for(&self.conn, crate::store::links::Kind::Project, key)
     }
 
     pub fn exists(&self, key: &Key) -> Result<bool> {
@@ -390,7 +421,7 @@ impl Session {
         let memories = self.reader.scope().count(&self.conn, "memory", "")?;
         let may_see_history = self.version_guard(key).is_ok();
         let versions = if may_see_history {
-            store::version::count_for(&self.conn, key)?
+            store::version::count_for(&self.conn, crate::store::links::Kind::Memory, key)?
         } else {
             0
         };
@@ -613,8 +644,42 @@ impl Session {
             .ok_or_else(|| Error::NoProject(project::normalize_key(key)))
     }
 
+    pub fn project_delete(&self, key: &str, acted_by: Option<&Pen>) -> Result<bool> {
+        project::delete(&self.conn, key, acted_by)
+    }
+
     pub fn project_list(&self, filter: &project::Filter) -> Result<Vec<project::Project>> {
-        project::list(&self.conn, filter)
+        let text = filter
+            .query
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let Some(text) = text else {
+            return project::list(&self.conn, filter);
+        };
+        let k = filter.k.unwrap_or_else(|| self.default_k()).max(1);
+        let max_distance = filter.max_distance;
+        let ranked = self.encoder.with(|e| {
+            let vector = e.embed_query(text)?;
+            let hint = crate::index::vec::Knn { k, max_distance };
+            crate::index::vec::knn_keys(
+                &self.conn,
+                &vector,
+                &hint,
+                crate::store::links::Kind::Project.as_str(),
+            )
+        })?;
+        project::list_ranked(&self.conn, filter, Some(&ranked))
+    }
+
+    pub fn search_projects(
+        &self,
+        query: &str,
+        k: usize,
+        max_distance: Option<f32>,
+    ) -> Result<Bundle> {
+        self.encoder
+            .with(|e| crate::search::run_projects(&self.conn, e, query, k, max_distance))
     }
 
     pub fn claim_acquire(

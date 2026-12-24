@@ -51,6 +51,18 @@ pub fn enqueue_memory(
     enqueue(conn, &Kind::Memory.keyslug(key), &content, priority)
 }
 
+pub fn enqueue_project(
+    conn: &Connection,
+    key: &str,
+    title: &str,
+    goal: &str,
+    state: &str,
+    priority: i32,
+) -> Result<()> {
+    let content = projection::project_document(title, goal, state);
+    enqueue(conn, &Kind::Project.keyslug(key), &content, priority)
+}
+
 pub fn next(conn: &Connection, skip: &std::collections::HashSet<String>) -> Result<Option<Entry>> {
     let mut stmt = conn.prepare(
         "SELECT keyslug, content, priority FROM encode_queue
@@ -117,7 +129,14 @@ pub fn claim(conn: &Connection, keyslug: &str) -> Result<Option<Claim>> {
                 r.get(0)
             })
             .optional()?,
-        Kind::Project => None,
+        Kind::Project => conn
+            .query_row(
+                "SELECT rowid FROM project WHERE key = ?1",
+                params![key],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .map(index::vec::project_id),
     };
     let Some(id) = id else {
         forget(conn, keyslug)?;
@@ -259,7 +278,11 @@ pub fn missing(conn: &Connection) -> Result<Vec<(String, String)>> {
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows
+    let indexed_projects: std::collections::HashSet<String> =
+        index::vec::keys_of(conn, Kind::Project.as_str())?
+            .into_iter()
+            .collect();
+    let mut missing: Vec<(String, String)> = rows
         .into_iter()
         .filter(|(id, ..)| !indexed.contains(id))
         .map(|(_, key, title, body)| {
@@ -268,7 +291,27 @@ pub fn missing(conn: &Connection) -> Result<Vec<(String, String)>> {
                 projection::embed_document(&key, &title, &body),
             )
         })
-        .collect())
+        .collect();
+    let mut stmt = conn.prepare("SELECT key, title, goal, state FROM project ORDER BY key")?;
+    let projects = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    })?;
+    for row in projects {
+        let (key, title, goal, state) = row?;
+        if indexed_projects.contains(&key) {
+            continue;
+        }
+        missing.push((
+            Kind::Project.keyslug(&key),
+            projection::project_document(&title, &goal, &state),
+        ));
+    }
+    Ok(missing)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -299,12 +342,15 @@ pub struct Projection {
     pub stale: bool,
     pub owed: i64,
     pub recorded: bool,
+    pub projects_never_embedded: bool,
 }
 
 impl Projection {
     pub fn verdict(&self, vectors: i64, documents: i64) -> String {
         if self.stale {
             "STALE — run `reembed`".to_string()
+        } else if self.projects_never_embedded {
+            "REBUILDING — projects were never embedded, run `reembed`".to_string()
         } else if self.owed > 0 {
             format!(
                 "REBUILDING — {vectors} of {documents} document(s) indexed, {} queued",
@@ -316,6 +362,14 @@ impl Projection {
             "unrecorded".to_string()
         }
     }
+
+    pub fn projects_never_embedded(conn: &Connection) -> Result<bool> {
+        let projects: i64 = conn.query_row("SELECT count(*) FROM project", [], |r| r.get(0))?;
+        if projects == 0 {
+            return Ok(false);
+        }
+        Ok(index::vec::count_of(conn, Kind::Project.as_str())? == 0)
+    }
 }
 
 pub fn projection(conn: &Connection) -> Result<Projection> {
@@ -323,6 +377,7 @@ pub fn projection(conn: &Connection) -> Result<Projection> {
         stale: index::vec::projection_stale(conn)?,
         owed: owed(conn)?,
         recorded: crate::db::meta::get(conn, crate::db::meta::PROJECTION)?.is_some(),
+        projects_never_embedded: Projection::projects_never_embedded(conn)?,
     })
 }
 

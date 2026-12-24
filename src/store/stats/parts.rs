@@ -576,6 +576,8 @@ pub(super) struct VersionSummary {
     pub(super) bytes: i64,
     pub(super) bytes_total: i64,
     pub(super) orphans: i64,
+    pub(super) project_versions: i64,
+    pub(super) project_version_bytes: i64,
     pub(super) fts_rows: i64,
     pub(super) fts_bytes: i64,
 }
@@ -585,19 +587,28 @@ pub(super) fn version_summary(conn: &Connection, sides: &Sides) -> Result<Versio
         conn,
         "SELECT \
             coalesce(sum(CASE WHEN v.type = 'memory' AND m.id IS NOT NULL AND ({vis}) THEN 1 ELSE 0 END), 0), \
-            count(*), \
+            coalesce(sum(CASE WHEN v.type = 'memory' THEN 1 ELSE 0 END), 0), \
             coalesce(sum(CASE WHEN v.type = 'memory' AND m.id IS NOT NULL AND ({vis}) THEN length(v.content) ELSE 0 END), 0), \
-            coalesce(sum(length(v.content)), 0) \
-           FROM memory_version v LEFT JOIN memory m ON m.key = v.key",
+            coalesce(sum(CASE WHEN v.type = 'memory' THEN length(v.content) ELSE 0 END), 0) \
+           FROM memory_version v LEFT JOIN memory m ON m.key = v.key AND v.type = 'memory'",
         &[],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
     let orphans: i64 = conn.query_row(
-        "SELECT count(DISTINCT v.key) FROM memory_version v \
-          LEFT JOIN memory m ON m.key = v.key \
-          WHERE m.id IS NULL",
+        "SELECT count(*) FROM ( \
+           SELECT DISTINCT v.type, v.key FROM memory_version v \
+             LEFT JOIN memory m ON m.key = v.key AND v.type = 'memory' \
+             LEFT JOIN project p ON p.key = v.key AND v.type = 'project' \
+            WHERE (v.type = 'memory' AND m.id IS NULL) \
+               OR (v.type = 'project' AND p.key IS NULL))",
         [],
         |r| r.get(0),
+    )?;
+    let (project_versions, project_version_bytes) = conn.query_row(
+        "SELECT count(*), COALESCE(sum(length(content)), 0) FROM memory_version \
+          WHERE type = 'project'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let (fts_rows, fts_bytes) = crate::store::version::fts_count(conn)?;
     Ok(VersionSummary {
@@ -606,6 +617,8 @@ pub(super) fn version_summary(conn: &Connection, sides: &Sides) -> Result<Versio
         bytes,
         bytes_total,
         orphans,
+        project_versions,
+        project_version_bytes,
         fts_rows,
         fts_bytes,
     })

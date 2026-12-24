@@ -58,9 +58,15 @@ pub fn reindex(conn: &Connection, cfg: &crate::config::Config) -> Result<Rebuild
         let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         mapped.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    let estimate = Estimate::of(rows.len());
+    let projects: Vec<(String, String, String, String)> = {
+        let mut stmt = conn.prepare("SELECT key, title, goal, state FROM project ORDER BY key")?;
+        let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        mapped.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let documents = rows.len() + projects.len();
+    let estimate = Estimate::of(documents);
 
-    if !cfg.rebuild_allow_over_budget && rows.len() as u64 > cfg.rebuild_max_documents {
+    if !cfg.rebuild_allow_over_budget && documents as u64 > cfg.rebuild_max_documents {
         meta::set(
             conn,
             REBUILD,
@@ -100,15 +106,18 @@ pub fn reindex(conn: &Connection, cfg: &crate::config::Config) -> Result<Rebuild
     for (key, title, body) in &rows {
         encode::enqueue_memory(&tx, key, title, body, encode::PRIORITY_BULK)?;
     }
+    for (key, title, goal, state) in &projects {
+        encode::enqueue_project(&tx, key, title, goal, state, encode::PRIORITY_BULK)?;
+    }
     tx.commit()?;
     tracing::warn!(
         "index: projection changed — purged every vector (tombstones included) and queued {} document(s) for a full rebuild (est {}s at {}s/doc)",
-        rows.len(),
+        documents,
         estimate.seconds,
         EST_SECONDS_PER_DOC
     );
     Ok(Rebuild::Started {
-        documents: rows.len(),
+        documents,
         estimate,
     })
 }
@@ -173,6 +182,7 @@ pub fn reparse(conn: &Connection) -> Result<Reparse> {
 #[derive(Debug, Clone)]
 pub struct Report {
     pub queued: usize,
+    pub projects: usize,
     pub dim: usize,
     pub rebuilt: bool,
     pub model: String,
@@ -186,7 +196,7 @@ pub fn reembed(conn: &Connection, spec: &VecSpec, instruction: &str) -> Result<R
         index::vec::recreate(conn, dim)?;
     }
 
-    let _was_stale = rebuilt || index::vec::projection_stale(conn)?;
+    let was_stale = rebuilt || index::vec::projection_stale(conn)?;
     let rows: Vec<(String, String, String)> = {
         let mut stmt = conn.prepare(
             "SELECT key, title, body FROM memory
@@ -196,6 +206,13 @@ pub fn reembed(conn: &Connection, spec: &VecSpec, instruction: &str) -> Result<R
         let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         mapped.collect::<rusqlite::Result<Vec<_>>>()?
     };
+    let projects: Vec<(String, String, String, String)> = {
+        let mut stmt = conn.prepare("SELECT key, title, goal, state FROM project ORDER BY key")?;
+        let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        mapped.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let indexed_projects: std::collections::HashSet<String> =
+        index::vec::keys_of(conn, "project")?.into_iter().collect();
     let tx = conn.unchecked_transaction()?;
     meta::set(&tx, meta::DIM, &dim.to_string())?;
     meta::set(&tx, meta::MODEL, &spec.model_id)?;
@@ -207,12 +224,21 @@ pub fn reembed(conn: &Connection, spec: &VecSpec, instruction: &str) -> Result<R
         encode::enqueue_memory(&tx, &key, &title, &body, encode::PRIORITY_BULK)?;
         queued += 1;
     }
+    let mut projects_queued = 0;
+    for (key, title, goal, state) in projects {
+        if !was_stale && indexed_projects.contains(&key) {
+            continue;
+        }
+        encode::enqueue_project(&tx, &key, &title, &goal, &state, encode::PRIORITY_BULK)?;
+        projects_queued += 1;
+    }
     tx.commit()?;
 
     let linked = links::reparse(conn)?;
 
     Ok(Report {
         queued,
+        projects: projects_queued,
         dim,
         rebuilt,
         model: spec.model_id.clone(),

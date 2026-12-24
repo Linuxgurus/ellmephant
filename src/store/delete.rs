@@ -15,6 +15,7 @@ use crate::error::{Error, Result};
 use crate::index;
 use crate::names::{Audience, Key, Pen};
 use crate::store::audience::Reader;
+use crate::store::links::Kind;
 use crate::store::{encode, pen, version};
 
 pub fn delete(conn: &Connection, key: &Key, acted_by: Option<&Pen>) -> Result<bool> {
@@ -59,11 +60,11 @@ pub(in crate::store) fn delete_rows(
         let now = crate::store::clock::now(tx)?;
         let live = crate::store::clock::live(keep_until.as_deref(), &now);
         if live {
-            version::snapshot(tx, id, key, None)?;
+            version::snapshot(tx, Kind::Memory, id, key, None)?;
         } else {
             // The row was already gone to readers and owed no history: deleting it
             // must not manufacture the version the deadline promised not to keep.
-            version::erase(tx, key)?;
+            version::erase(tx, Kind::Memory, key)?;
         }
         tx.execute("DELETE FROM memory WHERE id = ?1", params![id])?;
         if log {

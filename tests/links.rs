@@ -314,7 +314,9 @@ fn merge_snapshots_only_the_bodies_it_rewrites() {
     seed(&conn, &embedder, "new", "survivor");
     seed(&conn, &embedder, "referrer", "see [[old]] first");
     seed(&conn, &embedder, "code-only", "code `[[old]]` only");
-    let before = store::version::history(&conn, "referrer").unwrap().len();
+    let before = store::version::history(&conn, ellmephant::store::links::Kind::Memory, "referrer")
+        .unwrap()
+        .len();
 
     let outcome = links::merge_into(
         &conn,
@@ -325,15 +327,21 @@ fn merge_snapshots_only_the_bodies_it_rewrites() {
     .expect("merge");
     assert_eq!(outcome.bodies, 1);
 
-    let hist = store::version::history(&conn, "referrer").unwrap();
+    let hist =
+        store::version::history(&conn, ellmephant::store::links::Kind::Memory, "referrer").unwrap();
     assert_eq!(hist.len(), before + 1, "the rewritten row gained a version");
-    let snapshot = store::version::read(&conn, "referrer", hist.last().unwrap().n)
-        .unwrap()
-        .expect("snapshot content");
+    let snapshot = store::version::read(
+        &conn,
+        ellmephant::store::links::Kind::Memory,
+        "referrer",
+        hist.last().unwrap().n,
+    )
+    .unwrap()
+    .expect("snapshot content");
     assert_eq!(snapshot["body"], "see [[old]] first", "the pre-merge body");
     assert_eq!(hist.last().unwrap().note.as_deref(), Some("merge from old"));
     assert!(
-        store::version::history(&conn, "code-only")
+        store::version::history(&conn, ellmephant::store::links::Kind::Memory, "code-only")
             .unwrap()
             .is_empty(),
         "an untouched row gains no version"
@@ -399,7 +407,9 @@ fn rename_snapshots_only_the_bodies_it_rewrites() {
     seed(&conn, &embedder, "old", "the old body");
     seed(&conn, &embedder, "referrer", "see [[old]] first");
     seed(&conn, &embedder, "code-only", "code `[[old]]` only");
-    let before = store::version::history(&conn, "referrer").unwrap().len();
+    let before = store::version::history(&conn, ellmephant::store::links::Kind::Memory, "referrer")
+        .unwrap()
+        .len();
 
     let outcome = links::rename(
         &conn,
@@ -409,18 +419,24 @@ fn rename_snapshots_only_the_bodies_it_rewrites() {
     .expect("rename");
     assert_eq!(outcome.bodies, 1);
 
-    let hist = store::version::history(&conn, "referrer").unwrap();
+    let hist =
+        store::version::history(&conn, ellmephant::store::links::Kind::Memory, "referrer").unwrap();
     assert_eq!(hist.len(), before + 1, "the rewritten row gained a version");
-    let snapshot = store::version::read(&conn, "referrer", hist.last().unwrap().n)
-        .unwrap()
-        .expect("snapshot content");
+    let snapshot = store::version::read(
+        &conn,
+        ellmephant::store::links::Kind::Memory,
+        "referrer",
+        hist.last().unwrap().n,
+    )
+    .unwrap()
+    .expect("snapshot content");
     assert_eq!(snapshot["body"], "see [[old]] first", "the pre-rename body");
     assert_eq!(
         hist.last().unwrap().note.as_deref(),
         Some("rename old -> new")
     );
     assert!(
-        store::version::history(&conn, "code-only")
+        store::version::history(&conn, ellmephant::store::links::Kind::Memory, "code-only")
             .unwrap()
             .is_empty(),
         "an untouched row gains no version"

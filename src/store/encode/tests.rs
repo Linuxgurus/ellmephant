@@ -167,32 +167,52 @@ fn an_entry_whose_row_is_gone_is_dropped_rather_than_left_haunting_the_queue() {
 }
 
 #[test]
-fn a_kind_that_owes_no_vector_is_neither_queued_nor_owed() {
+fn project_and_memory_documents_are_queued_owed_and_claimed() {
     let (_d, conn) = store();
-    conn.execute(
-        "INSERT INTO encode_queue (keyslug, content, priority) VALUES ('project:sessions', 'x', 3)",
-        [],
+    let embedder = HashEmbedder::new(8);
+    crate::store::project::upsert(
+        &conn,
+        &crate::store::project::Project {
+            key: "sessions".into(),
+            title: "Sessions".into(),
+            goal: "keep handoff".into(),
+            ..Default::default()
+        },
+        None,
     )
     .unwrap();
-    assert_eq!(pending(&conn).unwrap(), 1, "it is in the queue, as a row");
-    assert_eq!(owed(&conn).unwrap(), 0, "but it owes nothing");
+    enqueue(&conn, "project:sessions", "project doc", PRIORITY_LIVE).unwrap();
+    crate::store::add(&conn, &mem("a", "doc")).unwrap();
+    assert_eq!(owed(&conn).unwrap(), 2, "both kinds owe a vector");
 
-    enqueue(&conn, "project:sessions", "y", PRIORITY_LIVE).unwrap();
-    assert_eq!(pending(&conn).unwrap(), 1, "still one row, and unchanged");
-
-    enqueue(&conn, &slug("a"), "doc", PRIORITY_LIVE).unwrap();
-    assert_eq!(owed(&conn).unwrap(), 1, "a memory IS owed");
+    let project_claim = claim(&conn, "project:sessions")
+        .unwrap()
+        .expect("project claim");
+    assert_eq!(project_claim.doc(), "project doc");
+    let vector = embedder.embed_one(project_claim.doc()).unwrap();
+    settle_encoded(&conn, &project_claim, &vector).unwrap();
+    assert_eq!(pending(&conn).unwrap(), 1);
+    assert!(
+        index::vec::get(&conn, project_claim.id).unwrap().is_some(),
+        "the settle wrote the project vector under the claimed id"
+    );
+    assert_eq!(index::vec::count_of(&conn, "project").unwrap(), 1);
+    drain(&conn, &embedder, 10).unwrap();
+    assert_eq!(pending(&conn).unwrap(), 0);
+    assert_eq!(index::vec::count_of(&conn, "memory").unwrap(), 1);
 
     let p = Projection {
         stale: false,
         owed: 0,
         recorded: true,
+        projects_never_embedded: false,
     };
     assert_eq!(p.verdict(1, 40), "current");
     let p = Projection {
         stale: false,
         owed: 0,
         recorded: false,
+        projects_never_embedded: false,
     };
     assert_eq!(p.verdict(0, 0), "unrecorded");
 }

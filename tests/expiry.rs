@@ -110,7 +110,7 @@ fn an_expired_row_is_absent_at_the_instant_not_at_the_sweep() -> Result<()> {
         "gone from the live table"
     );
     assert_eq!(
-        store::version::count_for(&conn, "doomed")?,
+        store::version::count_for(&conn, ellmephant::store::links::Kind::Memory, "doomed")?,
         0,
         "no version survives"
     );
@@ -156,7 +156,8 @@ fn the_deadline_rides_in_the_version_and_extending_is_re_asserting() -> Result<(
             ..Default::default()
         },
     )?;
-    let latest = store::version::read_latest(&conn, "row")?.expect("the replaced state");
+    let latest = store::version::read_latest(&conn, ellmephant::store::links::Kind::Memory, "row")?
+        .expect("the replaced state");
     assert_eq!(
         latest["keep_until"].as_str(),
         Some(FUTURE),
@@ -260,7 +261,7 @@ fn a_write_after_the_deadline_starts_a_new_row_with_no_history() -> Result<()> {
         "the new assertion carries no deadline"
     );
     assert_eq!(
-        store::version::count_for(&conn, "row")?,
+        store::version::count_for(&conn, ellmephant::store::links::Kind::Memory, "row")?,
         0,
         "the old row's history was erased with it, not snapshotted"
     );

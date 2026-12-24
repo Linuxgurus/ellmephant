@@ -88,10 +88,16 @@ pub fn memory_rebalance(
 
 pub fn project_upsert(
     session: &Session,
-    _caller: &Pen,
+    caller: &Pen,
     patch: &crate::store::project::Patch,
 ) -> Result<crate::store::project::MergeOutcome> {
-    session.project_merge(patch)
+    let mut patch = patch.clone();
+    patch.acted_by = Some(caller.clone());
+    session.project_merge(&patch)
+}
+
+pub fn project_delete(session: &Session, caller: &Pen, key: &str) -> Result<bool> {
+    session.project_delete(key, Some(caller))
 }
 
 pub fn memory_adopt(

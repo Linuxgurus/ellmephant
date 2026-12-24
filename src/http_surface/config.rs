@@ -12,12 +12,26 @@ pub async fn projects(
         Ok(m) => m.to_mode(),
         Err(e) => return Err(ApiError::bad(json, e)),
     };
+    let k = match params.parse_as::<usize>("k") {
+        Ok(v) => v,
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    let max_distance = match params.parse_as::<f32>("max_distance") {
+        Ok(v) => v,
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
     let filter = project::Filter {
         status: params.maybe("status").map(ToString::to_string),
         tags: params.all("tag"),
         owner: params.all("owner"),
         pattern: params.maybe("pattern").map(ToString::to_string),
         mode,
+        query: params
+            .maybe("query")
+            .or_else(|| params.maybe("q"))
+            .map(ToString::to_string),
+        k,
+        max_distance,
     };
     match server
         .with_read("project_list", reader, move |s| s.project_list(&filter))
@@ -58,6 +72,59 @@ pub async fn project_get(
         }
         Err(e) => Err(ApiError::store(json, e)),
     }
+}
+
+pub async fn project_history(
+    server: Server,
+    caller: crate::identity::Caller,
+    Path(key): Path<String>,
+    RawQuery(raw): RawQuery,
+) -> ApiResult<Response> {
+    let reader = reader_from(&caller);
+    let params = Params::parse(raw.as_deref());
+    let json = params.json();
+    let version = match params.parse_as::<i64>("version") {
+        Ok(v) => v,
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    let lookup = crate::names::Key::new(&key).map_err(|e| ApiError::bad(json, e.to_string()))?;
+    let body = match version {
+        Some(n) => match server
+            .with_read("project_history", reader, move |s| {
+                s.project_version(&lookup, n)
+            })
+            .await
+        {
+            Ok(Some(snap)) => serde_json::json!({
+                "key": key,
+                "version": n,
+                "project": snap,
+            })
+            .to_string(),
+            Ok(None) => {
+                return Err(ApiError::store(
+                    json,
+                    crate::error::Error::NotFound(format!("no version {n} for project {key}")),
+                ));
+            }
+            Err(e) => return Err(ApiError::store(json, e)),
+        },
+        None => match server
+            .with_read("project_history", reader, move |s| {
+                s.versions_of(crate::store::links::Kind::Project, &lookup)
+            })
+            .await
+        {
+            Ok(rows) => serde_json::json!({
+                "key": key,
+                "count": rows.len(),
+                "versions": rows,
+            })
+            .to_string(),
+            Err(e) => return Err(ApiError::store(json, e)),
+        },
+    };
+    present(StatusCode::OK, json, &Table::new("history", body))
 }
 
 pub async fn config_get(

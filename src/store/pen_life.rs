@@ -529,7 +529,7 @@ impl RetireRowPolicy {
         match self.history {
             History::Memorialize => Ok(()),
             History::Forget | History::Purge => {
-                version::erase(tx, key)?;
+                version::erase(tx, crate::store::links::Kind::Memory, key)?;
                 Ok(())
             }
         }

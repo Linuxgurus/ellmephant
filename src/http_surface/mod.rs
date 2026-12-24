@@ -319,6 +319,7 @@ struct ProjectJson {
     preload: Option<Vec<String>>,
     start_date: Option<String>,
     end_date: Option<String>,
+    version_note: Option<String>,
 }
 
 impl ProjectJson {
@@ -334,6 +335,8 @@ impl ProjectJson {
             preload: self.preload,
             start_date: self.start_date,
             end_date: self.end_date,
+            acted_by: None,
+            version_note: self.version_note,
         }
     }
 }
@@ -356,6 +359,8 @@ fn project_patch_text(text: &str) -> Result<project::Patch, String> {
         preload: None,
         start_date: None,
         end_date: None,
+        acted_by: None,
+        version_note: None,
     })
 }
 

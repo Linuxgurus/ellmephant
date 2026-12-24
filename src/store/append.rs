@@ -145,6 +145,7 @@ fn apply_line(
 ) -> Result<i64> {
     let version = crate::store::version::snapshot(
         tx,
+        Kind::Memory,
         stored.id,
         key,
         Some(&format!("appended one line: {line}")),

@@ -131,11 +131,17 @@ impl MemoryServer {
     ) -> std::result::Result<String, String> {
         pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
         let reader = crate::mcp::context::reader_of(&ctx, self.declared.as_deref(), &self.paths);
+        let kind = match p.doc_type.as_deref() {
+            Some(raw) => crate::store::links::Kind::parse(raw).ok_or_else(|| {
+                format!("unknown document type `{raw}` (one of: memory, project)")
+            })?,
+            None => crate::store::links::Kind::Memory,
+        };
         let limit = p.k.unwrap_or(10).clamp(1, 200);
         let query = p.query.clone();
         let (hits, scope_info) = self
             .with_read("memory_history_search", reader, move |s| {
-                Ok((s.history_search(&query, limit)?, s.scope_info()?))
+                Ok((s.history_search_of(kind, &query, limit)?, s.scope_info()?))
             })
             .await?;
         let rows: Vec<serde_json::Value> = hits
@@ -179,12 +185,22 @@ impl MemoryServer {
             );
         }
         let pen = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
+        let kind = match p.doc_type.as_deref() {
+            Some(raw) => Some(crate::store::links::Kind::parse(raw).ok_or_else(|| {
+                format!("unknown document type `{raw}` (one of: memory, project)")
+            })?),
+            None => None,
+        };
         match (p.key, p.orphans.unwrap_or(false), p.keep) {
             (Some(key), false, None) => {
                 let key = crate::names::Key::new(&key).map_err(|e| e.to_string())?;
                 let done = self
                     .with_store("memory_history_erase", move |s| {
-                        s.erase_history(&key).map(|n| (key.clone(), n))
+                        let erased = match kind {
+                            Some(kind) => s.erase_history_of(kind, &key)?,
+                            None => s.erase_history_any(&key)?,
+                        };
+                        Ok((key.clone(), erased))
                     })
                     .await?;
                 Ok(json_ok(serde_json::json!({
@@ -195,7 +211,10 @@ impl MemoryServer {
             }
             (None, true, None) => {
                 let (keys, versions) = self
-                    .with_store("memory_history_erase", move |s| s.erase_orphan_history())
+                    .with_store("memory_history_erase", move |s| match kind {
+                        Some(kind) => s.erase_orphan_history_of(kind),
+                        None => s.erase_orphan_history(),
+                    })
                     .await?;
                 tracing::info!(tool = "memory_history_erase", keys, versions, pen = %pen, "orphan history erased");
                 Ok(json_ok(serde_json::json!({

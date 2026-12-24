@@ -3,17 +3,35 @@ use sha2::{Digest, Sha256};
 const PROBE_KEY: &str = "projection-probe";
 const PROBE_TITLE: &str = "Projection probe";
 const PROBE_BODY: &str = "body with a [[wiki-link]]";
+const PROBE_PROJECT_TITLE: &str = "Project probe";
+const PROBE_PROJECT_GOAL: &str = "goal with a [[wiki-link]]";
+const PROBE_PROJECT_STATE: &str = "state";
+pub const STATE_EMBED_CAP: usize = 2_000;
 
 pub fn fingerprint() -> String {
-    let probe = embed_document(PROBE_KEY, PROBE_TITLE, PROBE_BODY);
+    let memory = embed_document(PROBE_KEY, PROBE_TITLE, PROBE_BODY);
+    let project = project_document(PROBE_PROJECT_TITLE, PROBE_PROJECT_GOAL, PROBE_PROJECT_STATE);
     let mut h = Sha256::new();
-    h.update(probe.as_bytes());
+    h.update(memory.as_bytes());
+    h.update(b"\0");
+    h.update(project.as_bytes());
     crate::hex::encode(&h.finalize())
 }
 
 pub fn embed_document(key: &str, title: &str, body: &str) -> String {
     let body = crate::store::links::strip_links(body);
     [key.trim(), title.trim(), body.trim()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn project_document(title: &str, goal: &str, state: &str) -> String {
+    let goal = crate::store::links::strip_links(goal);
+    let capped: String = state.chars().take(STATE_EMBED_CAP).collect();
+    let state = crate::store::links::strip_links(&capped);
+    [title.trim(), goal.trim(), state.trim()]
         .into_iter()
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
@@ -62,7 +80,7 @@ mod tests {
     fn the_fingerprint_is_the_sha256_of_the_probe_document() {
         assert_eq!(
             fingerprint(),
-            "fb0054621336c27d020d013848f7d38eadce11282d3c1bf5fc40b921c89b63dc"
+            "af72560f7b901dcf3226588cf479cb5828b6d0924f71f14c7d3c955664b42e33"
         );
     }
 }

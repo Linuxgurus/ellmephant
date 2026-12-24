@@ -7,6 +7,7 @@ use super::{Memory, MergeOutcome, Patch};
 use crate::error::{Error, Result};
 use crate::index;
 use crate::names::{Audience, Key, Pen};
+use crate::store::links::Kind;
 use crate::store::{allusion, audience, encode, links, pen, rules, slug, tags, version};
 
 fn taken_variants(conn: &Connection, base: &str) -> Result<HashSet<String>> {
@@ -206,7 +207,7 @@ fn add_in_tx(
         )
         .optional()?;
     if let Some(id) = expired {
-        version::erase(tx, &key)?;
+        version::erase(tx, Kind::Memory, &key)?;
         tx.execute("DELETE FROM memory WHERE id = ?1", params![id])?;
         index::vec::purge(tx, id)?;
         encode::forget(tx, &crate::store::links::Kind::Memory.keyslug(&key))?;
@@ -243,7 +244,7 @@ pub fn live_version(conn: &Connection, key: &str) -> Result<i64> {
     }
     Ok(conn.query_row(
         "SELECT COALESCE(MAX(n), 0) + 1 FROM memory_version WHERE type = ?1 AND key = ?2",
-        params![version::MEMORY, key],
+        params![Kind::Memory.as_str(), key],
         |r| r.get(0),
     )?)
 }
@@ -539,7 +540,13 @@ fn apply(tx: &Connection, mem: &Memory, prepared: &Prepared) -> Result<i64> {
     let id = match prepared.existing {
         Some((id, _, _, _)) => {
             if pending {
-                version::snapshot(tx, id, &prepared.key, prepared.note.as_deref())?;
+                version::snapshot(
+                    tx,
+                    Kind::Memory,
+                    id,
+                    &prepared.key,
+                    prepared.note.as_deref(),
+                )?;
             }
             update_row(tx, id, mem, &mem.audience)?;
             id

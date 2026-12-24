@@ -160,7 +160,14 @@ fn routes(
         )
         .route("/tags/merge", axum::routing::post(surface::tags_merge))
         .route("/projects", axum::routing::get(surface::projects))
-        .route("/project/{key}", axum::routing::get(surface::project_get))
+        .route(
+            "/project/{key}",
+            axum::routing::get(surface::project_get).delete(surface::project_delete),
+        )
+        .route(
+            "/project/{key}/history",
+            axum::routing::get(surface::project_history),
+        )
         .route("/project", axum::routing::post(surface::project_upsert))
         .route(
             "/config",

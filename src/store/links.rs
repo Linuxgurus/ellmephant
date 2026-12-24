@@ -28,62 +28,7 @@ pub(in crate::store) fn spans(s: &str) -> Vec<(bool, &str)> {
     out
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Kind {
-    Memory,
-    Project,
-}
-
-impl Kind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Kind::Memory => "memory",
-            Kind::Project => "project",
-        }
-    }
-
-    pub fn from_stored(raw: &str) -> Self {
-        if raw == Kind::Project.as_str() {
-            Kind::Project
-        } else {
-            Kind::Memory
-        }
-    }
-
-    pub fn keyslug(self, key: &str) -> String {
-        format!("{}:{}", self.as_str(), key)
-    }
-
-    pub fn from_keyslug(slug: &str) -> Option<(Kind, &str)> {
-        let (kind, key) = slug.split_once(':')?;
-        if key.is_empty() {
-            return None;
-        }
-        let kind = match kind {
-            "memory" => Kind::Memory,
-            "project" => Kind::Project,
-            _ => return None,
-        };
-        Some((kind, key))
-    }
-
-    pub fn is_embeddable(self) -> bool {
-        match self {
-            Kind::Memory => true,
-            Kind::Project => false,
-        }
-    }
-}
-
-pub const PROJECT_MARKER: &str = "prj:";
-
-pub fn parse_target(token: &str) -> (Kind, String) {
-    match token.strip_prefix(PROJECT_MARKER) {
-        Some(key) => (Kind::Project, key.to_string()),
-        None => (Kind::Memory, token.to_string()),
-    }
-}
+pub use super::kind::{Kind, PROJECT_MARKER, parse_target};
 
 pub fn extract_links(body: &str) -> Vec<(Kind, String)> {
     let mut seen = Vec::new();
@@ -186,7 +131,7 @@ pub(in crate::store) fn rewrite_bodies(
                 &next,
                 Some((&audience, &body)),
             )?;
-            crate::store::version::snapshot(conn, id, &key, Some(note))?;
+            crate::store::version::snapshot(conn, Kind::Memory, id, &key, Some(note))?;
             conn.execute(
                 "UPDATE memory SET body = ?2, updated = datetime('now') WHERE id = ?1",
                 params![id, next],
@@ -464,7 +409,13 @@ pub fn merge_into(
             Some((&into_audience, into_body.as_str())),
         )?;
         let keep_until = crate::store::clock::earlier(from_keep.as_deref(), into_keep.as_deref());
-        crate::store::version::snapshot(&tx, into_id, &into, Some(&format!("merge from {from}")))?;
+        crate::store::version::snapshot(
+            &tx,
+            Kind::Memory,
+            into_id,
+            &into,
+            Some(&format!("merge from {from}")),
+        )?;
         tx.execute(
             "UPDATE memory
                 SET body = ?2, keep_until = ?3, edited_by = COALESCE(?4, edited_by),
@@ -506,7 +457,13 @@ pub fn merge_into(
         [],
     )?;
     let preloads = crate::store::project::repoint_preload(&tx, &from, &into)?;
-    crate::store::version::snapshot(&tx, from_id, &from, Some(&format!("merge into {into}")))?;
+    crate::store::version::snapshot(
+        &tx,
+        Kind::Memory,
+        from_id,
+        &from,
+        Some(&format!("merge into {into}")),
+    )?;
     tx.execute("DELETE FROM memory WHERE id = ?1", params![from_id])?;
     index::vec::delete(&tx, from_id)?;
     crate::store::encode::forget(&tx, &Kind::Memory.keyslug(&from))?;
@@ -637,7 +594,13 @@ pub fn fold_into(
         &body,
         Some((&into_audience, into_body.as_str())),
     )?;
-    crate::store::version::snapshot(&tx, into_id, &into, Some(&format!("fold from {from}")))?;
+    crate::store::version::snapshot(
+        &tx,
+        Kind::Memory,
+        into_id,
+        &into,
+        Some(&format!("fold from {from}")),
+    )?;
     let keep_until = crate::store::clock::earlier(from_keep.as_deref(), into_keep.as_deref());
     tx.execute(
         "UPDATE memory SET body = ?2, edited_by = ?3, keep_until = ?4, updated = datetime('now') WHERE id = ?1",

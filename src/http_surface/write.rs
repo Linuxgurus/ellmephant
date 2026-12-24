@@ -1101,6 +1101,7 @@ pub async fn rename(
                 key = %key,
                 new_key = %out.key,
                 bodies = out.bodies,
+                projects = out.projects,
                 edges = out.edges,
                 "memory renamed over http"
             );
@@ -1112,8 +1113,13 @@ pub async fn rename(
                     |(out, _)| serde_json::to_string(out).unwrap_or_default(),
                     |(out, old)| {
                         format!(
-                            "renamed {old} -> {} ({} body/bodies rewritten, {} edge(s) repointed, {} preload(s), {} version(s) retained under the old key)",
-                            out.key, out.bodies, out.edges, out.preloads, out.versions_retained
+                            "renamed {old} -> {} ({} body/bodies and {} project state(s) rewritten, {} edge(s) repointed, {} preload(s), {} version(s) retained under the old key)",
+                            out.key,
+                            out.bodies,
+                            out.projects,
+                            out.edges,
+                            out.preloads,
+                            out.versions_retained
                         )
                     },
                 ),

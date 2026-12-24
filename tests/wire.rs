@@ -123,7 +123,7 @@ fn links_envelopes_keep_field_order_and_omit_withheld() {
     };
     assert_eq!(
         ellmephant::wire::links::dangling_to_wire_json(&audit).unwrap(),
-        r#"{"cols":["from","to","to_type"],"scope_info":{"reader":"anonymous","sees_all":false,"rows":0,"statement":"over the 0 rows you can see"},"targets":0,"dangling":[]}"#
+        r#"{"cols":["from","to","to_type","from_type"],"scope_info":{"reader":"anonymous","sees_all":false,"rows":0,"statement":"over the 0 rows you can see"},"targets":0,"dangling":[]}"#
     );
 
     let audit = Audit {
@@ -134,7 +134,7 @@ fn links_envelopes_keep_field_order_and_omit_withheld() {
     assert_eq!(
         ellmephant::wire::links::dangling_to_wire_json(&audit).unwrap(),
         concat!(
-            r#"{"cols":["from","to","to_type"],"scope_info":{"reader":"anonymous","sees_all":false,"rows":0,"statement":"over the 0 rows you can see"},"targets":0,"dangling":[],"#,
+            r#"{"cols":["from","to","to_type","from_type"],"scope_info":{"reader":"anonymous","sees_all":false,"rows":0,"statement":"over the 0 rows you can see"},"targets":0,"dangling":[],"#,
             r#""withheld":[],"withheld_targets":0}"#
         )
     );
@@ -142,10 +142,11 @@ fn links_envelopes_keep_field_order_and_omit_withheld() {
     let rows = vec![Backlink {
         key: "a".into(),
         title: "A".into(),
+        from_type: Kind::Memory,
     }];
     assert_eq!(
         ellmephant::wire::links::backlinks_to_wire_json(&rows).unwrap(),
-        "{\"cols\":[\"key\",\"title\"],\"backlinks\":[\n[\"a\",\"A\"]\n]}"
+        "{\"cols\":[\"key\",\"title\",\"from_type\"],\"backlinks\":[\n[\"a\",\"A\",\"memory\"]\n]}"
     );
 }
 
@@ -328,6 +329,7 @@ fn identifier_quotes_are_escaped_in_links_projects_and_dupes() {
         scope_info: scope_info(),
         dangling: vec![DanglingEdge {
             from_key: weird.into(),
+            from_type: Kind::Memory,
             to_key: weird.into(),
             to_type: Kind::Memory,
         }],
@@ -341,6 +343,7 @@ fn identifier_quotes_are_escaped_in_links_projects_and_dupes() {
     let rows = vec![Backlink {
         key: weird.into(),
         title: weird.into(),
+        from_type: Kind::Memory,
     }];
     let value: serde_json::Value =
         serde_json::from_str(&ellmephant::wire::links::backlinks_to_wire_json(&rows).unwrap())

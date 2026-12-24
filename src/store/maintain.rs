@@ -159,7 +159,11 @@ pub struct Reparse {
 
 pub fn reparse(conn: &Connection) -> Result<Reparse> {
     let rows = links::reparse(conn)?;
-    let edges: i64 = conn.query_row("SELECT COUNT(*) FROM memory_link", [], |r| r.get(0))?;
+    let edges: i64 = conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM memory_link) + (SELECT COUNT(*) FROM project_link)",
+        [],
+        |r| r.get(0),
+    )?;
     Ok(Reparse {
         rows,
         edges: edges.max(0) as usize,

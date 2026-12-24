@@ -243,7 +243,10 @@ async fn tools_round_trip_over_the_transport() {
     )
     .await;
     let back: serde_json::Value = serde_json::from_str(&text(&back)).expect("backlinks json");
-    assert_eq!(back["cols"], serde_json::json!(["key", "title"]));
+    assert_eq!(
+        back["cols"],
+        serde_json::json!(["key", "title", "from_type"])
+    );
     assert_eq!(
         back["backlinks"][0][0],
         serde_json::json!("infra-observability")

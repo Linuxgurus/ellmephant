@@ -229,8 +229,69 @@ pub fn upsert(conn: &Connection, p: &Project, preload: Option<&[String]>) -> Res
     if let Some(keys) = preload {
         write_preload(&tx, &key, keys)?;
     }
+    write_links(&tx, &key, &p.state)?;
     tx.commit()?;
     Ok(key)
+}
+
+pub(in crate::store) fn write_links(
+    conn: &Connection,
+    project_key: &str,
+    state: &str,
+) -> Result<()> {
+    conn.execute(
+        "DELETE FROM project_link WHERE project_key = ?1",
+        params![project_key],
+    )?;
+    for (kind, target) in links::extract_links(state) {
+        if kind == links::Kind::Project && target == project_key {
+            continue;
+        }
+        conn.execute(
+            "INSERT OR IGNORE INTO project_link (project_key, to_key, to_type, rel)
+             VALUES (?1, ?2, ?3, 'see')",
+            params![project_key, target, kind.as_str()],
+        )?;
+    }
+    Ok(())
+}
+
+pub(in crate::store) fn rewrite_states(conn: &Connection, from: &str, to: &str) -> Result<usize> {
+    let rows: Vec<(String, String)> = {
+        let mut stmt = conn.prepare("SELECT key, state FROM project ORDER BY key")?;
+        let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        mapped.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut changed_projects = 0;
+    for (key, state) in rows {
+        let (next, changed) = links::rewrite_links(&state, from, to);
+        if !changed {
+            continue;
+        }
+        conn.execute(
+            "UPDATE project SET state = ?2, updated = datetime('now') WHERE key = ?1",
+            params![key, next],
+        )?;
+        write_links(conn, &key, &next)?;
+        changed_projects += 1;
+    }
+    Ok(changed_projects)
+}
+
+pub(in crate::store) fn reparse(conn: &Connection) -> Result<usize> {
+    conn.execute(
+        "DELETE FROM project_link WHERE project_key NOT IN (SELECT key FROM project)",
+        [],
+    )?;
+    let rows: Vec<(String, String)> = {
+        let mut stmt = conn.prepare("SELECT key, state FROM project ORDER BY key")?;
+        let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        mapped.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (key, state) in &rows {
+        write_links(conn, key, state)?;
+    }
+    Ok(rows.len())
 }
 
 fn encode_preload(keys: &[String]) -> Result<String> {

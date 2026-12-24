@@ -114,34 +114,171 @@ pub fn rotate(conn: &Connection, caller: Option<&Pen>, target: &Pen) -> Result<S
         None => None,
     };
     let secret = fresh_secret()?;
-    conn.execute(
-        "INSERT INTO pen_credential (pen_id, hash, issued_by) VALUES (?1, ?2, ?3)
-         ON CONFLICT(pen_id) DO UPDATE SET
-             hash       = excluded.hash,
-             issued_by  = excluded.issued_by,
-             issued_at  = datetime('now'),
-             rotated_at = datetime('now')",
-        params![id, digest(&secret), by],
-    )?;
+    let hash = digest(&secret);
+    let exists: Option<i64> = conn
+        .query_row(
+            "SELECT pen_id FROM pen_credential WHERE pen_id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if exists.is_some() {
+        conn.execute(
+            "INSERT INTO pen_pending_credential (pen_id, hash, issued_by, issued_at)
+             VALUES (?1, ?2, ?3, datetime('now'))
+             ON CONFLICT(pen_id) DO UPDATE SET
+                 hash = excluded.hash,
+                 issued_by = excluded.issued_by,
+                 issued_at = excluded.issued_at",
+            params![id, hash, by],
+        )?;
+    } else {
+        conn.execute(
+            "INSERT INTO pen_credential (pen_id, hash, issued_by) VALUES (?1, ?2, ?3)",
+            params![id, hash, by],
+        )?;
+    }
     Ok(secret)
 }
 
-pub fn verify(conn: &Connection, claimed: &Pen, proof: &str) -> Result<Option<Pen>> {
-    let row: Option<(String, String)> = conn
+fn pending(conn: &Connection, id: i64) -> Result<Option<(String, Option<i64>)>> {
+    Ok(conn
         .query_row(
-            "SELECT p.name, c.hash
+            "SELECT hash, issued_by FROM pen_pending_credential WHERE pen_id = ?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
+fn promote(
+    conn: &Connection,
+    id: i64,
+    pending_hash: &str,
+    pending_issued_by: Option<i64>,
+) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    let changed = tx.execute(
+        "UPDATE pen_credential
+            SET hash = ?2,
+                issued_by = ?3,
+                issued_at = datetime('now'),
+                rotated_at = datetime('now')
+          WHERE pen_id = ?1
+            AND EXISTS (
+                SELECT 1 FROM pen_pending_credential
+                 WHERE pen_id = ?1 AND hash = ?2
+            )",
+        params![id, pending_hash, pending_issued_by],
+    )?;
+    if changed == 0 {
+        return Err(Error::Invalid(
+            "the pending rotation was superseded or withdrawn; retry".into(),
+        ));
+    }
+    tx.execute(
+        "DELETE FROM pen_pending_credential WHERE pen_id = ?1 AND hash = ?2",
+        params![id, pending_hash],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn confirm(conn: &Connection, target: &Pen, proof: &str) -> Result<bool> {
+    let pen::Row {
+        id,
+        name: stored,
+        ceased,
+        ..
+    } = pen::row(conn, target)?;
+    if ceased.is_some() {
+        return Err(Error::Invalid(format!(
+            "{stored} has been retired: a pen that has ceased cannot confirm a rotation"
+        )));
+    }
+    let active: Option<String> = conn
+        .query_row(
+            "SELECT hash FROM pen_credential WHERE pen_id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(active_hash) = active else {
+        return Err(Error::Invalid(format!(
+            "{stored} has no credential to confirm"
+        )));
+    };
+    let proof_hash = digest(proof);
+    let Some((pending_hash, pending_by)) = pending(conn, id)? else {
+        if same(proof_hash.as_bytes(), active_hash.as_bytes()) {
+            return Ok(false);
+        }
+        return Err(Error::Invalid(format!(
+            "{stored} has no pending rotation; present the pending secret to confirm"
+        )));
+    };
+    if !same(proof_hash.as_bytes(), pending_hash.as_bytes()) {
+        return Err(Error::Invalid(format!(
+            "the presented secret does not match {stored}'s pending rotation"
+        )));
+    }
+    promote(conn, id, &pending_hash, pending_by)?;
+    Ok(true)
+}
+
+pub fn confirm_provisioning(conn: &Connection, target: &Pen) -> Result<bool> {
+    let pen::Row {
+        id,
+        name: stored,
+        ceased,
+        ..
+    } = pen::row(conn, target)?;
+    if ceased.is_some() {
+        return Err(Error::Invalid(format!(
+            "{stored} has been retired: a pen that has ceased cannot confirm a rotation"
+        )));
+    }
+    let active: Option<String> = conn
+        .query_row(
+            "SELECT hash FROM pen_credential WHERE pen_id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if active.is_none() {
+        return Err(Error::Invalid(format!(
+            "{stored} has no credential to confirm"
+        )));
+    }
+    let Some((pending_hash, pending_by)) = pending(conn, id)? else {
+        return Ok(false);
+    };
+    promote(conn, id, &pending_hash, pending_by)?;
+    Ok(true)
+}
+
+pub fn verify(conn: &Connection, claimed: &Pen, proof: &str) -> Result<Option<Pen>> {
+    let row: Option<(String, String, Option<String>)> = conn
+        .query_row(
+            "SELECT p.name, c.hash, q.hash
                FROM pen p
                JOIN pen_credential c ON c.pen_id = p.id
+               LEFT JOIN pen_pending_credential q ON q.pen_id = p.id
               WHERE lower(p.name) = lower(?1)
                 AND p.ceased_at IS NULL",
             params![claimed],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    let Some((stored, hash)) = row else {
+    let Some((stored, hash, pending)) = row else {
         return Ok(None);
     };
-    if same(digest(proof).as_bytes(), hash.as_bytes()) {
+    let proof_hash = digest(proof);
+    let active = same(proof_hash.as_bytes(), hash.as_bytes());
+    let pending_match = pending
+        .as_deref()
+        .is_some_and(|h| same(proof_hash.as_bytes(), h.as_bytes()));
+    if active || pending_match {
         Ok(Some(Pen::new(&stored)?))
     } else {
         Ok(None)

@@ -51,7 +51,7 @@ fn pen_help_lists_only_the_retained_lifecycle_commands() {
         String::from_utf8_lossy(&out.stderr)
     );
     let text = stdout(&out);
-    for kept in ["attach", "mint", "rotate", "tree"] {
+    for kept in ["attach", "mint", "rotate", "confirm", "tree"] {
         assert!(text.contains(kept), "pen help is missing {kept}: {text}");
     }
     for gone in [

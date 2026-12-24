@@ -116,6 +116,7 @@ fn routes(
         .route("/pen/unfreeze", axum::routing::post(surface::pen_unfreeze))
         .route("/pen/mint", axum::routing::post(surface::pen_mint))
         .route("/pen/rotate", axum::routing::post(surface::pen_rotate))
+        .route("/pen/confirm", axum::routing::post(surface::pen_confirm))
         .route("/bootstrap", axum::routing::get(surface::bootstrap))
         .route("/stats", axum::routing::get(surface::stats))
         .route("/memory-health", axum::routing::get(surface::memory_health))

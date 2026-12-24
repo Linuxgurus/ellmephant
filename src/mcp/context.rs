@@ -34,3 +34,18 @@ pub(super) fn pen_name(
         .cloned()
         .map_err(|r| r.to_string())
 }
+
+pub(super) fn proof_of(
+    ctx: &rmcp::service::RequestContext<rmcp::RoleServer>,
+) -> std::result::Result<String, String> {
+    match ctx.extensions.get::<axum::http::request::Parts>() {
+        Some(parts) => crate::identity::proof(&parts.headers)
+            .map(str::to_string)
+            .ok_or_else(|| {
+                "refused: confirming a rotation needs the pending secret in `X-Stet-Auth`".into()
+            }),
+        None => {
+            Err("refused: confirming a rotation needs the pending secret in `X-Stet-Auth`".into())
+        }
+    }
+}

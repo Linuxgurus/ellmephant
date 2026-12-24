@@ -44,18 +44,20 @@ not ride along into a log line or a paste.
 | verb | who | what it does |
 |---|---|---|
 | `pen_mint` (MCP) / `POST /pen/mint` | a proven pen | creates a pen UNDER the caller and returns its **secret once** |
-| `pen_rotate` (MCP) / `POST /pen/rotate` | self or an ancestor | replaces a secret and returns the new one **once** |
-| `ellmephant pen mint NAME --parent P` | provisioning | same, from the CLI |
-| `ellmephant pen rotate NAME` | provisioning | same, from the CLI |
+| `pen_rotate` (MCP) / `POST /pen/rotate` | self or an ancestor | starts a rotation, returns the **pending** secret once, keeps the old valid |
+| `pen_confirm` (MCP) / `POST /pen/confirm` | holder of the pending secret | promotes the pending secret; the old dies on the next call |
+| `ellmephant pen mint NAME --parent P` | provisioning | issues a new child secret, from the CLI |
+| `ellmephant pen rotate NAME` | provisioning | starts a rotation, prints the pending secret once |
+| `ellmephant pen confirm NAME` | provisioning | promotes a pending rotation to active |
 
 Minting is downward only: the parent is the caller, never an argument. A pen may rotate itself or a
 descendant — never a peer and never an ancestor, because authority is granted downward.
 
 ★ **The minter knows the child's secret until the child rotates.** That is inherent in "whoever
-creates a credential sees it". `pen_rotate` is the remedy: a rotation makes the parent's copy dead on
-the next call. There is no read-back verb; a lost secret is recovered by rotating again. The `as:`
-credit only names a descendant, but a minter holding the plaintext can authenticate *as* the child
-directly until it rotates.
+creates a credential sees it". `pen_rotate` is the remedy: after the new secret is persisted the
+holder calls `pen_confirm`, which makes the parent's copy dead on the next call. There is no
+read-back verb; a lost secret is recovered by rotating again, which supersedes any pending secret and
+leaves the active secret valid until the replacement is confirmed.
 
 ★ **The root never takes a credential.** `issue` and `rotate` refuse a pen whose `parent_id IS NULL`,
 symmetric with `retire`: the root is the structural top of the tree, never a party that acts. The

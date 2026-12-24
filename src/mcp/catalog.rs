@@ -29,6 +29,7 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("pen_unfreeze", "identity", false),
     ToolSpec::new("pen_mint", "identity", false),
     ToolSpec::new("pen_rotate", "identity", false),
+    ToolSpec::new("pen_confirm", "identity", false),
     ToolSpec::new("memory_upsert", "core", true),
     ToolSpec::new("memory_append", "hygiene", false),
     ToolSpec::new("memory_delete", "core", true),
@@ -231,8 +232,14 @@ pub const SETS: &[ToolSet] = &[
     ),
     ToolSet::new(
         "pen",
-        "pen lifecycle: mint, rotate, freeze, unfreeze",
-        &["pen_freeze", "pen_unfreeze", "pen_mint", "pen_rotate"],
+        "pen lifecycle: mint, rotate, confirm, freeze, unfreeze",
+        &[
+            "pen_freeze",
+            "pen_unfreeze",
+            "pen_mint",
+            "pen_rotate",
+            "pen_confirm",
+        ],
     ),
     ToolSet::new(
         "who",

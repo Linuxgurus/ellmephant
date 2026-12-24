@@ -165,6 +165,7 @@ becomes a compatibility shim for clients that speak it rather than a dependency 
 | `whois` | `GET /whois/{pen}` | **implemented** |
 | `pen_mint` | `POST /pen/mint` | **implemented** |
 | `pen_rotate` | `POST /pen/rotate` | **implemented** |
+| `pen_confirm` | `POST /pen/confirm` | **implemented** |
 | `pen_freeze` | `POST /pen/freeze` | **implemented** |
 | `pen_unfreeze` | `POST /pen/unfreeze` | **implemented** |
 | `memory_upsert` | `POST /memory` | **implemented** |

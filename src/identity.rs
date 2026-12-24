@@ -30,6 +30,14 @@ impl std::fmt::Display for Denied {
 
 impl std::error::Error for Denied {}
 
+pub fn proof(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(AUTH)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+}
+
 pub fn resolve(paths: &Paths, headers: &HeaderMap) -> Result<Option<String>, Denied> {
     let Some(raw) = headers.get(FROM) else {
         return Ok(None);
@@ -38,10 +46,7 @@ pub fn resolve(paths: &Paths, headers: &HeaderMap) -> Result<Option<String>, Den
     if claimed.is_empty() {
         return Ok(None);
     }
-    let proof = headers
-        .get(AUTH)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
+    let proof = proof(headers).unwrap_or_default();
     let conn = crate::db::open_read_only(paths).map_err(|e| Denied::Unavailable(e.to_string()))?;
     let claimed_pen =
         crate::names::Pen::new(claimed).map_err(|_| Denied::Forged(claimed.to_string()))?;

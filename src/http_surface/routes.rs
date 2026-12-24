@@ -42,6 +42,11 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "POST",
+        path: "/pen/confirm",
+        tool: "pen_confirm",
+    },
+    Route {
+        method: "POST",
         path: "/memory",
         tool: "memory_upsert",
     },

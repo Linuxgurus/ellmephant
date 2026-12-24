@@ -363,6 +363,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0072_retire_short_term_config.sql"),
         "retire the short_term_enabled_pens config row (#450)",
     ),
+    (
+        73,
+        include_str!("../../migrations/0073_pen_pending_credential.sql"),
+        "pending credential rotation: old secret stays valid until confirm (#206)",
+    ),
 ];
 
 pub const COMMONS_REPORT: &str = "migration.0065.commons_state";

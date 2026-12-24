@@ -2694,7 +2694,7 @@ async fn reading_a_past_state_of_a_descendants_private_row_is_recorded() {
 }
 
 #[tokio::test]
-async fn pen_rotate_returns_a_new_secret_and_the_old_one_dies() {
+async fn pen_rotate_returns_a_pending_secret_and_confirm_retires_the_old_one() {
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
     let app = app_with_token(dir.path(), "tok");
@@ -2733,6 +2733,7 @@ async fn pen_rotate_returns_a_new_secret_and_the_old_one_dies() {
     let fresh = doc["secret"].as_str().unwrap().to_string();
     assert_ne!(fresh, old, "a rotation is a new secret");
     assert_eq!(doc["pen"], json!("rotate-tester"));
+    assert_eq!(doc["status"], json!("pending"));
 
     let whoami = |secret: String| {
         let app = app.clone();
@@ -2753,8 +2754,39 @@ async fn pen_rotate_returns_a_new_secret_and_the_old_one_dies() {
         }
     };
     assert!(
+        whoami(fresh.clone()).await.contains("\"proven\":true"),
+        "the pending secret proves so the holder can confirm"
+    );
+    assert!(
+        whoami(old.clone()).await.contains("\"proven\":true"),
+        "the old secret stays valid until confirmation"
+    );
+
+    let confirm = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/pen/confirm?format=json")
+                .header(header::AUTHORIZATION, "Bearer tok")
+                .header("X-Stet-From", "rotate-tester")
+                .header("X-Stet-Auth", &fresh)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = confirm.status();
+    let bytes = to_bytes(confirm.into_body(), 64 * 1024).await.unwrap();
+    let body = String::from_utf8_lossy(&bytes).to_string();
+    assert_eq!(status, StatusCode::OK, "{status} {body}");
+    let doc: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(doc["pen"], json!("rotate-tester"));
+    assert_eq!(doc["was_pending"], json!(true));
+
+    assert!(
         whoami(fresh).await.contains("\"proven\":true"),
-        "the new secret proves"
+        "the new secret still proves after confirmation"
     );
     assert!(
         whoami(old).await.contains("\"proven\":false"),

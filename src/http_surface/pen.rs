@@ -109,10 +109,71 @@ pub async fn pen_rotate(
                 &report(
                     (target, secret),
                     |(target, secret)| {
-                        serde_json::json!({ "pen": target, "secret": secret }).to_string()
+                        serde_json::json!({
+                            "pen": target,
+                            "secret": secret,
+                            "status": "pending"
+                        })
+                        .to_string()
                     },
                     |(target, secret)| {
                         format!("rotated {target}; new secret (shown once): {secret}\n")
+                    },
+                ),
+            )
+        }
+        Err(e) => Err(ApiError::store(json, e)),
+    }
+}
+
+pub async fn pen_confirm(
+    State(state): State<HttpState>,
+    server: Server,
+    caller: crate::identity::Caller,
+    headers: HeaderMap,
+    RawQuery(raw): RawQuery,
+) -> ApiResult<Response> {
+    let json = Params::parse(raw.as_deref()).json();
+    let scope = authorize(&state, &headers, json)?;
+    let caller = match caller.pen_or(
+        "refused: confirming a rotation needs a proven pen — send `X-Stet-From` and `X-Stet-Auth`",
+    ) {
+        Ok(name) => name.clone(),
+        Err(r) => return Err(refusal_response(json, r, StatusCode::UNAUTHORIZED)),
+    };
+    let Some(proof) = crate::identity::proof(&headers).map(str::to_string) else {
+        return Err(ApiError::new(
+            json,
+            StatusCode::UNAUTHORIZED,
+            "refused: confirming a rotation needs the pending secret in `X-Stet-Auth`",
+        ));
+    };
+    let for_store = caller.clone();
+    match server
+        .with_store("pen_confirm", move |s| {
+            s.confirm_credential(&for_store, &proof)
+        })
+        .await
+    {
+        Ok(was_pending) => {
+            tracing::info!(area = scope.area, pen = %caller, was_pending, "credential rotation confirmed over http");
+            present(
+                StatusCode::OK,
+                json,
+                &report(
+                    (caller, was_pending),
+                    |(pen, was_pending)| {
+                        serde_json::json!({
+                            "pen": pen,
+                            "status": "confirmed",
+                            "was_pending": was_pending
+                        })
+                        .to_string()
+                    },
+                    |(pen, _)| {
+                        format!(
+                            "confirmed rotation for {pen}; the previous secret is dead on the next call.\n"
+                        )
                     },
                 ),
             )

@@ -659,6 +659,10 @@ fn drop_authority(conn: &Connection, id: i64) -> Result<()> {
         params![id],
     )?;
     conn.execute("DELETE FROM pen_credential WHERE pen_id = ?1", params![id])?;
+    conn.execute(
+        "DELETE FROM pen_pending_credential WHERE pen_id = ?1",
+        params![id],
+    )?;
     Ok(())
 }
 

@@ -205,6 +205,10 @@ impl Session {
         store::credential::rotate(&self.conn, Some(caller), target)
     }
 
+    pub fn confirm_credential(&self, pen: &Pen, proof: &str) -> Result<bool> {
+        store::credential::confirm(&self.conn, pen, proof)
+    }
+
     pub fn whois(&self, viewer: &Pen, pen: &Pen) -> Result<store::Whois> {
         store::whois(&self.conn, viewer, pen)
     }

@@ -127,9 +127,15 @@ pub enum PenCommand {
         #[arg(long, value_name = "KIND", default_value = "self")]
         kind: String,
     },
-    /// Replace a pen's secret by provisioning; prints the new secret once.
+    /// Begin a pen's rotation by provisioning; prints the pending secret once.
     Rotate {
         /// The pen whose credential to replace.
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+    /// Confirm a pending rotation; the previous secret dies on the next call.
+    Confirm {
+        /// The pen whose pending rotation to confirm.
         #[arg(value_name = "NAME")]
         name: String,
     },
@@ -243,6 +249,7 @@ pub fn run(cli: Cli) -> Result<()> {
                 pen::mint(&paths, &cfg, &name, &parent, &kind)
             }
             PenCommand::Rotate { name } => pen::rotate(&paths, &cfg, &name),
+            PenCommand::Confirm { name } => pen::confirm(&paths, &cfg, &name),
             PenCommand::Tree => pen::tree(&paths, &cfg),
         },
         Command::Model { command } => model::cmd(&spec, command),

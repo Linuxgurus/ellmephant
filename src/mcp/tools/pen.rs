@@ -1,4 +1,4 @@
-use crate::mcp::context::{caller_of, pen_name, reader_of};
+use crate::mcp::context::{caller_of, pen_name, proof_of, reader_of};
 use crate::mcp::*;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{tool, tool_router};
@@ -156,7 +156,7 @@ impl MemoryServer {
 
     #[tool(
         name = "pen_rotate",
-        description = "Replace a credential and return the NEW secret, once. Omitted `pen` rotates YOURS; naming a pen rotates a DESCENDANT. A pen may rotate itself or a descendant — never a peer and never an ancestor, because authority is granted downward. The old secret stops working on the very next call: authentication reads the row and caches nothing. Use this after minting (the minter knows the child's secret until the child rotates) and after a leak. There is no read-back verb; a lost secret is recovered by rotating again.",
+        description = "Begin a credential rotation and return the PENDING new secret, once. Omitted `pen` rotates YOURS; naming a pen rotates a DESCENDANT. A pen may rotate itself or a descendant — never a peer and never an ancestor, because authority is granted downward. The previous secret stays valid until the holder of the pending secret calls `pen_confirm`; then it dies on the very next call. Authentication reads the row and caches nothing. Use this after minting (the minter knows the child's secret until the child rotates) and after a leak. There is no read-back verb; a lost secret is recovered by rotating again.",
         annotations(
             title = "Rotate a credential",
             read_only_hint = false,
@@ -181,9 +181,40 @@ impl MemoryServer {
                 s.rotate_credential(&caller, &for_store)
             })
             .await?;
-        tracing::info!(tool = "pen_rotate", pen = %target, "credential rotated");
+        tracing::info!(tool = "pen_rotate", pen = %target, "credential rotated pending confirmation");
         Ok(json_ok(
-            serde_json::json!({ "pen": target, "secret": secret }),
+            serde_json::json!({ "pen": target, "secret": secret, "status": "pending" }),
         ))
+    }
+
+    #[tool(
+        name = "pen_confirm",
+        description = "Confirm a pending credential rotation by presenting the NEW secret in `X-Stet-Auth`; the previous secret stops working on the very next call. Idempotent when the presented secret is already the active credential and no rotation is pending.",
+        annotations(
+            title = "Confirm a credential rotation",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn pen_confirm(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> std::result::Result<String, String> {
+        let caller = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
+        let proof = proof_of(&ctx)?;
+        let for_store = caller.clone();
+        let was_pending = self
+            .with_store("pen_confirm", move |s| {
+                s.confirm_credential(&for_store, &proof)
+            })
+            .await?;
+        tracing::info!(tool = "pen_confirm", pen = %caller, was_pending, "credential rotation confirmed");
+        Ok(json_ok(serde_json::json!({
+            "pen": caller,
+            "status": "confirmed",
+            "was_pending": was_pending
+        })))
     }
 }

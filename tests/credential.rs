@@ -51,44 +51,87 @@ fn mint_issues_a_secret_and_the_child_proves_with_it() {
 }
 
 #[test]
-fn rotation_replaces_and_the_old_secret_dies_at_once() {
+fn rotation_is_pending_until_confirmed_and_then_the_old_secret_dies() {
     let (_dir, paths) = store();
     let conn = ellmephant::db::open(&paths).unwrap();
+    let cline = ellmephant::names::Pen::new("cline").unwrap();
     let minted = store::mint(
         &conn,
         &ellmephant::names::Pen::new("James").unwrap(),
-        &ellmephant::names::Pen::new("cline").unwrap(),
+        &cline,
         "self",
     )
     .unwrap();
-    let fresh = credential::rotate(
-        &conn,
-        Some(&ellmephant::names::Pen::new("cline").unwrap()),
-        &ellmephant::names::Pen::new("cline").unwrap(),
-    )
-    .unwrap();
+    let fresh = credential::rotate(&conn, Some(&cline), &cline).unwrap();
     assert_ne!(
         fresh, minted.secret,
         "rotation must not return the old secret"
     );
     assert_eq!(
-        credential::verify(
-            &conn,
-            &ellmephant::names::Pen::new("cline").unwrap(),
-            &minted.secret
-        )
-        .unwrap(),
+        credential::verify(&conn, &cline, &minted.secret).unwrap(),
+        Some(cline.clone()),
+        "the old secret stays valid until confirmation"
+    );
+    assert_eq!(
+        credential::verify(&conn, &cline, &fresh).unwrap(),
+        Some(cline.clone()),
+        "the pending secret works so the holder can confirm"
+    );
+    assert!(
+        credential::confirm(&conn, &cline, &minted.secret).is_err(),
+        "the old secret cannot confirm a pending rotation"
+    );
+    assert!(credential::confirm(&conn, &cline, &fresh).unwrap());
+    assert!(
+        !credential::confirm(&conn, &cline, &fresh).unwrap(),
+        "confirmation is idempotent once the stored secret is active"
+    );
+    assert_eq!(
+        credential::verify(&conn, &cline, &minted.secret).unwrap(),
         None,
         "the old secret is dead on the next read (no cache)"
     );
     assert_eq!(
-        credential::verify(
-            &conn,
-            &ellmephant::names::Pen::new("cline").unwrap(),
-            &fresh
-        )
-        .unwrap(),
-        Some(ellmephant::names::Pen::new("cline").unwrap())
+        credential::verify(&conn, &cline, &fresh).unwrap(),
+        Some(cline)
+    );
+}
+
+#[test]
+fn a_lost_pending_secret_is_recovered_by_an_ancestor_rotating_again() {
+    let (_dir, paths) = store();
+    let conn = ellmephant::db::open(&paths).unwrap();
+    let cline = ellmephant::names::Pen::new("cline").unwrap();
+    let james = ellmephant::names::Pen::new("James").unwrap();
+    let minted = store::mint(&conn, &james, &cline, "self").unwrap();
+    let lost = credential::rotate(&conn, Some(&cline), &cline).unwrap();
+    assert_eq!(
+        credential::verify(&conn, &cline, &minted.secret).unwrap(),
+        Some(cline.clone()),
+        "after a crash before persistence the old secret still opens the door"
+    );
+    let replacement = credential::rotate(&conn, Some(&james), &cline).unwrap();
+    assert_ne!(replacement, lost);
+    assert_eq!(
+        credential::verify(&conn, &cline, &lost).unwrap(),
+        None,
+        "the lost pending secret is superseded by the ancestor's fresh rotation"
+    );
+    assert!(
+        credential::verify(&conn, &cline, &minted.secret)
+            .unwrap()
+            .is_some(),
+        "the active secret remains until the new one is confirmed"
+    );
+    assert!(credential::confirm(&conn, &cline, &replacement).unwrap());
+    assert_eq!(
+        credential::verify(&conn, &cline, &minted.secret).unwrap(),
+        None,
+        "confirmation retires the old secret"
+    );
+    assert_eq!(
+        credential::verify(&conn, &cline, &replacement).unwrap(),
+        Some(cline)
     );
 }
 

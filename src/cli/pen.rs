@@ -79,9 +79,24 @@ pub fn rotate(paths: &Paths, cfg: &Config, name: &str) -> Result<()> {
     let conn = db::open_with(paths, cfg)?;
     let name = Pen::new(name)?;
     let secret = store::credential::rotate(&conn, None, &name)?;
-    println!("  rotated   {name}");
+    println!("  pending   {name}");
     println!("  secret    {secret}");
-    println!("            shown ONCE — the previous secret is dead on the next call.");
+    println!(
+        "            shown ONCE — persist it, then run `ellmephant pen confirm {name}` to retire the previous secret."
+    );
+    Ok(())
+}
+
+pub fn confirm(paths: &Paths, cfg: &Config, name: &str) -> Result<()> {
+    paths.ensure()?;
+    let conn = db::open_with(paths, cfg)?;
+    let name = Pen::new(name)?;
+    let was_pending = store::credential::confirm_provisioning(&conn, &name)?;
+    if was_pending {
+        println!("  confirmed {name} — the previous secret is dead on the next call.");
+    } else {
+        println!("  confirmed {name} — no pending rotation was waiting.");
+    }
     Ok(())
 }
 

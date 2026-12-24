@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -12,6 +12,7 @@ static PRJ_LINK_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[\[prj:([a-z0-9-]+)\]\]").expect("prj link regex is valid"));
 
 const META_KEY: &str = "migration.0076.project_keys";
+const DANGLING_KEY: &str = "migration.0076.dangling_project_tokens";
 
 struct ProjectRow {
     key: String,
@@ -45,7 +46,11 @@ fn spans(s: &str) -> Vec<(bool, &str)> {
     out
 }
 
-fn rewrite_prj_tokens(body: &str, map: &HashMap<String, String>) -> (String, bool) {
+fn rewrite_prj_tokens(
+    body: &str,
+    map: &HashMap<String, String>,
+    dangling: &mut BTreeSet<String>,
+) -> (String, bool) {
     let mut changed = false;
     let rewritten = spans(body)
         .into_iter()
@@ -56,9 +61,13 @@ fn rewrite_prj_tokens(body: &str, map: &HashMap<String, String>) -> (String, boo
                 PRJ_LINK_RE
                     .replace_all(segment, |caps: &regex::Captures| {
                         let old = &caps[1];
-                        let new = map.get(old).map(String::as_str).unwrap_or(old);
-                        changed = true;
-                        format!("[[{new}]]")
+                        if let Some(new) = map.get(old) {
+                            changed = true;
+                            format!("[[{new}]]")
+                        } else {
+                            dangling.insert(old.to_string());
+                            caps[0].to_string()
+                        }
                     })
                     .into_owned()
             }
@@ -150,7 +159,12 @@ fn insert_project_memory(tx: &Connection, project: &ProjectRow, new_key: &str) -
         preload,
     };
     let body = crate::store::project_memory::render_body(&fields);
-    let mut doc_tags = tags::decode(&project.tags);
+    let old_member_tag = format!("prj:{}", project.key);
+    let new_member_tag = format!("prj:{new_key}");
+    let mut doc_tags: Vec<String> = tags::decode(&project.tags)
+        .into_iter()
+        .filter(|tag| tag != &old_member_tag && tag != &new_member_tag)
+        .collect();
     doc_tags.push(crate::store::project_memory::PROJECT_TAG.to_string());
     doc_tags.push(format!(
         "{}{}",
@@ -201,14 +215,15 @@ fn rewrite_memory_bodies(
     tx: &Connection,
     map: &HashMap<String, String>,
     new_ids: &HashSet<i64>,
-) -> Result<()> {
+) -> Result<BTreeSet<String>> {
     let rows: Vec<(i64, String, String)> = {
         let mut stmt = tx.prepare("SELECT id, key, body FROM memory ORDER BY id")?;
         let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         mapped.collect::<rusqlite::Result<Vec<_>>>()?
     };
+    let mut dangling = BTreeSet::new();
     for (id, key, body) in rows {
-        let (next, changed) = rewrite_prj_tokens(&body, map);
+        let (next, changed) = rewrite_prj_tokens(&body, map, &mut dangling);
         if !changed {
             continue;
         }
@@ -226,7 +241,7 @@ fn rewrite_memory_bodies(
             params![id, next],
         )?;
     }
-    Ok(())
+    Ok(dangling)
 }
 
 fn rewrite_member_tags(tx: &Connection, map: &HashMap<String, String>) -> Result<()> {
@@ -238,12 +253,12 @@ fn rewrite_member_tags(tx: &Connection, map: &HashMap<String, String>) -> Result
     if remapped.is_empty() {
         return Ok(());
     }
-    let rows: Vec<(i64, String)> = {
-        let mut stmt = tx.prepare("SELECT id, tags FROM memory ORDER BY id")?;
-        let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let rows: Vec<(i64, String, String)> = {
+        let mut stmt = tx.prepare("SELECT id, key, tags FROM memory ORDER BY id")?;
+        let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         mapped.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    for (id, raw) in rows {
+    for (id, key, raw) in rows {
         let mut decoded = tags::decode(&raw);
         let mut changed = false;
         for tag in &mut decoded {
@@ -253,8 +268,15 @@ fn rewrite_member_tags(tx: &Connection, map: &HashMap<String, String>) -> Result
             }
         }
         if changed {
+            version::snapshot(
+                tx,
+                Kind::Memory,
+                id,
+                &key,
+                Some("migration 0076: prj member tag remap"),
+            )?;
             tx.execute(
-                "UPDATE memory SET tags = ?2 WHERE id = ?1",
+                "UPDATE memory SET tags = ?2, updated = datetime('now') WHERE id = ?1",
                 params![id, tags::encode(&decoded)],
             )?;
         }
@@ -352,7 +374,18 @@ pub fn run(tx: &Transaction<'_>) -> Result<()> {
     }
     let record: BTreeMap<&String, &String> = map.iter().collect();
     crate::db::meta::set(tx, META_KEY, &serde_json::to_string(&record)?)?;
-    rewrite_memory_bodies(tx, &map, &new_ids)?;
+    let dangling = rewrite_memory_bodies(tx, &map, &new_ids)?;
+    crate::db::meta::set(
+        tx,
+        DANGLING_KEY,
+        &serde_json::to_string(&dangling.iter().collect::<Vec<_>>())?,
+    )?;
+    if !dangling.is_empty() {
+        tracing::warn!(
+            keys = ?dangling,
+            "migration 0076 left [[prj:...]] tokens naming no project"
+        );
+    }
     rewrite_member_tags(tx, &map)?;
     convert_memory_links(tx, &map)?;
     convert_project_links(tx, &map, &migrated)?;

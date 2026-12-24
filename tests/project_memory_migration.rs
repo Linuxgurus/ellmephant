@@ -180,8 +180,8 @@ fn colliding_project_keys_get_a_deterministic_new_key_and_links_rewrite() {
     insert_memory(&conn, "alpha-project", "already taken", "");
     insert_memory(&conn, "m", "sees [[prj:alpha]]", "prj:alpha");
     conn.execute(
-        "INSERT INTO project (key, title, state) VALUES ('alpha', 'Project Alpha', '[[other]]'),
-                ('beta', 'Beta', 'x')",
+        "INSERT INTO project (key, title, state, tags) VALUES ('alpha', 'Project Alpha', '[[other]]', 'prj:alpha,process'),
+                ('beta', 'Beta', 'x', 'prj:beta-project-2')",
         [],
     )
     .unwrap();
@@ -278,4 +278,41 @@ fn project_reader_lists_open_tagged_memories_only() {
     assert_eq!(docs[0].key, "open-one");
     assert_eq!(docs[0].status, "active");
     assert_eq!(docs[0].goal, "keep going");
+}
+
+#[test]
+fn dangling_project_tokens_are_left_alone_and_recorded() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).unwrap();
+    insert_memory(&conn, "m", "see [[prj:real]] and [[prj:ghost]]", "");
+    conn.execute(
+        "INSERT INTO project (key, title, state, tags) VALUES
+            ('real', 'Real', 'see [[prj:ghost]]', 'prj:real')",
+        [],
+    )
+    .unwrap();
+    downgrade(&conn);
+    drop(conn);
+
+    let conn = db::open(&paths).expect("reopen");
+    let body: String = conn
+        .query_row("SELECT body FROM memory WHERE key = 'real'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(body.contains("see [[prj:ghost]]"), "{body}");
+    let member: String = conn
+        .query_row("SELECT body FROM memory WHERE key = 'm'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(member, "see [[real]] and [[prj:ghost]]");
+    let dangling = db::meta::get(&conn, "migration.0076.dangling_project_tokens")
+        .unwrap()
+        .unwrap();
+    assert!(dangling.contains("ghost"), "{dangling}");
+    let tags: String = conn
+        .query_row("SELECT tags FROM memory WHERE key = 'real'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(!tags.split(',').any(|t| t.starts_with("prj:")));
 }

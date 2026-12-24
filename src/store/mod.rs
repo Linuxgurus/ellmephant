@@ -23,6 +23,7 @@ pub mod mail;
 pub mod maintain;
 pub mod pen;
 pub mod project;
+pub mod project_memory;
 pub mod record;
 pub mod relation;
 pub mod reminisce;

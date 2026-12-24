@@ -241,14 +241,21 @@ fn legacy_withheld_rows_remain_writable_and_are_repairable() -> Result<()> {
             .unwrap_or_default()
             .is_empty()
     );
-    let versions = store::version::history(&conn, "legacy-ref")?;
+    let versions =
+        store::version::history(&conn, ellmephant::store::links::Kind::Memory, "legacy-ref")?;
     assert!(versions.iter().any(|v| {
         v.note
             .as_deref()
             .is_some_and(|n| n.contains("allusion repair"))
     }));
     for version in &versions {
-        let snapshot = store::version::read(&conn, "legacy-ref", version.n)?.unwrap();
+        let snapshot = store::version::read(
+            &conn,
+            ellmephant::store::links::Kind::Memory,
+            "legacy-ref",
+            version.n,
+        )?
+        .unwrap();
         let old_body = snapshot["body"].as_str().unwrap();
         assert!(
             !old_body.contains("see [[later]]"),

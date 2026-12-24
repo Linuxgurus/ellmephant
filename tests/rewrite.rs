@@ -237,18 +237,19 @@ fn split_turns_source_into_hub_with_linked_parts_versions_queue_and_record() {
         "inbound links stay on the hub: {back:?}"
     );
 
-    let history = store::version::history(&conn, "wide").expect("history");
+    let history = store::version::history(&conn, ellmephant::store::links::Kind::Memory, "wide")
+        .expect("history");
     assert_eq!(history.len(), 1);
     assert_eq!(
         history[0].note.as_deref(),
         Some("split into part-a, part-b")
     );
-    let snapshot = store::version::read(&conn, "wide", 1)
+    let snapshot = store::version::read(&conn, ellmephant::store::links::Kind::Memory, "wide", 1)
         .expect("version")
         .expect("snapshot");
     assert_eq!(snapshot["body"], before);
     assert!(
-        store::version::history(&conn, "part-a")
+        store::version::history(&conn, ellmephant::store::links::Kind::Memory, "part-a")
             .expect("history")
             .is_empty()
     );
@@ -326,7 +327,7 @@ fn split_refuses_foreign_owner_existing_destination_and_protected_source() {
     );
     assert_eq!(memory(&conn, "wide").body, before.body);
     assert!(
-        store::version::history(&conn, "wide")
+        store::version::history(&conn, ellmephant::store::links::Kind::Memory, "wide")
             .expect("history")
             .is_empty()
     );
@@ -388,7 +389,7 @@ fn split_is_one_transaction_and_rolls_back_every_part_on_failure() {
     assert!(store::get(&conn, "part-a").expect("get").is_none());
     assert!(store::get(&conn, "part-b").expect("get").is_none());
     assert!(
-        store::version::history(&conn, "wide")
+        store::version::history(&conn, ellmephant::store::links::Kind::Memory, "wide")
             .expect("history")
             .is_empty()
     );
@@ -433,23 +434,29 @@ fn rebalance_moves_a_line_with_versions_links_queue_and_record() {
     assert!(!links_of(&conn, "source").contains(&"target".to_string()));
     assert!(links_of(&conn, "dest").contains(&"target".to_string()));
 
-    let source_history = store::version::history(&conn, "source").expect("history");
+    let source_history =
+        store::version::history(&conn, ellmephant::store::links::Kind::Memory, "source")
+            .expect("history");
     assert_eq!(source_history.len(), 1);
     assert_eq!(source_history[0].note.as_deref(), Some("rebalance to dest"));
-    let source_snapshot = store::version::read(&conn, "source", 1)
-        .expect("version")
-        .expect("snapshot");
+    let source_snapshot =
+        store::version::read(&conn, ellmephant::store::links::Kind::Memory, "source", 1)
+            .expect("version")
+            .expect("snapshot");
     assert_eq!(source_snapshot["body"], source_before);
 
-    let dest_history = store::version::history(&conn, "dest").expect("history");
+    let dest_history =
+        store::version::history(&conn, ellmephant::store::links::Kind::Memory, "dest")
+            .expect("history");
     assert_eq!(dest_history.len(), 1);
     assert_eq!(
         dest_history[0].note.as_deref(),
         Some("rebalance from source")
     );
-    let dest_snapshot = store::version::read(&conn, "dest", 1)
-        .expect("version")
-        .expect("snapshot");
+    let dest_snapshot =
+        store::version::read(&conn, ellmephant::store::links::Kind::Memory, "dest", 1)
+            .expect("version")
+            .expect("snapshot");
     assert_eq!(dest_snapshot["body"], dest_before);
 
     assert!(queued(&conn, "source"));
@@ -571,20 +578,24 @@ fn merge_keeps_dead_key_history_repoints_links_and_records_the_decision() {
     assert_eq!(links_of(&conn, "ref"), vec!["new"]);
     assert!(store::get(&conn, "old").expect("get").is_none());
 
-    let dead = store::version::history(&conn, "old").expect("history");
+    let dead = store::version::history(&conn, ellmephant::store::links::Kind::Memory, "old")
+        .expect("history");
     assert_eq!(dead.len(), 1);
     assert_eq!(dead[0].note.as_deref(), Some("merge into new"));
-    let dead_snapshot = store::version::read(&conn, "old", 1)
-        .expect("version")
-        .expect("snapshot");
+    let dead_snapshot =
+        store::version::read(&conn, ellmephant::store::links::Kind::Memory, "old", 1)
+            .expect("version")
+            .expect("snapshot");
     assert_eq!(dead_snapshot["body"], "shared\nold only");
 
-    let keeper = store::version::history(&conn, "new").expect("history");
+    let keeper = store::version::history(&conn, ellmephant::store::links::Kind::Memory, "new")
+        .expect("history");
     assert_eq!(keeper.len(), 1);
     assert_eq!(keeper[0].note.as_deref(), Some("merge from old"));
-    let keeper_snapshot = store::version::read(&conn, "new", 1)
-        .expect("version")
-        .expect("snapshot");
+    let keeper_snapshot =
+        store::version::read(&conn, ellmephant::store::links::Kind::Memory, "new", 1)
+            .expect("version")
+            .expect("snapshot");
     assert_eq!(keeper_snapshot["body"], "shared");
 
     let rows = decisions(&conn);

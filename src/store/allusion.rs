@@ -207,12 +207,61 @@ fn scrub_versions(tx: &Connection, key: &str, targets: &HashSet<String>) -> Resu
         )?;
         if has_fts {
             tx.execute(
-                "DELETE FROM history_fts WHERE key = ?1 AND n = ?2",
+                "DELETE FROM history_fts WHERE type = 'memory' AND key = ?1 AND n = ?2",
                 params![key, n],
             )?;
             tx.execute(
-                "INSERT INTO history_fts (body, key, n) VALUES (?1, ?2, ?3)",
+                "INSERT INTO history_fts (body, key, n, type) VALUES (?1, ?2, ?3, 'memory')",
                 params![next, key, n],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn scrub_project_versions(tx: &Connection, key: &str, targets: &HashSet<String>) -> Result<()> {
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT n, content FROM memory_version WHERE type = 'project' AND key = ?1 ORDER BY n",
+        )?;
+        let mapped = stmt.query_map(params![key], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        mapped.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let has_fts: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'history_fts')",
+        [],
+        |r| r.get(0),
+    )?;
+    for (n, content) in rows {
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&content) else {
+            continue;
+        };
+        let Some(state) = value.get("state").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let (next, removed) = remove_links(state, targets);
+        if removed == 0 {
+            continue;
+        }
+        if let Some(object) = value.as_object_mut() {
+            object.insert("state".into(), serde_json::Value::String(next.clone()));
+        }
+        tx.execute(
+            "UPDATE memory_version SET content = ?3
+              WHERE type = 'project' AND key = ?1 AND n = ?2",
+            params![key, n, serde_json::to_string(&value)?],
+        )?;
+        if has_fts {
+            let title = value.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let goal = value.get("goal").and_then(|v| v.as_str()).unwrap_or("");
+            let fts = crate::embed::projection::project_document(title, goal, &next);
+            tx.execute(
+                "DELETE FROM history_fts WHERE type = 'project' AND key = ?1 AND n = ?2",
+                params![key, n],
+            )?;
+            tx.execute(
+                "INSERT INTO history_fts (body, key, n, type) VALUES (?1, ?2, ?3, 'project')",
+                params![fts, key, n],
             )?;
         }
     }
@@ -264,6 +313,7 @@ pub fn repair_withheld(conn: &Connection) -> Result<Repair> {
         }
         crate::store::version::snapshot(
             &tx,
+            Kind::Memory,
             id,
             &from_key,
             Some("allusion repair: removed withheld link tokens"),
@@ -295,7 +345,14 @@ pub fn repair_withheld(conn: &Connection) -> Result<Repair> {
         }
         project.state = next;
         project.updated.clear();
-        crate::store::project::upsert_in_tx(&tx, &project, None)?;
+        crate::store::project::upsert_in_tx(
+            &tx,
+            &project,
+            None,
+            None,
+            Some("allusion repair: removed withheld link tokens"),
+        )?;
+        scrub_project_versions(&tx, &from_key, &targets)?;
         rows += 1;
         tokens += removed;
     }

@@ -206,6 +206,16 @@ pub const ROUTES: &[Route] = &[
         tool: "project_list",
     },
     Route {
+        method: "DELETE",
+        path: "/project/{key}",
+        tool: "project_delete",
+    },
+    Route {
+        method: "GET",
+        path: "/project/{key}/history",
+        tool: "project_history",
+    },
+    Route {
         method: "GET",
         path: "/config",
         tool: "config_list",

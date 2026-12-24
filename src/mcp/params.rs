@@ -11,9 +11,11 @@ too: a document with no vector is queued, and the index is what says so — noth
 it was indexed. The rows \
 (`memory` — keys, tags, titles, bodies; `project` — a project's own fields) are the source of truth; \
 everything this touches is derived, so nothing written can be lost and re-running it is harmless. \
-It is a PRODUCER, not an embedder: it returns immediately with `{queued: N}` and a background worker \
-embeds the documents one at a time, so a rebuild is no longer an hour-long write outage. Only a \
-dimension change still blocks, and only for the table's drop and recreate.";
+It is a PRODUCER, not an embedder: it returns immediately with `{queued: N, projects: M}` and a \
+background worker embeds the documents one at a time, so a rebuild is no longer an hour-long write \
+outage. Projects are re-embedded too (reported as `projects`), and a second run reports zero when \
+their vectors are current. Only a dimension change still blocks, and only for the table's drop and \
+recreate.";
 
 pub(super) const UPSERT_DESCRIPTION: &str = "\
 Upsert one memory. A MEMORY IS A COHESIVE SET OF FACTS ABOUT ONE TIGHTLY SCOPED SUBJECT — a \
@@ -143,7 +145,7 @@ Create or patch a project — an activity completed over time: identity, status,
 ordered `preload`. A project is the structure half of the store and a container you can stand \
 inside; facts go in memories, where the store matches them by meaning. `key` is a plain slug — the \
 name is the identity, `prj:`/`prj-` are accepted and stripped, and a memory may share it. \
-`status` is todo|active|paused|done|aborted — `done` and `aborted` both end a project, and there is no delete; \
+`status` is todo|active|paused|done|aborted — `done` and `aborted` both end a project, and `project_delete` snapshots the final state first so it stays in `project_history`; \
 `owner` is a set of names, e.g. [\"Cline\",\"James\"] — free text, since the store keeps no list of \
 who exists (and `me` would mean whatever reader asks). `preload` is the ORDERED list of memory keys to load as \
 context to work \
@@ -159,7 +161,7 @@ field. Empty is an instruction: `goal: \"\"`/`state: \"\"` clear, `owner: []` un
 refused, not quietly read as `todo`). A new key needs a `title`. `state` is parsed for `[[key]]` \
 edges at write time (backticked tokens are inert); `goal` and `title` are not parsed. A memory joins a project by \
 carrying the `prj:<key>` TAG; nothing links it. List a project's memories with `memory_search`'s \
-`tags` filter.";
+`tags` filter. VERSIONS AND EMBEDDINGS: each document change (`title`/`goal`/`state`) snapshots the replaced state in `memory_version` under type `project`, readable with `project_history`; a status/owner/tag/preload-only write creates no version. The project document (`title` + `goal` + `state`, state capped) is queued as `project:<key>` for semantic search; a status-only edit re-embeds nothing, and a trivial state tweak does not re-embed the state until it materially changes. The writing pen is stamped `last_written_by` (and `asserted_by` write-once).";
 
 pub(super) const PROJECT_GET_DESCRIPTION: &str = "\
 Read one project whole, with its `preload` resolved — the ordered context to load (project -> \
@@ -173,8 +175,9 @@ not a relation: a project's memories are the ones carrying `prj:<key>`, found wi
 pub(super) const PROJECT_LIST_DESCRIPTION: &str = "\
 List projects — the cheap index over them (`key`, `status`, `owner`, `tags`, `title`, `goal`, \
 `start_date`, `end_date`; never `state`, which is a `project_get` away). Filters intersect: `status`, `tags` (every listed \
-tag must be present) and a literal/regex `pattern` over `key`/`title`/`goal`/`state`. Omit them \
-all to list every project.";
+tag must be present), a literal/regex `pattern` over `key`/`title`/`goal`/`state`, and a semantic \
+`query` over each project's embedded document (`title` + `goal` + `state`), ranked closest first. \
+Omit them all to list every project in key order.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -183,6 +186,9 @@ pub struct HistorySearchParams {
         description = "Words to find in ANY past state of any document — superseded, rewritten or deleted. Exact tokens, not meaning: this is the axis for hashes, keys and negations."
     )]
     pub query: String,
+    #[serde(default, rename = "type", alias = "kind")]
+    #[schemars(description = "Document kind to search: `memory` (default) or `project`.")]
+    pub doc_type: Option<String>,
     #[serde(default)]
     #[schemars(description = "Most hits to return (default 10).")]
     pub k: Option<usize>,
@@ -193,7 +199,7 @@ pub struct HistorySearchParams {
 pub struct HistoryEraseParams {
     #[serde(default)]
     #[schemars(
-        description = "One key's history to erase. It must have NO live memory row — delete the row first, which snapshots it, then erase the history."
+        description = "One key's history to erase. It must have NO live row of that kind — delete the row first, which snapshots it, then erase the history. With no `type`, erases the key's history of both kinds."
     )]
     pub key: Option<String>,
     #[serde(default)]
@@ -206,6 +212,11 @@ pub struct HistoryEraseParams {
         description = "Retention policy: keep the newest N versions per key and erase the rest. N must be at least 1; live rows are checked for ownership and protected leases, and refused keys are reported."
     )]
     pub keep: Option<usize>,
+    #[serde(default, rename = "type", alias = "kind")]
+    #[schemars(
+        description = "Document kind to erase: `memory` or `project`. Omit to cover both kinds."
+    )]
+    pub doc_type: Option<String>,
     #[serde(default)]
     #[schemars(
         description = "REQUIRED and must be true. This is the store's only act that destroys text: versions are not backed up anywhere else, and nothing can restore them afterwards."
@@ -597,6 +608,9 @@ pub struct HistoryParams {
     )]
     #[serde(default)]
     pub key: Option<String>,
+    #[serde(default, rename = "type", alias = "kind")]
+    #[schemars(description = "Document kind: `memory` (default) or `project`.")]
+    pub doc_type: Option<String>,
     #[schemars(
         description = "Index mode only (`key` omitted): return just the keys whose memory is GONE — history that is now the only copy of its content."
     )]
@@ -1147,6 +1161,11 @@ pub struct ProjectUpsertParams {
         description = "When it ended, ISO `YYYY-MM-DD` — only with status done|aborted (both END a project; `status` says how, this says when). Stamped when omitted, cleared if reopened."
     )]
     pub end_date: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        description = "Why this change — recorded on the version snapshot this write creates."
+    )]
+    pub version_note: Option<String>,
 }
 
 impl ProjectUpsertParams {
@@ -1162,6 +1181,8 @@ impl ProjectUpsertParams {
             preload: self.preload,
             start_date: self.start_date,
             end_date: self.end_date,
+            acted_by: None,
+            version_note: self.version_note,
         }
     }
 }
@@ -1188,6 +1209,36 @@ pub struct ProjectListParams {
     #[serde(default)]
     #[schemars(description = "How `pattern` is read: `literal` (substring, default) or `regex`.")]
     pub mode: Option<MatchModeParam>,
+    #[serde(default, alias = "q")]
+    #[schemars(
+        description = "Semantic query over project documents (`title` + `goal` + `state`); ranked by meaning, closest first. Intersects with the other filters."
+    )]
+    pub query: Option<String>,
+    #[serde(default)]
+    #[schemars(description = "Most semantic project hits to rank (default = configured k).")]
+    pub k: Option<usize>,
+    #[serde(default)]
+    #[schemars(description = "Cosine-distance ceiling for the semantic query.")]
+    pub max_distance: Option<f32>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectHistoryParams {
+    #[serde(default)]
+    #[schemars(
+        description = "Project key. Omit for the index of every project key holding versions, with `orphan` marking deleted projects."
+    )]
+    pub key: Option<String>,
+    #[serde(default)]
+    #[schemars(description = "Read version N of `key` instead of listing versions.")]
+    pub version: Option<i64>,
+    #[serde(default)]
+    #[schemars(description = "Index mode only: list only orphaned projects whose row is gone.")]
+    pub orphans_only: bool,
+    #[serde(default)]
+    #[schemars(description = "Most rows to return.")]
+    pub limit: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

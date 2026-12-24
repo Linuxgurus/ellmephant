@@ -43,17 +43,19 @@ impl<'a> AudienceResolver<'a> {
             }));
         }
         Ok(
-            crate::store::version::read_latest(conn, key)?.map(|snap| AudienceRow {
-                audience: snap
-                    .get("audience")
-                    .and_then(|a| a.as_str())
-                    .and_then(|a| Audience::new(a).ok())
-                    .unwrap_or_default(),
-                keep_until: snap
-                    .get("keep_until")
-                    .and_then(|k| k.as_str())
-                    .map(str::to_string),
-            }),
+            crate::store::version::read_latest(conn, crate::store::links::Kind::Memory, key)?.map(
+                |snap| AudienceRow {
+                    audience: snap
+                        .get("audience")
+                        .and_then(|a| a.as_str())
+                        .and_then(|a| Audience::new(a).ok())
+                        .unwrap_or_default(),
+                    keep_until: snap
+                        .get("keep_until")
+                        .and_then(|k| k.as_str())
+                        .map(str::to_string),
+                },
+            ),
         )
     }
 

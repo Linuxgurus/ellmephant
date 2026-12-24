@@ -258,7 +258,8 @@ mod tests {
         assert_eq!(
             groups,
             [
-                "channel", "claim", "config", "core", "hygiene", "identity", "mail", "record"
+                "channel", "claim", "config", "core", "hygiene", "identity", "mail", "project",
+                "record"
             ]
             .into_iter()
             .collect(),

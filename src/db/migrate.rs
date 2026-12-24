@@ -373,6 +373,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0074_project_link.sql"),
         "project edges: project_link keyed by project key, no FK",
     ),
+    (
+        75,
+        include_str!("../../migrations/0075_project_authorship.sql"),
+        "project authorship (asserted_by, last_written_by), typed history_fts and restored project_link trigger (#91)",
+    ),
 ];
 
 pub const COMMONS_REPORT: &str = "migration.0065.commons_state";

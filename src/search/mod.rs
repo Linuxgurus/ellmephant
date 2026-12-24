@@ -983,6 +983,69 @@ fn semantic_ids(
     index::vec::knn(conn, &query_vector, &hint, Some("memory"))
 }
 
+pub fn run_projects(
+    conn: &Connection,
+    embedder: &dyn Embedder,
+    query: &str,
+    k: usize,
+    max_distance: Option<f32>,
+) -> Result<Bundle> {
+    let text = query.trim();
+    if text.is_empty() {
+        return Ok(Bundle {
+            search: Some(SearchMeta {
+                max_distance,
+                semantic_candidates: 0,
+                lexical_candidates: 0,
+                predicates: Vec::new(),
+                truncated: false,
+                total: None,
+            }),
+            ..Bundle::default()
+        });
+    }
+    let vector = embedder.embed_query(text)?;
+    let hint = index::vec::Knn {
+        k: k.max(1),
+        max_distance,
+    };
+    let ranked = index::vec::knn_keys(conn, &vector, &hint, "project")?;
+    let mut hits = Vec::new();
+    for (key, distance) in &ranked {
+        let Some(project) = crate::store::project::get(conn, key)? else {
+            continue;
+        };
+        hits.push(Hit {
+            id: project.rowid,
+            key: project.key.clone(),
+            title: project.title.clone(),
+            tags: project.tags.clone(),
+            chars: projection::project_document(&project.title, &project.goal, &project.state)
+                .chars()
+                .count(),
+            via: Via::Semantic,
+            distance: Some(*distance),
+            score: None,
+            usage: None,
+        });
+    }
+    let meta = SearchMeta {
+        max_distance,
+        semantic_candidates: hits.len(),
+        lexical_candidates: 0,
+        predicates: Vec::new(),
+        truncated: false,
+        total: None,
+    };
+    Ok(Bundle {
+        semantic: Some(hits.clone()),
+        lexical: None,
+        hits,
+        neighbors: Vec::new(),
+        search: Some(meta),
+    })
+}
+
 pub fn expand(
     conn: &Connection,
     seeds: &[Hit],

@@ -36,12 +36,13 @@ fn a_document_change_snapshots_the_state_it_replaces() -> Result<()> {
         &memory("v1", "First", "the corrected body"),
     )?;
     assert_eq!(count(&conn, "SELECT count(*) FROM memory_version"), 1);
-    let hist = store::version::history(&conn, "v1")?;
+    let hist = store::version::history(&conn, ellmephant::store::links::Kind::Memory, "v1")?;
     assert_eq!(hist.len(), 1);
     assert_eq!(hist[0].n, 1);
     assert_eq!(hist[0].encoding, "json");
     assert!(hist[0].bytes > 0, "a version reports its size");
-    let old = store::version::read(&conn, "v1", 1)?.expect("version 1");
+    let old = store::version::read(&conn, ellmephant::store::links::Kind::Memory, "v1", 1)?
+        .expect("version 1");
     assert_eq!(old["body"], "the original body");
     assert_eq!(
         store::get(&conn, "v1")?.expect("live row").body,
@@ -63,7 +64,8 @@ fn a_document_change_snapshots_the_state_it_replaces() -> Result<()> {
         &memory("v1", "First", "the second correction"),
     )?;
     assert_eq!(count(&conn, "SELECT count(*) FROM memory_version"), 2);
-    let v2 = store::version::read(&conn, "v1", 2)?.expect("version 2");
+    let v2 = store::version::read(&conn, ellmephant::store::links::Kind::Memory, "v1", 2)?
+        .expect("version 2");
     assert_eq!(v2["body"], "the corrected body");
 
     assert_eq!(v2["key"], "v1");
@@ -71,8 +73,13 @@ fn a_document_change_snapshots_the_state_it_replaces() -> Result<()> {
     assert!(v2["tags"].is_array());
     assert!(v2["created"].as_str().is_some());
 
-    assert!(store::version::read(&conn, "v1", 99)?.is_none());
-    assert!(store::version::history(&conn, "no-such-key")?.is_empty());
+    assert!(
+        store::version::read(&conn, ellmephant::store::links::Kind::Memory, "v1", 99)?.is_none()
+    );
+    assert!(
+        store::version::history(&conn, ellmephant::store::links::Kind::Memory, "no-such-key")?
+            .is_empty()
+    );
     Ok(())
 }
 
@@ -90,15 +97,20 @@ fn history_survives_a_delete_so_erasure_is_a_policy() -> Result<()> {
     assert_eq!(count(&conn, "SELECT count(*) FROM memory"), 0);
 
     assert_eq!(count(&conn, "SELECT count(*) FROM memory_version"), 2);
-    let v = store::version::read(&conn, "gone", 1)?.expect("still there");
+    let v = store::version::read(&conn, ellmephant::store::links::Kind::Memory, "gone", 1)?
+        .expect("still there");
     assert_eq!(v["body"], "first");
-    let last = store::version::read(&conn, "gone", 2)?.expect("the deleted state");
+    let last = store::version::read(&conn, ellmephant::store::links::Kind::Memory, "gone", 2)?
+        .expect("the deleted state");
     assert_eq!(last["body"], "second");
 
-    assert_eq!(store::version::erase(&conn, "gone")?, 2);
+    assert_eq!(
+        store::version::erase(&conn, ellmephant::store::links::Kind::Memory, "gone")?,
+        2
+    );
     assert_eq!(count(&conn, "SELECT count(*) FROM memory_version"), 0);
     assert_eq!(
-        store::version::erase(&conn, "gone")?,
+        store::version::erase(&conn, ellmephant::store::links::Kind::Memory, "gone")?,
         0,
         "erasing twice is a no-op"
     );
@@ -117,7 +129,7 @@ fn the_index_finds_history_whose_row_is_gone() -> Result<()> {
     common::add_now(&conn, &embedder, &memory("gone", "Gone", "second"))?;
     assert!(store::delete(&conn, &Key::new("gone").unwrap(), None)?);
 
-    let idx = store::version::index(&conn)?;
+    let idx = store::version::index(&conn, ellmephant::store::links::Kind::Memory)?;
     assert_eq!(idx.len(), 2, "two keys hold history");
 
     let gone = idx.iter().find(|i| i.key == "gone").expect("orphan listed");
@@ -127,7 +139,8 @@ fn the_index_finds_history_whose_row_is_gone() -> Result<()> {
     );
     assert_eq!(gone.versions, 2, "the edit AND the delete's own snapshot");
     assert_eq!(
-        store::version::read(&conn, "gone", 1)?.expect("version 1")["body"],
+        store::version::read(&conn, ellmephant::store::links::Kind::Memory, "gone", 1)?
+            .expect("version 1")["body"],
         "first"
     );
 
@@ -156,7 +169,7 @@ fn a_version_carries_why_the_change_was_made() -> Result<()> {
     };
     common::merge_now(&conn, &embedder, &patch)?;
 
-    let hist = store::version::history(&conn, "noted")?;
+    let hist = store::version::history(&conn, ellmephant::store::links::Kind::Memory, "noted")?;
     assert_eq!(hist.len(), 1);
     assert_eq!(hist[0].note.as_deref(), Some(why));
 
@@ -167,7 +180,10 @@ fn a_version_carries_why_the_change_was_made() -> Result<()> {
         ..Default::default()
     };
     common::merge_now(&conn, &embedder, &note_only)?;
-    assert_eq!(store::version::history(&conn, "noted")?.len(), 1);
+    assert_eq!(
+        store::version::history(&conn, ellmephant::store::links::Kind::Memory, "noted")?.len(),
+        1
+    );
     Ok(())
 }
 
@@ -205,20 +221,37 @@ fn retention_keeps_the_newest_n_and_drops_the_old_rows() -> Result<()> {
     assert!(report.bytes_erased > 0, "the report says how much went");
     assert!(report.refused.is_empty());
 
-    let hist = store::version::history(&conn, "keep")?;
+    let hist = store::version::history(&conn, ellmephant::store::links::Kind::Memory, "keep")?;
     assert_eq!(hist.iter().map(|v| v.n).collect::<Vec<_>>(), vec![3, 4, 5]);
-    assert!(store::version::read(&conn, "keep", 1)?.is_none());
-    assert!(store::version::read(&conn, "keep", 2)?.is_none());
+    assert!(
+        store::version::read(&conn, ellmephant::store::links::Kind::Memory, "keep", 1)?.is_none()
+    );
+    assert!(
+        store::version::read(&conn, ellmephant::store::links::Kind::Memory, "keep", 2)?.is_none()
+    );
     assert_eq!(
-        store::version::read(&conn, "keep", 5)?.expect("newest")["body"],
+        store::version::read(&conn, ellmephant::store::links::Kind::Memory, "keep", 5)?
+            .expect("newest")["body"],
         "fifthword"
     );
     assert!(
-        store::version::search(&conn, "firstword", 10)?.is_empty(),
+        store::version::search(
+            &conn,
+            ellmephant::store::links::Kind::Memory,
+            "firstword",
+            10
+        )?
+        .is_empty(),
         "the dropped version left the history index"
     );
     assert!(
-        !store::version::search(&conn, "fourthword", 10)?.is_empty(),
+        !store::version::search(
+            &conn,
+            ellmephant::store::links::Kind::Memory,
+            "fourthword",
+            10
+        )?
+        .is_empty(),
         "the retained version is still searchable"
     );
     Ok(())
@@ -244,11 +277,12 @@ fn retention_refuses_to_drop_keep_zero_or_the_last_state() -> Result<()> {
     assert_eq!(report.keys_pruned, 1);
     assert_eq!(report.versions_erased, 2);
     assert_eq!(report.versions_remaining, 1);
-    let hist = store::version::history(&conn, "gone")?;
+    let hist = store::version::history(&conn, ellmephant::store::links::Kind::Memory, "gone")?;
     assert_eq!(hist.len(), 1);
     assert_eq!(hist[0].n, 3, "the newest state of the orphan is kept");
     assert_eq!(
-        store::version::read(&conn, "gone", 3)?.expect("newest")["body"],
+        store::version::read(&conn, ellmephant::store::links::Kind::Memory, "gone", 3)?
+            .expect("newest")["body"],
         "three"
     );
     Ok(())
@@ -287,12 +321,12 @@ fn retention_applies_row_ownership_while_orphans_remain_prunable() -> Result<()>
     assert_eq!(report.refused[0].key, "owned");
     assert_eq!(report.refused[0].owner.as_deref(), Some("stet"));
     assert_eq!(
-        store::version::history(&conn, "owned")?.len(),
+        store::version::history(&conn, ellmephant::store::links::Kind::Memory, "owned")?.len(),
         3,
         "the refused live row keeps every version"
     );
     assert_eq!(
-        store::version::history(&conn, "orphan")?.len(),
+        store::version::history(&conn, ellmephant::store::links::Kind::Memory, "orphan")?.len(),
         1,
         "an orphan keeps its newest state"
     );
@@ -302,7 +336,7 @@ fn retention_applies_row_ownership_while_orphans_remain_prunable() -> Result<()>
     assert_eq!(report.keys_pruned, 1);
     assert_eq!(report.versions_erased, 2);
     assert!(report.refused.is_empty());
-    let hist = store::version::history(&conn, "owned")?;
+    let hist = store::version::history(&conn, ellmephant::store::links::Kind::Memory, "owned")?;
     assert_eq!(hist.len(), 1);
     assert_eq!(hist[0].n, 3, "newest version of the live row is kept");
     Ok(())
@@ -336,14 +370,20 @@ fn retention_honours_a_protected_lease() -> Result<()> {
     assert_eq!(report.keys_pruned, 0);
     assert_eq!(report.refused.len(), 1);
     assert!(report.refused[0].reason.contains("PROTECTED"));
-    assert_eq!(store::version::history(&conn, "vault")?.len(), 3);
+    assert_eq!(
+        store::version::history(&conn, ellmephant::store::links::Kind::Memory, "vault")?.len(),
+        3
+    );
 
     store::claim::acquire(&conn, "vault", &stet, None).expect("lease");
     let report = store::version::erase_older_than(&conn, 1, Some(&stet))?;
     assert_eq!(report.keys_pruned, 1);
     assert_eq!(report.versions_erased, 2);
     assert!(report.refused.is_empty());
-    assert_eq!(store::version::history(&conn, "vault")?.len(), 1);
+    assert_eq!(
+        store::version::history(&conn, ellmephant::store::links::Kind::Memory, "vault")?.len(),
+        1
+    );
     Ok(())
 }
 
@@ -383,35 +423,68 @@ fn the_policy_sweep_keeps_the_newest_window_and_cleans_history_fts() -> Result<(
     assert!(report.refused.is_empty());
 
     assert_eq!(
-        store::version::history(&conn, "live")?
+        store::version::history(&conn, ellmephant::store::links::Kind::Memory, "live")?
             .iter()
             .map(|v| v.n)
             .collect::<Vec<_>>(),
         vec![3, 4]
     );
     assert_eq!(
-        store::version::history(&conn, "orphan")?
+        store::version::history(&conn, ellmephant::store::links::Kind::Memory, "orphan")?
             .iter()
             .map(|v| v.n)
             .collect::<Vec<_>>(),
         vec![3, 4]
     );
-    assert!(store::version::read(&conn, "live", 1)?.is_none());
-    assert!(store::version::read(&conn, "orphan", 1)?.is_none());
+    assert!(
+        store::version::read(&conn, ellmephant::store::links::Kind::Memory, "live", 1)?.is_none()
+    );
+    assert!(
+        store::version::read(&conn, ellmephant::store::links::Kind::Memory, "orphan", 1)?.is_none()
+    );
     assert_eq!(
-        store::version::read(&conn, "orphan", 4)?.expect("newest orphan")["body"],
+        store::version::read(&conn, ellmephant::store::links::Kind::Memory, "orphan", 4)?
+            .expect("newest orphan")["body"],
         "orphanword3"
     );
     assert!(
-        store::version::search(&conn, "liveword0", 10)?.is_empty(),
+        store::version::search(
+            &conn,
+            ellmephant::store::links::Kind::Memory,
+            "liveword0",
+            10
+        )?
+        .is_empty(),
         "the dropped version left the history word index"
     );
     assert!(
-        store::version::search(&conn, "orphanword0", 10)?.is_empty(),
+        store::version::search(
+            &conn,
+            ellmephant::store::links::Kind::Memory,
+            "orphanword0",
+            10
+        )?
+        .is_empty(),
         "the dropped orphan version left the history word index"
     );
-    assert!(!store::version::search(&conn, "liveword3", 10)?.is_empty());
-    assert!(!store::version::search(&conn, "orphanword3", 10)?.is_empty());
+    assert!(
+        !store::version::search(
+            &conn,
+            ellmephant::store::links::Kind::Memory,
+            "liveword3",
+            10
+        )?
+        .is_empty()
+    );
+    assert!(
+        !store::version::search(
+            &conn,
+            ellmephant::store::links::Kind::Memory,
+            "orphanword3",
+            10
+        )?
+        .is_empty()
+    );
     let (fts_after, fts_bytes_after) = store::version::fts_count(&conn)?;
     assert_eq!(fts_after, 4, "history_fts follows memory_version exactly");
     assert!(fts_bytes_after > 0);
@@ -455,14 +528,15 @@ fn reopening_applies_the_configured_history_policy() -> Result<()> {
         "open sweeps to the configured keep-N"
     );
     assert_eq!(
-        store::version::search(&conn, "word0", 10)?.len(),
+        store::version::search(&conn, ellmephant::store::links::Kind::Memory, "word0", 10)?.len(),
         0,
         "retired versions leave the history index on open"
     );
-    let newest = store::version::read(&conn, "row", 5)?.expect("newest kept");
+    let newest = store::version::read(&conn, ellmephant::store::links::Kind::Memory, "row", 5)?
+        .expect("newest kept");
     assert_eq!(newest["body"], "word4");
     assert_eq!(
-        store::version::search(&conn, "word4", 10)?.len(),
+        store::version::search(&conn, ellmephant::store::links::Kind::Memory, "word4", 10)?.len(),
         1,
         "the retained window is still searchable"
     );

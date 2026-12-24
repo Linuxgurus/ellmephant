@@ -102,6 +102,9 @@ impl MemoryServer {
             owner: p.owner,
             pattern: p.pattern,
             mode: p.mode.map(MatchModeParam::to_mode).unwrap_or_default(),
+            query: p.query,
+            k: p.k,
+            max_distance: p.max_distance,
         };
         let rows = self
             .with_read("project_list", reader.clone(), move |s| {
@@ -110,6 +113,106 @@ impl MemoryServer {
             .await?;
         tracing::info!(tool = "project_list", projects = rows.len(), "projects");
         crate::wire::project::list_to_wire_json(&rows).map_err(|e| e.to_string())
+    }
+
+    #[tool(
+        name = "project_history",
+        description = "Project versions: the states a project's DOCUMENT (`title` + `goal` + `state`) held before each change, oldest first. `key` lists them; `key` + `version=N` returns one past state; omit `key` for the index of every project key holding versions, where `orphan` marks a deleted project whose history is the only copy. A status/owner/tag-only write creates no version; delete snapshots the final state. Older versions follow the store's keep-N retention policy.",
+        annotations(
+            title = "Project history",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn project_history(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<ProjectHistoryParams>,
+    ) -> std::result::Result<String, String> {
+        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
+        let cap = p.limit.unwrap_or(HISTORY_LIMIT as u32) as usize;
+        match (p.key, p.version) {
+            (Some(key), Some(version)) => {
+                let lookup = crate::names::Key::new(&key).map_err(|e| e.to_string())?;
+                let snap = self
+                    .with_read("project_history", reader, move |s| {
+                        s.project_version(&lookup, version)
+                    })
+                    .await?
+                    .ok_or_else(|| format!("no version {version} for project {key}"))?;
+                Ok(json_ok(serde_json::json!({
+                    "key": key,
+                    "version": version,
+                    "project": snap,
+                })))
+            }
+            (Some(key), None) => {
+                let lookup = crate::names::Key::new(&key).map_err(|e| e.to_string())?;
+                let rows = self
+                    .with_read("project_history", reader, move |s| {
+                        s.versions_of(crate::store::links::Kind::Project, &lookup)
+                    })
+                    .await?;
+                let total = rows.len();
+                Ok(json_ok(serde_json::json!({
+                    "key": key,
+                    "count": total,
+                    "versions": rows.into_iter().take(cap).collect::<Vec<_>>(),
+                })))
+            }
+            (None, _) => {
+                let orphans = p.orphans_only;
+                let rows = self
+                    .with_read("project_history", reader, move |s| {
+                        s.version_index_of(crate::store::links::Kind::Project, orphans)
+                    })
+                    .await?;
+                let total = rows.len();
+                Ok(json_ok(serde_json::json!({
+                    "count": total,
+                    "keys": rows.into_iter().take(cap).collect::<Vec<_>>(),
+                })))
+            }
+        }
+    }
+
+    #[tool(
+        name = "project_delete",
+        description = "Delete a project by `key`. Nothing is lost: the delete snapshots the state it removes first, so `project_history KEY` still answers and the newest version is the state it died holding; `memory_history_erase` is the act that truly destroys history. The project's vector, queue entry and row are removed together.",
+        annotations(
+            title = "Delete project",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn project_delete(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<KeyParams>,
+    ) -> std::result::Result<String, String> {
+        let pen = caller_of(&ctx, self.declared.as_deref(), &self.paths)
+            .pen()
+            .map_err(|r| r.to_string())?
+            .clone();
+        let shown = project::normalize_key(&p.key);
+        let key = p.key;
+        let removed = self
+            .with_store("project_delete", move |s| {
+                crate::ops::project_delete(s, &pen, &key)
+            })
+            .await?;
+        if removed {
+            Ok(json_ok(serde_json::json!({
+                "status": "removed",
+                "key": shown,
+            })))
+        } else {
+            Err(format!("no such project: {shown}"))
+        }
     }
 
     #[tool(

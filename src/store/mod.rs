@@ -17,6 +17,7 @@ pub mod expire;
 pub mod garbage;
 pub mod health;
 pub mod key;
+pub mod kind;
 pub mod links;
 pub mod mail;
 pub mod maintain;

@@ -4,9 +4,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::names::Pen;
 use crate::search::MatchMode;
 use crate::search::lexical::Matcher;
-use crate::store::{codec, links, slug, tags};
+use crate::store::links::Kind;
+use crate::store::{codec, encode, links, slug, tags, version};
 
 const LEGACY_PREFIX: &str = "prj-";
 
@@ -43,6 +45,8 @@ pub const ENDED_STATUSES: &[&str] = &["done", "aborted"];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Project {
+    #[serde(skip)]
+    pub rowid: i64,
     pub key: String,
     pub title: String,
     #[serde(default)]
@@ -63,6 +67,10 @@ pub struct Project {
     pub start_date: String,
     #[serde(default)]
     pub end_date: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub asserted_by: Option<Pen>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub last_written_by: Option<Pen>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -115,6 +123,9 @@ pub struct Filter {
     pub owner: Vec<String>,
     pub pattern: Option<String>,
     pub mode: MatchMode,
+    pub query: Option<String>,
+    pub k: Option<usize>,
+    pub max_distance: Option<f32>,
 }
 
 fn taken_keys(conn: &Connection, base: &str) -> Result<HashSet<String>> {
@@ -171,16 +182,54 @@ fn date_field(value: &str, field: &str) -> Result<String> {
 }
 
 pub fn upsert(conn: &Connection, p: &Project, preload: Option<&[String]>) -> Result<String> {
+    upsert_as(conn, p, preload, None, None)
+}
+
+fn upsert_as(
+    conn: &Connection,
+    p: &Project,
+    preload: Option<&[String]>,
+    acted_by: Option<&Pen>,
+    note: Option<&str>,
+) -> Result<String> {
     let tx = conn.unchecked_transaction()?;
-    let key = upsert_in_tx(&tx, p, preload)?;
+    let key = upsert_in_tx(&tx, p, preload, acted_by, note)?;
     tx.commit()?;
     Ok(key)
+}
+
+const STATE_MATERIAL_DIFF: usize = 200;
+
+fn state_material(old: &str, new: &str) -> bool {
+    if old == new {
+        return false;
+    }
+    let old = old.trim();
+    let new = new.trim();
+    if old.is_empty() || new.is_empty() {
+        return true;
+    }
+    let old_chars: Vec<char> = old.chars().collect();
+    let new_chars: Vec<char> = new.chars().collect();
+    let diff = if old_chars.len() == new_chars.len() {
+        old_chars
+            .iter()
+            .zip(new_chars.iter())
+            .filter(|(a, b)| a != b)
+            .count()
+    } else {
+        old_chars.len().abs_diff(new_chars.len())
+    };
+    let longest = old_chars.len().max(new_chars.len()).max(1);
+    diff >= STATE_MATERIAL_DIFF || diff * 4 >= longest
 }
 
 pub(in crate::store) fn upsert_in_tx(
     conn: &Connection,
     p: &Project,
     preload: Option<&[String]>,
+    acted_by: Option<&Pen>,
+    note: Option<&str>,
 ) -> Result<String> {
     let key = resolve_key(conn, p)?;
     let status = choice(&p.status, STATUSES, "todo", "status")?;
@@ -195,16 +244,32 @@ pub(in crate::store) fn upsert_in_tx(
             ENDED_STATUSES.join(" or ")
         )));
     }
+    let encoded_preload = preload.map(encode_preload).transpose()?;
+    let existing = get(conn, &key)?;
+    let document_changed = existing
+        .as_ref()
+        .is_none_or(|old| old.title != p.title || old.goal != p.goal || old.state != p.state);
+    let should_embed = existing.as_ref().is_none_or(|old| {
+        old.title != p.title
+            || old.goal != p.goal
+            || (old.state != p.state && state_material(&old.state, &p.state))
+    });
+    if document_changed && let Some(old) = &existing {
+        version::snapshot(conn, Kind::Project, old.rowid, &key, note)?;
+    }
+    let asserted_new = p.asserted_by.as_ref().or(acted_by);
+    let last_new = acted_by.or(p.last_written_by.as_ref());
     conn.execute(
         "INSERT INTO project (key, title, goal, state, status, owner, tags, created, updated,
-                              start_date, end_date)
+                              start_date, end_date, asserted_by, last_written_by)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
                  COALESCE(NULLIF(?8, ''), datetime('now')),
                  COALESCE(NULLIF(?9, ''), datetime('now')),
                  CASE WHEN ?10 <> '' THEN ?10
                       WHEN ?5 <> 'todo' THEN datetime('now')
                       ELSE '' END,
-                 CASE WHEN ?12 THEN COALESCE(NULLIF(?11, ''), datetime('now')) ELSE '' END)
+                 CASE WHEN ?12 THEN COALESCE(NULLIF(?11, ''), datetime('now')) ELSE '' END,
+                 ?13, ?14)
          ON CONFLICT(key) DO UPDATE SET
              title = excluded.title,
              goal = excluded.goal,
@@ -220,7 +285,9 @@ pub(in crate::store) fn upsert_in_tx(
              end_date = CASE WHEN ?12
                              THEN COALESCE(NULLIF(?11, ''), NULLIF(project.end_date, ''),
                                            datetime('now'))
-                             ELSE '' END",
+                             ELSE '' END,
+             asserted_by = COALESCE(project.asserted_by, excluded.asserted_by),
+             last_written_by = COALESCE(excluded.last_written_by, project.last_written_by)",
         params![
             key,
             p.title,
@@ -234,73 +301,28 @@ pub(in crate::store) fn upsert_in_tx(
             start_date,
             end_date,
             ended,
+            asserted_new,
+            last_new,
         ],
     )?;
-    if let Some(keys) = preload {
-        write_preload(conn, &key, keys)?;
+    if let Some(encoded) = encoded_preload {
+        conn.execute(
+            "UPDATE project SET mem_preload = ?2 WHERE key = ?1",
+            params![key, encoded],
+        )?;
+    }
+    if should_embed {
+        encode::enqueue_project(
+            conn,
+            &key,
+            &p.title,
+            &p.goal,
+            &p.state,
+            encode::PRIORITY_LIVE,
+        )?;
     }
     write_links(conn, &key, &p.state)?;
     Ok(key)
-}
-
-pub(in crate::store) fn write_links(
-    conn: &Connection,
-    project_key: &str,
-    state: &str,
-) -> Result<()> {
-    conn.execute(
-        "DELETE FROM project_link WHERE project_key = ?1",
-        params![project_key],
-    )?;
-    for (kind, target) in links::extract_links(state) {
-        if kind == links::Kind::Project && target == project_key {
-            continue;
-        }
-        conn.execute(
-            "INSERT OR IGNORE INTO project_link (project_key, to_key, to_type, rel)
-             VALUES (?1, ?2, ?3, 'see')",
-            params![project_key, target, kind.as_str()],
-        )?;
-    }
-    Ok(())
-}
-
-pub(in crate::store) fn rewrite_states(conn: &Connection, from: &str, to: &str) -> Result<usize> {
-    let rows: Vec<(String, String)> = {
-        let mut stmt = conn.prepare("SELECT key, state FROM project ORDER BY key")?;
-        let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        mapped.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    let mut changed_projects = 0;
-    for (key, state) in rows {
-        let (next, changed) = links::rewrite_links(&state, from, to);
-        if !changed {
-            continue;
-        }
-        conn.execute(
-            "UPDATE project SET state = ?2, updated = datetime('now') WHERE key = ?1",
-            params![key, next],
-        )?;
-        write_links(conn, &key, &next)?;
-        changed_projects += 1;
-    }
-    Ok(changed_projects)
-}
-
-pub(in crate::store) fn reparse(conn: &Connection) -> Result<usize> {
-    conn.execute(
-        "DELETE FROM project_link WHERE project_key NOT IN (SELECT key FROM project)",
-        [],
-    )?;
-    let rows: Vec<(String, String)> = {
-        let mut stmt = conn.prepare("SELECT key, state FROM project ORDER BY key")?;
-        let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        mapped.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    for (key, state) in &rows {
-        write_links(conn, key, state)?;
-    }
-    Ok(rows.len())
 }
 
 fn encode_preload(keys: &[String]) -> Result<String> {
@@ -358,14 +380,6 @@ fn decode_owners(raw: &str) -> Vec<String> {
     codec::split(raw)
 }
 
-fn write_preload(tx: &Connection, project_key: &str, keys: &[String]) -> Result<()> {
-    tx.execute(
-        "UPDATE project SET mem_preload = ?2 WHERE key = ?1",
-        params![project_key, encode_preload(keys)?],
-    )?;
-    Ok(())
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct Patch {
     pub key: Option<String>,
@@ -378,6 +392,8 @@ pub struct Patch {
     pub preload: Option<Vec<String>>,
     pub start_date: Option<String>,
     pub end_date: Option<String>,
+    pub acted_by: Option<Pen>,
+    pub version_note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -388,14 +404,14 @@ pub struct MergeOutcome {
 
 pub fn merge(conn: &Connection, patch: &Patch) -> Result<MergeOutcome> {
     validate_patch(patch)?;
-
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     let probe = Project {
         key: patch.key.clone().unwrap_or_default(),
         title: patch.title.clone().unwrap_or_default(),
         ..Default::default()
     };
-    let key = resolve_key(conn, &probe)?;
-    let existing = get(conn, &key)?;
+    let key = resolve_key(&tx, &probe)?;
+    let existing = get(&tx, &key)?;
     let created = existing.is_none();
 
     let merged = merged_with(existing.as_ref(), &key, patch)?;
@@ -406,7 +422,14 @@ pub fn merge(conn: &Connection, patch: &Patch) -> Result<MergeOutcome> {
         ..merged
     };
 
-    let key = upsert(conn, &merged, patch.preload.as_deref())?;
+    let key = upsert_in_tx(
+        &tx,
+        &merged,
+        patch.preload.as_deref(),
+        patch.acted_by.as_ref(),
+        patch.version_note.as_deref(),
+    )?;
+    tx.commit()?;
     Ok(MergeOutcome { key, created })
 }
 
@@ -489,24 +512,31 @@ fn settle_status(
     Ok((status, end_date))
 }
 
-const PROJECT_COLUMNS: &str =
-    "key, title, goal, state, status, owner, tags, created, updated, start_date, end_date";
+const PROJECT_COLUMNS: &str = "rowid, key, title, goal, state, status, owner, tags, created, \
+                                updated, start_date, end_date, asserted_by, last_written_by";
 
 fn row_to_project(r: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
-    let tags: String = r.get(6)?;
-    let owner: String = r.get(5)?;
+    let tags: String = r.get(7)?;
+    let owner: String = r.get(6)?;
+    let pen = |idx: usize| -> rusqlite::Result<Option<Pen>> {
+        let raw: Option<String> = r.get(idx)?;
+        Ok(raw.and_then(|name| Pen::new(&name).ok()))
+    };
     Ok(Project {
-        key: r.get(0)?,
-        title: r.get(1)?,
-        goal: r.get(2)?,
-        state: r.get(3)?,
-        status: r.get(4)?,
+        rowid: r.get(0)?,
+        key: r.get(1)?,
+        title: r.get(2)?,
+        goal: r.get(3)?,
+        state: r.get(4)?,
+        status: r.get(5)?,
         owner: decode_owners(&owner),
         tags: tags::decode(&tags),
-        created: r.get(7)?,
-        updated: r.get(8)?,
-        start_date: r.get(9)?,
-        end_date: r.get(10)?,
+        created: r.get(8)?,
+        updated: r.get(9)?,
+        start_date: r.get(10)?,
+        end_date: r.get(11)?,
+        asserted_by: pen(12)?,
+        last_written_by: pen(13)?,
     })
 }
 
@@ -630,6 +660,14 @@ pub fn view(
 }
 
 pub fn list(conn: &Connection, filter: &Filter) -> Result<Vec<Project>> {
+    list_ranked(conn, filter, None)
+}
+
+pub fn list_ranked(
+    conn: &Connection,
+    filter: &Filter,
+    ranking: Option<&[(String, f32)]>,
+) -> Result<Vec<Project>> {
     let matcher = match filter.pattern.as_deref().map(str::trim) {
         Some(pattern) if !pattern.is_empty() => Some(Matcher::new(pattern, filter.mode)?),
         _ => None,
@@ -678,6 +716,15 @@ pub fn list(conn: &Connection, filter: &Filter) -> Result<Vec<Project>> {
         }
         out.push(project);
     }
+    if let Some(ranking) = ranking {
+        let order: HashMap<&str, usize> = ranking
+            .iter()
+            .enumerate()
+            .map(|(i, (key, _))| (key.as_str(), i))
+            .collect();
+        out.retain(|p| order.contains_key(p.key.as_str()));
+        out.sort_by_key(|p| order[p.key.as_str()]);
+    }
     Ok(out)
 }
 
@@ -721,6 +768,11 @@ pub fn open(conn: &Connection) -> Result<Vec<(String, String, String)>> {
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(crate::error::Error::from)
 }
+
+pub mod graph;
+pub mod history;
+pub(in crate::store) use graph::{reparse, rewrite_states, write_links};
+pub use history::delete;
 
 #[cfg(test)]
 mod tests;

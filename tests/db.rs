@@ -740,10 +740,18 @@ fn a_v5_store_gets_bare_keys_and_typed_edges() {
     assert_eq!(
         count(
             &conn,
-            "SELECT count(*) FROM memory_link WHERE to_key = 'chronos' AND to_type = 'project'"
+            "SELECT count(*) FROM memory_link WHERE to_key = 'chronos' AND to_type = 'memory'"
         ),
         1,
-        "and the edge is now typed, with its key stripped"
+        "the migrated edge is an ordinary memory edge"
+    );
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT count(*) FROM memory WHERE key = 'chronos' AND tags LIKE '%project%'"
+        ),
+        1,
+        "the project was folded into a tagged memory"
     );
     assert!(
         !object_exists(&conn, "table", "project_memory"),

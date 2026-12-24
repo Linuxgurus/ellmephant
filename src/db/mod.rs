@@ -1,5 +1,6 @@
 pub mod meta;
 pub mod migrate;
+pub mod project_migration;
 
 use std::time::Duration;
 

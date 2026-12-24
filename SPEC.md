@@ -239,105 +239,48 @@ Later migrations add runtime columns to `memory`: `visits` / `times_useful` (000
 counters). `coherent` (0004) once stored the §9 split-review verdict; **0009 drops it** — the
 verdict is now an edit, not a flag (§9).
 
-### 7.1 Projects — the structures half (v5)
+### 7.1 Projects — memories with the `project` tag (v76)
 
-A project is **an activity completed over time** — work with a beginning, a current state, and a
-place to stand. It has a `key` (a plain name, which a memory may share), a `title`, a `goal` (what it is for), a `state` (mutable
-prose: where it stands, what's next), a `status` (`todo`|`active`|`paused`|`done`|`aborted`), an
-`owner` (a set of names), `tags`, a `preload` (the `mem_preload` column — the **ordered** list of
-memories to load as context to work in here, the boot set generalized to every project), and two
-dates: `start_date` (when the work started) and `end_date` (when it ended, if it has). It is
-**listed** by field (`project_list`: status, tags, a literal/regex pattern) and **read whole** by
-`project_get`, which resolves both of its relations to memories. Projects are never embedded: a
-shape is not something you match by meaning.
+A project is an **ordinary memory** that carries the tag `project`. There is no separate table,
+key kind, link target or API. The convention below is the schema; migration 0076 folded existing
+`project` rows into it.
 
-Memories and projects are the two halves of one store, and the line between them is drawn where the
-machinery changes. A memory is a **fact** — voted, ranked, matched by meaning.
-A project is a **structure** — identity, fields, relations — so none of that machinery applies to
-it. That is why they are separate tables, and why a **key is a plain name**: a project and a memory
-may share one (`sessions` the project, `sessions` the memories about it — normal, not pathological),
-so the *table* is a row's type and the **reference** carries it. A memory body writes `[[prj:chronos]]`
-to cross into the other graph, and `memory_link.to_type` records which table an edge names, because
-`to_key` is a `TEXT` key and not a foreign key.
+- **Identity.** The project memory's key is the project name. If a memory already owned that key,
+  the project was migrated to a deterministic free key (`<key>-project`, then `-2`, …) and the map
+  is recorded in `meta` under `migration.0076.project_keys`; links were rewritten to follow it.
+- **Membership.** A member memory carries the ordinary tag `prj:<key>` (the convention 0007 already
+  established). The project document itself does **not** carry `prj:<key>`: tag filters are
+  AND-only with no exclusion, so `tags=[prj:x]` must return members only.
+- **Status.** The marker tag `status:<status>`, one of `todo` | `active` | `paused` | `done` |
+  `aborted` (default `todo` when absent). Other project tags are ordinary memory tags.
+- **Body.** A project memory's body is a small record, written by the migration and readable by
+  `store::project_memory`:
 
-```sql
-CREATE TABLE project (             -- the key IS the identity: no rowid-derived id, no vector
-  key         TEXT PRIMARY KEY,
-  title       TEXT NOT NULL,
-  goal        TEXT NOT NULL DEFAULT '',         -- what this is for
-  state       TEXT NOT NULL DEFAULT '',         -- mutable current-state prose
-  status      TEXT NOT NULL DEFAULT 'todo',     -- todo|active|paused|done|aborted
-  owner       TEXT NOT NULL DEFAULT '',         -- comma-joined names, e.g. 'Cline,James'
-  tags        TEXT NOT NULL DEFAULT '',
-  mem_preload TEXT NOT NULL DEFAULT '',         -- comma-joined memory keys, ORDERED by priority
-  created     TEXT NOT NULL DEFAULT (datetime('now')),
-  updated     TEXT NOT NULL DEFAULT (datetime('now')),
-  start_date  TEXT NOT NULL DEFAULT '',         -- when the WORK started
-  end_date    TEXT NOT NULL DEFAULT '',         -- when it ENDED: done or aborted alike
-  CHECK (status IN ('todo', 'active', 'paused', 'done', 'aborted'))));
+  ```markdown
+  ## Goal
+  <goal, possibly multi-line>
 
-CREATE TABLE project_memory (      -- RETIRED in 0007; see "Membership is a TAG" below
-  memory_key  TEXT PRIMARY KEY,
-  project_key TEXT NOT NULL);
-```
-> **0007 dropped `project_memory`.** It modelled a memory as belonging to at most one project; that
-> was wrong twice over (a per-project set is a garbage pail to curate forever, and "one home"
-> invents a membership claim for a fact bearing on two projects). Membership is a tag now —
-> `prj:<key>` — and the DDL above is kept only as the record of what was removed.
+  ## State
+  <state, possibly multi-line; wiki links are ordinary memory links>
 
-- **`owner` is a set of names, and the names are free text.** Comma-joined, trimmed, de-duped
-  case-insensitively and sorted (`James`, not `james`; one person, one entry) — but never checked
-  against a list, because the code has no list to check against. It cannot: the store does not know
-  who exists, and `me`/`us` would be worse than useless in a store two agents share, since they mean
-  whoever happens to be reading. A name nobody recognises is a typo, not a schema violation — and a
-  blank `owner` is unassigned, which is a fact rather than a missing field. A `CHECK` could not
-  validate the *elements* of a comma list anyway, the same reason `tags` has none.
+  ## Fields
+  owner: <comma-separated free-text names>
+  start_date: <ISO date>
+  end_date: <ISO date>
+  preload: <comma-separated memory keys, in priority order>
+  ```
 
-- **Two dates, and they are the project's, not the row's.** `start_date` is the caller's if stated;
-  otherwise it is stamped when the project stops being `todo` — work cannot have started while it is
-  only a todo — and it is **never cleared**, so a start on a `todo` project records that the project
-  was worked on once and parked. `end_date` is stamped when `status` becomes `done` or
-  `aborted`, never moves while the project stays ended (an unrelated later write does not touch it),
-  and *is* cleared when the project is reopened: it tracks a current state, where `start_date`
-  records a past fact. Neither is `created`/`updated`: a project written down
-  three weeks late *started* three weeks ago, and `updated` moves on any write, so it cannot answer
-  "when did this finish". The column is `end_date` rather than `finished`/`completed` because
-  `status` says **how** it ended and an aborted project was never *completed* — a date that tried to
-  say how would have to be wrong about one of them. Dates are ISO (`YYYY-MM-DD`) and shape-checked,
-  because a date that does not sort as it reads breaks every "what ended in September" query
-  silently.
-
-- **No tie table: a relation earns a table only when its invariant is cross-row, and `preload`'s
-  is not one.** A memory may sit in many projects' lists, and its **order is a property of the
-  list**, not of each edge — so it is a column (`mem_preload`), with no `position` column
-  shuffling a rowset back into order. A key is `[a-z0-9-]` (`slug::slugify`), so a comma can never
-  occur inside one: the delimiter is safe by construction, not by convention.
-- **One relation: `preload`.** project → memory, **ordered** — *"to work in here, load these"* — a
-  project preloads memories it did not author (conventions, boot notes). Its only unique job is
-  order; the *set* comes from tags.
-- **`preload` is inert by default; `project_get` can hydrate it.** The read resolves each key to a
-  title (a reading list, one `memory_get` away). An optional `hydrate` knob (`none` | `snippet` |
-  `full`, default `none`) additionally carries each memory's **body**, so a project can be a warm
-  start; the bodies ride in a sister `bodies` table in preload order, leaving the default shape
-  unchanged. A key that resolves to nothing is always *shown* (null title), never dropped.
-- **Membership is a TAG, not a relation** (0007 — the reversal). A memory belongs to a project by
-  carrying the `prj:<key>` tag, intersected with topic tags by the ordinary `tags` filter:
-  `prj:seaweedfs` + `storage` is *"the storage memories belonging to seaweedfs"*. There is no
-  `project_memory` table and no home to set, because a per-project memory set is a garbage pail
-  that must be curated forever, and "one home" manufactures a membership claim for a fact that
-  legitimately bears on two projects. A tag is decided once, when the memory is written, and
-  nothing can dangle. The table 0007 dropped was always empty — nothing needed converting.
-- **`prj:<key>` marks a project in a tag; every other tag is a topic.** The colon is visible
-  against a dash-heavy tag vocabulary (`rust-lang`, `wash-sales`, `cline-home`), and `:` cannot
-  occur in a slug, so no name can squat it.
-- **No foreign keys, exactly like `memory_link.to_key`:** a `preload` reference is a forward
-  reference, allowed, and rot is *detected* (`store::project::dangling`, `project_get` reports a
-  null title, `doctor` counts it) rather than raising a broken-FK error.
-- **A link to a project is not membership.** `[[prj:x]]` is a `see` edge (navigation, attention);
-  membership is the tag. So `links::dangling` resolves a target against the table its `to_type`
-  names — and nothing else: a `prj:sessions` link is not fixed by a *memory* called `sessions`.
-- **No delete.** A project ends with `status = done` or `aborted`; the `preload` list cannot
-  outlive one.
+  Empty field lines are omitted. `owner` here is the project's free-text responsibility list, **not**
+  a memory's `owner` column (which is one `Pen`) and the two are never mapped together. `preload` is
+  ordered; a reader splits the `preload:` line in order and resolves its keys like any memory key
+  (a missing key is shown unresolved, not dropped).
+- **Audience and authorship.** Migrated project memories are `public` memories; their `asserted_by`
+  and `edited_by` carry the project's authorship and `created`/`updated` are preserved. Project
+  history rows and vectors from the old kind were erased by the migration; the memory is queued
+  for embedding under the memory projection.
+- **Links.** `[[prj:key]]` is retired. Migration 0076 rewrote prose tokens to `[[<memory key>]]`
+  (leaving backticked code spans alone) and converted `memory_link.to_type='project'` and
+  `project_link` edges into ordinary memory edges.
 
 ## 8. Cross-links (wiki semantics)
 

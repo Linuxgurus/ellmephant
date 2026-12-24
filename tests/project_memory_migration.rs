@@ -7,6 +7,37 @@ use ellmephant::index::vec;
 use ellmephant::store::project_memory;
 use rusqlite::Connection;
 
+fn legacy_project_tables(conn: &Connection) {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS project (
+            key TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            goal TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'todo',
+            owner TEXT NOT NULL DEFAULT '',
+            tags TEXT NOT NULL DEFAULT '',
+            mem_preload TEXT NOT NULL DEFAULT '',
+            created TEXT NOT NULL DEFAULT (datetime('now')),
+            updated TEXT NOT NULL DEFAULT (datetime('now')),
+            start_date TEXT NOT NULL DEFAULT '',
+            end_date TEXT NOT NULL DEFAULT '',
+            asserted_by TEXT,
+            last_written_by TEXT,
+            CHECK (status IN ('todo', 'active', 'paused', 'done', 'aborted'))
+        );
+        CREATE TABLE IF NOT EXISTS project_link (
+            project_key TEXT NOT NULL,
+            to_key TEXT NOT NULL,
+            to_type TEXT NOT NULL DEFAULT 'memory' CHECK (to_type IN ('memory', 'project')),
+            rel TEXT NOT NULL DEFAULT 'see',
+            PRIMARY KEY (project_key, to_key, rel)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS idx_project_link_to ON project_link(to_key, to_type);",
+    )
+    .unwrap();
+}
+
 fn downgrade(conn: &Connection) {
     conn.pragma_update(None, "user_version", 75).unwrap();
 }
@@ -25,6 +56,7 @@ fn insert_memory(conn: &Connection, key: &str, body: &str, tags: &str) {
 fn projects_migrate_to_tagged_memories_and_their_links_follow() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).unwrap();
+    legacy_project_tables(&conn);
     insert_memory(
         &conn,
         "m1",
@@ -58,7 +90,7 @@ fn projects_migrate_to_tagged_memories_and_their_links_follow() {
     .unwrap();
     vec::ensure(&conn, 2).unwrap();
     let tx = conn.unchecked_transaction().unwrap();
-    vec::upsert(&tx, vec::project_id(1), "project", "alpha", &[1.0, 0.0]).unwrap();
+    vec::upsert(&tx, (1i64 << 40) + 1, "project", "alpha", &[1.0, 0.0]).unwrap();
     tx.commit().unwrap();
     downgrade(&conn);
     drop(conn);
@@ -162,9 +194,12 @@ fn projects_migrate_to_tagged_memories_and_their_links_follow() {
     );
     assert_eq!(vec::count_of(&conn, "project").unwrap(), 0);
     assert_eq!(
-        count(&conn, "SELECT count(*) FROM project WHERE key = 'alpha'"),
-        1,
-        "the old project row stays until the table is dropped"
+        count(
+            &conn,
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'project'"
+        ),
+        0,
+        "the project table is dropped by 0077"
     );
     let map = db::meta::get(&conn, "migration.0076.project_keys")
         .unwrap()
@@ -176,6 +211,7 @@ fn projects_migrate_to_tagged_memories_and_their_links_follow() {
 fn colliding_project_keys_get_a_deterministic_new_key_and_links_rewrite() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).unwrap();
+    legacy_project_tables(&conn);
     insert_memory(&conn, "alpha", "the existing memory", "");
     insert_memory(&conn, "alpha-project", "already taken", "");
     insert_memory(&conn, "m", "sees [[prj:alpha]]", "prj:alpha");
@@ -259,6 +295,7 @@ fn colliding_project_keys_get_a_deterministic_new_key_and_links_rewrite() {
 fn project_reader_lists_open_tagged_memories_only() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).unwrap();
+    legacy_project_tables(&conn);
     insert_memory(
         &conn,
         "open-one",
@@ -284,6 +321,7 @@ fn project_reader_lists_open_tagged_memories_only() {
 fn dangling_project_tokens_are_left_alone_and_recorded() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).unwrap();
+    legacy_project_tables(&conn);
     insert_memory(&conn, "m", "see [[prj:real]] and [[prj:ghost]]", "");
     conn.execute(
         "INSERT INTO project (key, title, state, tags) VALUES

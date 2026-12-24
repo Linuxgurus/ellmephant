@@ -383,6 +383,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0076_projects_to_memories.sql"),
         "fold projects into memories: project-tagged memories, rewritten links and tags, old project history/vectors cleared (#465)",
     ),
+    (
+        77,
+        include_str!("../../migrations/0077_drop_project_type.sql"),
+        "drop the project and project_link tables and the project link trigger/index (#467)",
+    ),
 ];
 
 pub const COMMONS_REPORT: &str = "migration.0065.commons_state";
@@ -524,7 +529,7 @@ fn apply(conn: &Connection, version: &i32, sql: &str) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute_batch(sql)?;
     if *version == 76 {
-        crate::db::project_migration::run(&tx)?;
+        crate::db::migrations::project_migration::run(&tx)?;
     }
     tx.pragma_update(None, "user_version", version)?;
     tx.commit()?;

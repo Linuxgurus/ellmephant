@@ -126,7 +126,7 @@ You never run any of it yourself; just say things like "What do you remember abo
 Maintenance is the same story: adding, updating, linking, deleting — it all happens through the
 assistant, in conversation. There are no commands for you to run.
 
-Alongside the memories sit **projects**: an activity over time — a goal, where it stands, who owns
+Projects are memories carrying the `project` tag — a goal, where it stands, who owns
 it, when it started and when it ended — that carries its own context and holds the memories written
 for it. "What am I working on?" and "what did I finish last month?" come out of the same store.
 
@@ -253,7 +253,7 @@ full workflow.
 
 - One static binary, one SQLite file. The Qwen3 encoder runs in-process via candle — no Python, no
   ONNX Runtime, no sidecar.
-- The rows are the source of truth — `memory`, and the `project` table behind projects. The vector
+- The rows are the source of truth — `memory` (projects are memories with the `project` tag). The vector
   index (`sqlite-vec` `vec0`) and the link graph are derived and rebuildable.
 - Store directory is `/data` (`ELLMEPHANT_HOME=/data`); the image's default command is the MCP
   server, binding `0.0.0.0:8888`.

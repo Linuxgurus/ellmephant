@@ -10,9 +10,7 @@ use crate::store::links::{Kind, rewrite_bodies};
 pub struct RenameOutcome {
     pub key: Key,
     pub bodies: usize,
-    pub projects: usize,
     pub edges: usize,
-    pub preloads: usize,
     pub versions_retained: i64,
 }
 
@@ -50,9 +48,7 @@ fn rename_inner(
         return Ok(RenameOutcome {
             key: new,
             bodies: 0,
-            projects: 0,
             edges: 0,
-            preloads: 0,
             versions_retained: version_count(conn, &old)?,
         });
     }
@@ -87,18 +83,11 @@ fn rename_inner(
         params![id, new, actor],
     )?;
     let bodies = rewrite_bodies(&tx, &old, &new, None, &format!("rename {old} -> {new}"))?;
-    let projects = crate::store::project::rewrite_states(&tx, &old, &new)?;
-    tx.execute(
-        "UPDATE OR REPLACE project_link SET to_key = ?2
-          WHERE to_key = ?1 AND to_type = 'memory'",
-        params![old, new],
-    )?;
     let edges = tx.execute(
         "UPDATE OR REPLACE memory_link SET to_key = ?2
           WHERE to_key = ?1 AND to_type = 'memory'",
         params![old, new],
     )?;
-    let preloads = crate::store::project::repoint_preload(&tx, &old, &new)?;
     crate::store::encode::enqueue(
         &tx,
         &Kind::Memory.keyslug(&new),
@@ -110,9 +99,7 @@ fn rename_inner(
     Ok(RenameOutcome {
         key: new,
         bodies,
-        projects,
         edges,
-        preloads,
         versions_retained,
     })
 }

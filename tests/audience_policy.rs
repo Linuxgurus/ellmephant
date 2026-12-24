@@ -12,7 +12,7 @@ use ellmephant::embed::HashEmbedder;
 use ellmephant::model::Spec;
 use ellmephant::store::audience::Reader;
 use ellmephant::store::session::Session;
-use ellmephant::store::{self, project, visibility};
+use ellmephant::store::{self, visibility};
 
 fn seeded(dir: &std::path::Path) -> rusqlite::Connection {
     let conn = db::open(&Paths::from_root(dir)).unwrap();
@@ -43,16 +43,6 @@ fn seeded(dir: &std::path::Path) -> rusqlite::Connection {
         )
         .unwrap();
     }
-    project::upsert(
-        &conn,
-        &project::Project {
-            key: "prj".into(),
-            title: "a project".into(),
-            ..Default::default()
-        },
-        Some(&["open-note".to_string(), "stets-note".to_string()]),
-    )
-    .unwrap();
     conn
 }
 
@@ -83,15 +73,6 @@ fn a_deleted_private_row_stays_hidden_on_links_and_preload() -> Result<()> {
         "deleting the row must not make its backlinks public"
     );
 
-    let mine = project::preload(&conn, "prj", project::Hydrate::None, &stet)?;
-    assert_eq!(mine.len(), 2, "{mine:?}");
-    assert!(
-        mine.iter().any(|r| r.key == "stets-note"),
-        "the author still sees the unresolved preload target"
-    );
-    let theirs = project::preload(&conn, "prj", project::Hydrate::None, &james)?;
-    assert_eq!(theirs.len(), 1, "{theirs:?}");
-    assert_eq!(theirs[0].key, "open-note");
     Ok(())
 }
 

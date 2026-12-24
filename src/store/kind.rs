@@ -4,23 +4,18 @@ use serde::Serialize;
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Memory,
-    Project,
 }
 
 impl Kind {
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Memory => "memory",
-            Kind::Project => "project",
         }
     }
 
     pub fn from_stored(raw: &str) -> Self {
-        if raw == Kind::Project.as_str() {
-            Kind::Project
-        } else {
-            Kind::Memory
-        }
+        debug_assert_eq!(raw, "memory");
+        Kind::Memory
     }
 
     pub fn keyslug(self, key: &str) -> String {
@@ -32,34 +27,22 @@ impl Kind {
         if key.is_empty() {
             return None;
         }
-        let kind = match kind {
-            "memory" => Kind::Memory,
-            "project" => Kind::Project,
-            _ => return None,
-        };
-        Some((kind, key))
+        match kind {
+            "memory" => Some((Kind::Memory, key)),
+            _ => None,
+        }
     }
 
     pub fn is_embeddable(self) -> bool {
         match self {
-            Kind::Memory | Kind::Project => true,
+            Kind::Memory => true,
         }
     }
 
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "memory" => Some(Kind::Memory),
-            "project" => Some(Kind::Project),
             _ => None,
         }
-    }
-}
-
-pub const PROJECT_MARKER: &str = "prj:";
-
-pub fn parse_target(token: &str) -> (Kind, String) {
-    match token.strip_prefix(PROJECT_MARKER) {
-        Some(key) => (Kind::Project, key.to_string()),
-        None => (Kind::Memory, token.to_string()),
     }
 }

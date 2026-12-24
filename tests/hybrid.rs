@@ -46,7 +46,6 @@ fn q(text: &str, k: usize) -> Query {
         max_in_links: None,
         min_out_links: None,
         max_out_links: None,
-        in_preload: false,
         min_age_days: None,
         usage: false,
     }

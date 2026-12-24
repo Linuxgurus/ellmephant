@@ -24,6 +24,29 @@ fn column_exists(conn: &Connection, table: &str, column: &str) -> bool {
         .any(|c| c == column)
 }
 
+fn ensure_legacy_project(conn: &Connection) {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS project (
+            key TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            goal TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'todo',
+            owner TEXT NOT NULL DEFAULT '',
+            tags TEXT NOT NULL DEFAULT '',
+            mem_preload TEXT NOT NULL DEFAULT '',
+            created TEXT NOT NULL DEFAULT (datetime('now')),
+            updated TEXT NOT NULL DEFAULT (datetime('now')),
+            start_date TEXT NOT NULL DEFAULT '',
+            end_date TEXT NOT NULL DEFAULT '',
+            asserted_by TEXT,
+            last_written_by TEXT,
+            CHECK (status IN ('todo', 'active', 'paused', 'done', 'aborted'))
+        );",
+    )
+    .unwrap();
+}
+
 fn insert(conn: &Connection, key: &str, title: &str, body: &str) {
     conn.execute(
         "INSERT INTO memory (key, title, body) VALUES (?1, ?2, ?3)",
@@ -87,25 +110,17 @@ fn fresh_store_is_at_latest_schema_with_every_object() {
     assert!(db::migrate::latest() >= 7, "one-home removal exists");
     assert!(db::migrate::latest() >= 8, "encode queue exists");
 
-    for name in [
-        "memory",
-        "memory_link",
-        "meta",
-        "project",
-        "project_link",
-        "config",
-    ] {
+    for name in ["memory", "memory_link", "meta", "config"] {
         assert!(object_exists(&conn, "table", name), "missing table {name}");
     }
-    assert!(
-        object_exists(&conn, "index", "idx_project_link_to"),
-        "missing project link target index"
-    );
-    assert!(
-        object_exists(&conn, "trigger", "project_link_cleanup"),
-        "missing project link cleanup trigger"
-    );
-    assert!(db::migrate::latest() >= 74, "project link migration exists");
+    for name in ["project", "project_link"] {
+        assert!(
+            !object_exists(&conn, "table", name),
+            "retired table {name} remains"
+        );
+    }
+    assert!(!object_exists(&conn, "index", "idx_project_link_to"));
+    assert!(!object_exists(&conn, "trigger", "project_link_cleanup"));
     for column in ["set_audience", "read_audience"] {
         assert!(
             column_exists(&conn, "config", column),
@@ -144,19 +159,9 @@ fn fresh_store_is_at_latest_schema_with_every_object() {
             "{name} should not exist"
         );
     }
-    for column in ["mem_preload", "start_date", "end_date"] {
-        assert!(
-            column_exists(&conn, "project", column),
-            "project.{column} is missing"
-        );
-    }
     assert!(
         column_exists(&conn, "memory_link", "to_type"),
         "memory_link.to_type is missing"
-    );
-    assert!(
-        !object_exists(&conn, "table", "project_preload"),
-        "preload is a column, not a table"
     );
     assert!(
         object_exists(&conn, "index", "idx_link_to"),
@@ -164,7 +169,6 @@ fn fresh_store_is_at_latest_schema_with_every_object() {
     );
     assert!(column_exists(&conn, "memory_link", "rel"));
     assert!(!column_exists(&conn, "memory", "recheck_by"));
-    assert!(!column_exists(&conn, "project", "recheck_by"));
     for column in ["asserted_by", "asserted_at"] {
         assert!(
             !column_exists(&conn, "memory_link", column),
@@ -203,6 +207,7 @@ fn a_pre_0066_store_drops_config_granted_by_and_config_event_and_keeps_rows() {
     let (_dir, paths) = temp_store();
 
     let conn = db::open(&paths).unwrap();
+    ensure_legacy_project(&conn);
     conn.execute(
         "ALTER TABLE config ADD COLUMN granted_by INTEGER REFERENCES pen(id)",
         [],
@@ -274,6 +279,7 @@ fn a_pre_0066_store_drops_config_granted_by_and_config_event_and_keeps_rows() {
 fn migration_71_drops_existing_short_term_tables_fts_and_vec() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).unwrap();
+    ensure_legacy_project(&conn);
     insert(&conn, "keep-me", "Kept", "survives queue drop");
     conn.execute_batch(
         "CREATE TABLE short_term (id INTEGER PRIMARY KEY, information TEXT, encoded_at TEXT);
@@ -317,6 +323,7 @@ fn a_pre_0072_store_retires_short_term_enabled_pens_and_keeps_other_config_rows(
     let (_dir, paths) = temp_store();
 
     let conn = db::open(&paths).unwrap();
+    ensure_legacy_project(&conn);
     conn.execute(
         "INSERT INTO config (key, value, set_audience, read_audience, source)
          VALUES ('short_term_enabled_pens', 'stet', 'pen:estate', 'public', 'before 0072')",
@@ -350,47 +357,37 @@ fn a_pre_0072_store_retires_short_term_enabled_pens_and_keeps_other_config_rows(
 }
 
 #[test]
-fn a_pre_0074_store_gains_project_link_and_keeps_projects() {
+fn a_pre_0074_store_keeps_its_project_through_the_fold() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).unwrap();
+    ensure_legacy_project(&conn);
     conn.execute(
-        "INSERT INTO project (key, title, state) VALUES ('kept', 'Kept', 'see [[prj:kept]]')",
+        "INSERT INTO project (key, title, state) VALUES ('kept', 'Kept', 'see [[ghost]]')",
         [],
     )
     .unwrap();
     conn.execute("DROP TRIGGER IF EXISTS project_link_cleanup", [])
         .unwrap();
-    conn.execute("DROP TABLE project_link", []).unwrap();
+    conn.execute("DROP TABLE IF EXISTS project_link", [])
+        .unwrap();
     conn.pragma_update(None, "user_version", 73).unwrap();
     drop(conn);
 
-    let conn = db::open(&paths).expect("reopen runs 0074");
+    let conn = db::open(&paths).expect("reopen runs 0074 through 0077");
     assert_eq!(db::migrate::version(&conn).unwrap(), db::migrate::latest());
-    assert!(object_exists(&conn, "table", "project_link"));
-    assert!(object_exists(&conn, "index", "idx_project_link_to"));
-    assert!(object_exists(&conn, "trigger", "project_link_cleanup"));
+    assert!(!object_exists(&conn, "table", "project_link"));
+    assert!(!object_exists(&conn, "table", "project"));
     assert_eq!(
-        count(&conn, "SELECT count(*) FROM project WHERE key = 'kept'"),
+        count(
+            &conn,
+            "SELECT count(*) FROM memory WHERE key = 'kept' AND tags LIKE '%project%'"
+        ),
         1,
-        "adding the edge table keeps projects"
+        "the project became a project-tagged memory before the tables were dropped"
     );
     assert_eq!(
-        count(&conn, "SELECT count(*) FROM project_link"),
-        0,
-        "existing projects do not gain edges until reparse"
-    );
-    conn.execute(
-        "INSERT INTO project_link (project_key, to_key, to_type, rel)
-         VALUES ('kept', 'ghost', 'memory', 'see')",
-        [],
-    )
-    .unwrap();
-    conn.execute("DELETE FROM project WHERE key = 'kept'", [])
-        .unwrap();
-    assert_eq!(
-        count(&conn, "SELECT count(*) FROM project_link"),
-        0,
-        "the cleanup trigger removes edges with the deleted project"
+        count(&conn, "SELECT count(*) FROM memory WHERE key = 'kept'"),
+        1
     );
 }
 
@@ -458,6 +455,7 @@ fn a_v65_store_loses_the_consistency_schema_on_open() {
     let (_dir, paths) = temp_store();
     {
         let conn = db::open(&paths).unwrap();
+        ensure_legacy_project(&conn);
         conn.execute(
             "ALTER TABLE config ADD COLUMN granted_by INTEGER REFERENCES pen(id)",
             [],
@@ -522,7 +520,6 @@ fn a_v65_store_loses_the_consistency_schema_on_open() {
     let conn = db::open(&paths).expect("reopen");
     assert_eq!(db::migrate::version(&conn).unwrap(), db::migrate::latest());
     assert!(!column_exists(&conn, "memory", "recheck_by"));
-    assert!(!column_exists(&conn, "project", "recheck_by"));
     for column in ["asserted_by", "asserted_at"] {
         assert!(
             !column_exists(&conn, "memory_link", column),
@@ -553,7 +550,7 @@ fn a_v4_store_gains_the_project_tables_on_open() {
 
     let conn = db::open(&paths).unwrap();
     insert(&conn, "keep-me", "Kept", "survives the upgrade");
-    conn.execute("DROP TABLE project", []).unwrap();
+    conn.execute("DROP TABLE IF EXISTS project", []).unwrap();
     conn.execute("ALTER TABLE memory_link DROP COLUMN to_type", [])
         .unwrap();
     conn.execute("DROP TABLE encode_queue", []).unwrap();
@@ -626,7 +623,10 @@ fn a_v4_store_gains_the_project_tables_on_open() {
 
     let conn = db::open(&paths).expect("reopen");
     assert_eq!(db::migrate::version(&conn).unwrap(), db::migrate::latest());
-    assert!(object_exists(&conn, "table", "project"), "missing project");
+    assert!(
+        !object_exists(&conn, "table", "project"),
+        "project table retired"
+    );
     assert_eq!(
         count(&conn, "SELECT count(*) FROM memory"),
         1,
@@ -639,6 +639,7 @@ fn a_v5_store_gets_bare_keys_and_typed_edges() {
     let (_dir, paths) = temp_store();
 
     let conn = db::open(&paths).unwrap();
+    ensure_legacy_project(&conn);
     conn.execute("ALTER TABLE memory_link DROP COLUMN to_type", [])
         .unwrap();
     insert(&conn, "source", "Source", "points at [[prj-chronos]]");
@@ -704,6 +705,7 @@ fn a_v5_store_gets_bare_keys_and_typed_edges() {
     )
     .unwrap();
     drop_sent_under(&conn);
+    ensure_legacy_project(&conn);
     conn.execute("DROP TABLE IF EXISTS pen_external_id", [])
         .unwrap();
     conn.pragma_update(None, "user_version", 5).unwrap();
@@ -732,10 +734,9 @@ fn a_v5_store_gets_bare_keys_and_typed_edges() {
     drop(conn);
 
     let conn = db::open(&paths).expect("reopen");
-    assert_eq!(
-        count(&conn, "SELECT count(*) FROM project WHERE key = 'chronos'"),
-        1,
-        "the project key lost its prefix"
+    assert!(
+        !object_exists(&conn, "table", "project"),
+        "project table retired"
     );
     assert_eq!(
         count(
@@ -892,6 +893,7 @@ fn a_v20_store_gains_the_pen_registry_on_open() {
     )
     .unwrap();
     drop_sent_under(&conn);
+    ensure_legacy_project(&conn);
     conn.execute("DROP TABLE IF EXISTS pen_external_id", [])
         .unwrap();
     conn.execute("PRAGMA user_version = 20", []).unwrap();
@@ -935,6 +937,7 @@ fn a_v65_store_drops_memory_triage_on_open() {
     let (_dir, paths) = temp_store();
     {
         let conn = db::open(&paths).unwrap();
+        ensure_legacy_project(&conn);
         conn.execute(
             "ALTER TABLE config ADD COLUMN granted_by INTEGER REFERENCES pen(id)",
             [],
@@ -1029,6 +1032,7 @@ fn a_ghost_pen_called_anonymous_is_repaired_not_preserved() {
     let (_dir, paths) = temp_store();
 
     let conn = db::open(&paths).expect("open");
+    ensure_legacy_project(&conn);
     conn.execute(
         "INSERT INTO memory (key, title, body, created, updated, asserted_by, owner, audience)
          VALUES ('ghosted', 't', 'b', datetime('now'), datetime('now'), 'anonymous',
@@ -1062,6 +1066,7 @@ fn a_ghost_pen_called_anonymous_is_repaired_not_preserved() {
     )
     .unwrap();
     drop_sent_under(&conn);
+    ensure_legacy_project(&conn);
     conn.execute("DROP TABLE IF EXISTS pen_external_id", [])
         .unwrap();
     conn.execute("ALTER TABLE pen DROP COLUMN frozen_by", [])
@@ -1128,6 +1133,7 @@ fn a_ghost_pen_called_anonymous_is_repaired_not_preserved() {
 fn a_v65_store_drops_borrowed_authority_tables_and_borrowed_read_rows() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).unwrap();
+    ensure_legacy_project(&conn);
     conn.execute(
         "ALTER TABLE config ADD COLUMN granted_by INTEGER REFERENCES pen(id)",
         [],
@@ -1254,6 +1260,7 @@ fn a_v65_store_drops_borrowed_authority_tables_and_borrowed_read_rows() {
 fn a_v65_store_drops_the_channel_ledger_and_seeds_a_read_position() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");
+    ensure_legacy_project(&conn);
     conn.execute(
         "ALTER TABLE config ADD COLUMN granted_by INTEGER REFERENCES pen(id)",
         [],

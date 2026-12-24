@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::error::{Error, Result};
 use crate::names::Audience;
-use crate::store::links::{Kind, LINK_RE, extract_links, parse_target, spans};
+use crate::store::links::{Kind, LINK_RE, extract_links, spans};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Allusion {
@@ -23,8 +23,8 @@ pub fn allusion_violations(
     body: &str,
 ) -> Result<Vec<Allusion>> {
     let mut out = Vec::new();
-    for (kind, target) in extract_links(body) {
-        if kind != Kind::Memory || target == key {
+    for (_, target) in extract_links(body) {
+        if target == key {
             continue;
         }
         let target_audience: Option<Audience> = conn
@@ -107,8 +107,8 @@ pub fn remove_links(body: &str, targets: &HashSet<String>) -> (String, usize) {
             } else {
                 LINK_RE
                     .replace_all(segment, |caps: &Captures| {
-                        let (kind, key) = parse_target(&caps[1]);
-                        if kind == Kind::Memory && targets.contains(&key) {
+                        let key = &caps[1];
+                        if targets.contains(key) {
                             removed.set(removed.get() + 1);
                             String::new()
                         } else {
@@ -144,24 +144,6 @@ pub(in crate::store) fn withheld_rows(
     for (to_key, to_type, from_key, from_audience, to_audience) in candidates {
         if !crate::store::audience::subset(conn, &from_audience, &to_audience)? {
             out.push((to_key, Kind::from_stored(&to_type), from_key, Kind::Memory));
-        }
-    }
-    let project_candidates: Vec<(String, String, String, Audience)> = {
-        let mut stmt = conn.prepare(
-            "SELECT l.to_key, l.to_type, l.project_key, t.audience
-               FROM project_link l
-               JOIN project p ON p.key = l.project_key
-               JOIN memory t ON t.key = l.to_key
-              WHERE l.to_type = 'memory'
-              ORDER BY l.to_key, l.project_key",
-        )?;
-        let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
-        mapped.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    let public = Audience::public();
-    for (to_key, to_type, from_key, to_audience) in project_candidates {
-        if !crate::store::audience::subset(conn, &public, &to_audience)? {
-            out.push((to_key, Kind::from_stored(&to_type), from_key, Kind::Project));
         }
     }
     out.sort_by(|a, b| {
@@ -219,55 +201,6 @@ fn scrub_versions(tx: &Connection, key: &str, targets: &HashSet<String>) -> Resu
     Ok(())
 }
 
-fn scrub_project_versions(tx: &Connection, key: &str, targets: &HashSet<String>) -> Result<()> {
-    let rows: Vec<(i64, String)> = {
-        let mut stmt = tx.prepare(
-            "SELECT n, content FROM memory_version WHERE type = 'project' AND key = ?1 ORDER BY n",
-        )?;
-        let mapped = stmt.query_map(params![key], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        mapped.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    let has_fts: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'history_fts')",
-        [],
-        |r| r.get(0),
-    )?;
-    for (n, content) in rows {
-        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&content) else {
-            continue;
-        };
-        let Some(state) = value.get("state").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let (next, removed) = remove_links(state, targets);
-        if removed == 0 {
-            continue;
-        }
-        if let Some(object) = value.as_object_mut() {
-            object.insert("state".into(), serde_json::Value::String(next.clone()));
-        }
-        tx.execute(
-            "UPDATE memory_version SET content = ?3
-              WHERE type = 'project' AND key = ?1 AND n = ?2",
-            params![key, n, serde_json::to_string(&value)?],
-        )?;
-        if has_fts {
-            let title = value.get("title").and_then(|v| v.as_str()).unwrap_or("");
-            let goal = value.get("goal").and_then(|v| v.as_str()).unwrap_or("");
-            let fts = crate::embed::projection::project_document(title, goal, &next);
-            tx.execute(
-                "DELETE FROM history_fts WHERE type = 'project' AND key = ?1 AND n = ?2",
-                params![key, n],
-            )?;
-            tx.execute(
-                "INSERT INTO history_fts (body, key, n, type) VALUES (?1, ?2, ?3, 'project')",
-                params![fts, key, n],
-            )?;
-        }
-    }
-    Ok(())
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Repair {
     pub rows: usize,
@@ -285,12 +218,8 @@ pub fn repair_withheld(conn: &Connection) -> Result<Repair> {
         });
     }
     let mut memory_by_from: BTreeMap<String, HashSet<String>> = BTreeMap::new();
-    let mut project_by_from: BTreeMap<String, HashSet<String>> = BTreeMap::new();
-    for (to_key, _, from_key, from_type) in withheld {
-        match from_type {
-            Kind::Memory => memory_by_from.entry(from_key).or_default().insert(to_key),
-            Kind::Project => project_by_from.entry(from_key).or_default().insert(to_key),
-        };
+    for (to_key, _, from_key, _) in withheld {
+        memory_by_from.entry(from_key).or_default().insert(to_key);
     }
     let tx = conn.unchecked_transaction()?;
     let mut rows = 0;
@@ -331,28 +260,6 @@ pub fn repair_withheld(conn: &Connection) -> Result<Repair> {
             &next,
             crate::store::encode::PRIORITY_LIVE,
         )?;
-        rows += 1;
-        tokens += removed;
-    }
-    for (from_key, targets) in project_by_from {
-        let Some(mut project) = crate::store::project::get(&tx, &from_key)? else {
-            continue;
-        };
-        let (next, removed) = remove_links(&project.state, &targets);
-        if removed == 0 {
-            crate::store::project::write_links(&tx, &from_key, &project.state)?;
-            continue;
-        }
-        project.state = next;
-        project.updated.clear();
-        crate::store::project::upsert_in_tx(
-            &tx,
-            &project,
-            None,
-            None,
-            Some("allusion repair: removed withheld link tokens"),
-        )?;
-        scrub_project_versions(&tx, &from_key, &targets)?;
         rows += 1;
         tokens += removed;
     }

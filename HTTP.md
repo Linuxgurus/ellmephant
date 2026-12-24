@@ -55,7 +55,7 @@ so a client that falls back between them must `initialize` twice:
 | endpoint | `tools/list` | for |
 | --- | --- | --- |
 | `/mcp` | every tool | clients that cannot call REST (opencode, TypingMind, fingers) |
-| `/mcp/core` | the `core` rows of [`TOOLS`] — recall, writes, projects, communication | a brain that can call the REST API for the rest |
+| `/mcp/core` | the `core` rows of [`TOOLS`] — recall, writes, communication | a brain that can call the REST API for the rest |
 | `tool_sets` (MCP tool) | the menu index: default `core` tools and named loadable `sets` with one-line notes | a client that wants a small menu and loads sets on demand |
 
 The split is an **advertisement**, not a permission: a client on `/mcp/core` that names a non-core
@@ -70,8 +70,7 @@ a proxy that has to construct calls. Groups: `core`, `hygiene`, `identity`, `con
 document; the store's encode worker indexes it a moment later, so a `GET /search` immediately after a
 write may not see it. The row's `encode_hash` reads `encode_pending` until the worker settles it. The
 write's reply carries `queued: true|false` to say what happened, plus `body_chars` (the stored
-body's length) and `links` (only the `[[...]]` edges this write created, project targets as
-`prj:key`; empty when none).
+body's length) and `links` (only the `[[...]]` edges this write created; empty when none).
 
 **A body shaped like a run receipt is refused.** `POST /memory` (and `memory_upsert`) returns a
 `400`-class error if the body carries three time-of-day timestamps, or one plus two run markers
@@ -112,7 +111,7 @@ from the connection's **proven** identity: `private: true` on a write asks for "
 caller can name somebody else.
 
 - **Reads filter; writes do not authorise.** `memory_get`, `/search`, `/semantic`, backlinks, history,
-  `stats`, `dupes`, project `preload` and `/bootstrap` all narrow to the caller's pen.
+  `stats`, `dupes` and `/bootstrap` all narrow to the caller's pen.
 - **Absence, not refusal.** A row the reader may not see is answered exactly as a key that was never
   written — no hit, no title, no count, no backlink, no dangling edge, no "it existed 42 minutes ago"
   in the miss diagnostic. A refusal that says "private" confirms the row exists.
@@ -262,7 +261,6 @@ ellmephant 0.19.0 ready
   vectors     272/272
   projection  current
   links       481 edge(s), 1 dangling
-  projects    18 project(s), 0 dangling preload key(s)
   writer      free
   encode      0 pending, 0 failed
 ```
@@ -361,7 +359,7 @@ honest shape. So both are accepted, and the caller picks by `Content-Type`. `?fo
 **And every route that takes an argument takes the MCP tool's own arguments as the body**, with its
 query form as shorthand: `POST /memory/{key}/merge` accepts `{"from","into"}` as well as `?into=`. A
 caller that knows the tool should not have to learn a second spelling for the same thing — that is
-what parity means here. `POST /memory` and `POST /project` already took the tool's object. A body
+what parity means here. `POST /memory` already took the tool's object. A body
 field that disagrees with the path (`{"from":"a"}` on `/memory/b/merge`) is a `400` that names both,
 never a silent winner.
 
@@ -443,7 +441,7 @@ notes. So the document answers, in order:
    can decide anything else.
 4. **the rest of you** — the `cline-self` tag as an index: key + clipped title per line, bodies one
    call away.
-5. **open work** — every project that is not done: status, key, clipped goal.
+5. **open work** — every `project`-tagged memory that is not done: status, key, clipped goal.
 6. **style** — how to write here, compressed to three lines.
 7. **the catalogue** — with `?tools=true`, all 13 tools with every argument; without it, a pointer
    that names the size it would cost (measured, not hardcoded).

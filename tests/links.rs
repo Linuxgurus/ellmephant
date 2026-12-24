@@ -4,7 +4,7 @@ use common::temp_store;
 use ellmephant::db;
 use ellmephant::embed::{Embedder, HashEmbedder, VecSpec};
 use ellmephant::store::audience::Reader;
-use ellmephant::store::{self, Memory, links, project};
+use ellmephant::store::{self, Memory, links};
 use rusqlite::Connection;
 
 const DIM: usize = 8;
@@ -20,14 +20,6 @@ fn memory(key: &str, body: &str) -> Memory {
 
 fn seed(conn: &Connection, embedder: &HashEmbedder, key: &str, body: &str) {
     common::add_now(conn, embedder, &memory(key, body)).expect("add");
-}
-
-fn project_fixture(key: &str) -> project::Project {
-    project::Project {
-        key: key.to_string(),
-        title: key.to_string(),
-        ..Default::default()
-    }
 }
 
 #[test]
@@ -215,34 +207,6 @@ fn renaming_clears_a_dangling_edge() {
             .unwrap()
             .is_empty()
     );
-}
-
-#[test]
-fn a_link_to_a_project_resolves_and_is_not_rot() {
-    let (_dir, paths) = temp_store();
-    let conn = db::open(&paths).expect("open");
-    let embedder = HashEmbedder::new(DIM);
-
-    ellmephant::store::project::upsert(
-        &conn,
-        &ellmephant::store::project::Project {
-            key: "chronos".into(),
-            title: "Chronos".into(),
-            ..Default::default()
-        },
-        None,
-    )
-    .expect("project");
-    seed(
-        &conn,
-        &embedder,
-        "a",
-        "works in [[prj:chronos]] and [[ghost]]",
-    );
-
-    let dangling = links::dangling(&conn, &Reader::everything()).expect("dangling");
-    assert_eq!(dangling.len(), 1, "only the ghost is rot: {dangling:?}");
-    assert_eq!(dangling[0].to_key, "ghost");
 }
 
 #[test]
@@ -472,40 +436,6 @@ fn rename_rewrites_prose_but_not_a_token_inside_a_code_span() {
     let code_only = store::get(&conn, "code-only").unwrap().unwrap().body;
     assert_eq!(code_only, "code `[[old]]` only");
     assert_eq!(outcome.edges, 1);
-}
-
-#[test]
-fn merge_into_repoints_a_preload_but_not_a_project_link() {
-    let (_dir, paths) = temp_store();
-    let conn = db::open(&paths).expect("open");
-    let embedder = HashEmbedder::new(DIM);
-    let _spec = VecSpec::of(&embedder);
-    seed(&conn, &embedder, "old", "deleted");
-    seed(&conn, &embedder, "new", "survivor, now carrying: deleted");
-    project::upsert(&conn, &project_fixture("p"), Some(&["old".to_string()])).expect("project");
-    seed(&conn, &embedder, "pointer", "aimed at [[prj:old]]");
-
-    let out = links::merge_into(
-        &conn,
-        &ellmephant::names::Key::new("old").unwrap(),
-        &ellmephant::names::Key::new("new").unwrap(),
-        None,
-    )
-    .expect("merge");
-    assert_eq!(out.preloads, 1, "the project preload was repointed");
-    let refs = project::preload(&conn, "p", project::Hydrate::None, &Reader::everything()).unwrap();
-    assert_eq!(refs.len(), 1);
-    assert_eq!(refs[0].key, "new", "the preload follows the merge");
-    assert!(
-        project::dangling(&conn).unwrap().is_empty(),
-        "no preload rot after the merge"
-    );
-
-    let body = store::get(&conn, "pointer").unwrap().unwrap().body;
-    assert!(
-        body.contains("[[prj:old]]"),
-        "a project link must not move: {body}"
-    );
 }
 
 #[test]

@@ -68,7 +68,7 @@ find rot; there is no replacement queue.
    *Extending* means upserting the memory again with a later date — which is philosophically right:
    you keep it because you are still asserting it. *Shortening* is allowed by the same authority;
    it takes a row away sooner, and it does so visibly.
-3. **Memory only.** Not `project` (an expiring project would silently dissolve the home of rows
+3. **Memory only.** Not project-tagged memories (an expiring project would silently dissolve the home of rows
    that never agreed to die) and not `mail` (which already has `keep_days`, `mail_prune`, and a
    deletion promise to a *reader* — a second clock there would be two promises about one letter).
 4. **A timestamp, not a date.** Stored in the store's own format, `YYYY-MM-DD HH:MM:SS` (SQLite
@@ -155,7 +155,7 @@ description, as the contrast):
 | 2 | who may set it | the writer at creation; afterwards anyone the existing write rules allow (owner, ancestor) | it is part of an assertion, not a separate act; no new gate |
 | 3 | date or timestamp | **timestamp**, UTC, `datetime('now')` format | a date has a midnight and a timezone, and both are wrong somewhere |
 | 4 | does usage save it | **no** | expiry is intent, not popularity; the pre-expiry report shows `visits`/`times_useful` so the owner can still extend it |
-| 5 | projects and mail | **no** to both | a project must not dissolve its members' home; mail already has `keep_days` and a promise to a person |
+| 5 | project-tagged memories and mail | **no** to both | a project must not dissolve its members' home; mail already has `keep_days` and a promise to a person |
 | 6 | what `/health` and `memory_stats` report | `memory_stats`: `expiring_7d` (live rows inside the window), `expired_unswept` (past the date, physically present); `/health`: `expired_unswept` | a non-zero `expired_unswept` is the sweep being behind — a health fact, and invisible to readers because of §5; per-row `keep_until` rides in `memory_get` |
 | 7 | a default for a retiring self | **no default** | retirement already offers `rows: delete` + `history: purge`, which is the deliberate hard path; a timer would destroy the memorial before anyone could read it |
 

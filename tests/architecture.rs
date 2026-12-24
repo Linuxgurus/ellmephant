@@ -198,7 +198,6 @@ fn audience_visibility_has_no_door_or_store_bypass() {
 
     for file in [
         "store/links.rs",
-        "store/project.rs",
         "store/dupes.rs",
         "store/tags.rs",
         "store/stats.rs",

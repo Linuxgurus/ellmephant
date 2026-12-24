@@ -51,16 +51,6 @@ fn seeded(dir: &std::path::Path) -> rusqlite::Connection {
         },
     )
     .unwrap();
-    store::project::upsert(
-        &conn,
-        &store::project::Project {
-            key: "prj".into(),
-            title: "a project".into(),
-            ..Default::default()
-        },
-        Some(&["open-note".to_string(), "stets-note".to_string()]),
-    )
-    .unwrap();
     conn
 }
 
@@ -94,7 +84,6 @@ fn query() -> Query {
         max_in_links: None,
         min_out_links: None,
         max_out_links: None,
-        in_preload: false,
         min_age_days: None,
         usage: false,
     }
@@ -156,10 +145,6 @@ fn the_author_sees_it_everywhere() -> Result<()> {
         a.withheld.is_none(),
         "withheld is a maintenance class, not the author's"
     );
-    assert_eq!(
-        store::project::preload(&conn, "prj", store::project::Hydrate::None, &stet)?.len(),
-        2
-    );
     let session = read_session(dir.path(), Some("stet"));
     let note = Key::new("stets-note").unwrap();
     assert_eq!(session.versions(&note)?.len(), 1);
@@ -205,10 +190,6 @@ fn another_pen_sees_absence_on_every_surface() -> Result<()> {
         a.withheld.is_none(),
         "a per-reader report does not show the withheld class at all"
     );
-    assert_eq!(
-        store::project::preload(&conn, "prj", store::project::Hydrate::None, &james)?.len(),
-        1
-    );
     let session = read_session(dir.path(), Some("james"));
     let note = Key::new("stets-note").unwrap();
     assert!(session.fetch(&note).is_err());
@@ -230,10 +211,6 @@ fn no_pen_sees_absence_on_every_surface() -> Result<()> {
     assert!(!dangling_targets(&a).contains(&"nowhere".to_string()));
     assert!(!dangling_targets(&a).contains(&"stets-note".to_string()));
     assert!(a.withheld.is_none());
-    assert_eq!(
-        store::project::preload(&conn, "prj", store::project::Hydrate::None, &none)?.len(),
-        1
-    );
     let session = read_session(dir.path(), None);
     let note = Key::new("stets-note").unwrap();
     assert!(session.fetch(&note).is_err());

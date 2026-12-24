@@ -29,12 +29,6 @@ pub enum Error {
     #[error("index unavailable: {0}")]
     Unavailable(String),
 
-    #[error("no such project: {0}")]
-    NoProject(String),
-
-    #[error("project error: {0}")]
-    Project(String),
-
     #[error("claim error: {0}")]
     Claim(String),
 

@@ -57,7 +57,7 @@ fn status_of(error: &crate::error::Error) -> StatusCode {
     use crate::error::Error;
     match error {
         Error::Forbidden(_) => StatusCode::FORBIDDEN,
-        Error::NotFound(_) | Error::NoProject(_) => StatusCode::NOT_FOUND,
+        Error::NotFound(_) => StatusCode::NOT_FOUND,
         Error::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
         Error::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
         Error::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -113,7 +113,7 @@ mod tests {
             StatusCode::NOT_FOUND
         );
         assert_eq!(
-            status_of(&Error::NoProject("gone".into())),
+            status_of(&Error::NotFound("gone".into())),
             StatusCode::NOT_FOUND
         );
         assert_eq!(

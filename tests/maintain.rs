@@ -475,3 +475,16 @@ fn a_half_deleted_row_can_be_deleted_again() {
         "one tombstone, not two"
     );
 }
+
+#[test]
+fn maintain_reparse_rebuilds_edges_and_counts_them() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(8);
+    add(&conn, &embedder, "a", "see [[b]]", &[]);
+    add(&conn, &embedder, "b", "target", &[]);
+    let report = maintain::reparse(&conn).expect("reparse");
+    assert_eq!(report.rows, 2);
+    assert_eq!(report.edges, 1);
+    assert_eq!(edge_count(&conn), 1);
+}

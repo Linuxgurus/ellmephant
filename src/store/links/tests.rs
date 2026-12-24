@@ -35,13 +35,10 @@ fn finds_and_dedupes_in_order() {
 }
 
 #[test]
-fn the_project_marker_is_what_types_a_target() {
+fn the_old_project_marker_is_no_longer_a_link_target() {
     assert_eq!(
         extract_links("[[sessions]] and [[prj:sessions]]"),
-        vec![
-            (Kind::Memory, "sessions".to_string()),
-            (Kind::Project, "sessions".to_string())
-        ]
+        vec![(Kind::Memory, "sessions".to_string())]
     );
     assert_eq!(
         extract_links("[[prj-foo]]"),
@@ -59,7 +56,7 @@ fn ignores_bad_keys() {
     assert_eq!(
         extract_links("[[mem:x]]"),
         Vec::new(),
-        "only `prj:` is a marker; `mem:` is not a token at all"
+        "a colon is not part of a slug token"
     );
 }
 
@@ -99,14 +96,14 @@ fn backlinks_wire_is_positional_with_a_cols_header() {
         Backlink {
             key: "b".into(),
             title: "B".into(),
-            from_type: Kind::Project,
+            from_type: Kind::Memory,
         },
     ];
     let wire = crate::wire::links::backlinks_to_wire_json(&rows).unwrap();
     let v: serde_json::Value = serde_json::from_str(&wire).unwrap();
     assert_eq!(v["cols"], serde_json::json!(["key", "title", "from_type"]));
     assert_eq!(v["backlinks"][0], serde_json::json!(["a", "A", "memory"]));
-    assert_eq!(v["backlinks"][1], serde_json::json!(["b", "B", "project"]));
+    assert_eq!(v["backlinks"][1], serde_json::json!(["b", "B", "memory"]));
     assert!(!wire.contains("\"key\":"), "no per-row keys: {wire}");
     assert_eq!(wire.lines().count(), 4, "scannable rows: {wire}");
 }

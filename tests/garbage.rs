@@ -5,9 +5,9 @@ mod common;
 use common::temp_store;
 use ellmephant::db;
 use ellmephant::embed::HashEmbedder;
+use ellmephant::store::Memory;
 use ellmephant::store::audience::Reader;
 use ellmephant::store::garbage::{self, Args};
-use ellmephant::store::{Memory, project};
 use rusqlite::{Connection, params};
 
 const DIM: usize = 64;
@@ -124,30 +124,9 @@ fn protected_rows_are_excluded_until_asked_for() {
     .unwrap();
     // Re-derive the edges from the bodies (the fixture wrote the bodies after the write path).
     ellmephant::store::links::reparse(&conn).unwrap();
-    project::upsert(
-        &conn,
-        &project::Project {
-            key: "p".into(),
-            title: "p".into(),
-            goal: String::new(),
-            state: String::new(),
-            status: "todo".into(),
-            owner: Vec::new(),
-            tags: Vec::new(),
-            created: String::new(),
-            updated: String::new(),
-            start_date: String::new(),
-            end_date: String::new(),
-            ..Default::default()
-        },
-        Some(&["preloaded".to_string()]),
-    )
-    .unwrap();
-
     let report = garbage::find_seen(&conn, &Reader::everything(), &Args::default()).unwrap();
     let keys: Vec<&str> = report.rows.iter().map(|r| r.key.as_str()).collect();
     assert!(!keys.contains(&"voted"), "5 votes is protected: {keys:?}");
-    assert!(!keys.contains(&"preloaded"), "in a preload: {keys:?}");
     assert!(
         !keys.contains(&"cited"),
         "3 inbound links is protected by default: {keys:?}"

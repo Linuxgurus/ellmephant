@@ -247,7 +247,6 @@ fn scope_and_identifier_quotes_are_escaped_in_garbage() {
                 visits: 0,
                 versions: 0,
                 age_days: 30,
-                in_preload: false,
                 degree: 0,
             }),
         }],

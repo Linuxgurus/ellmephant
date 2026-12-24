@@ -5,11 +5,16 @@ use crate::store::audience::ReportScope;
 use crate::store::links::{Audit, Backlink, DanglingEdge, Kind};
 
 #[derive(Serialize)]
-struct EdgeRow<'a>(&'a str, &'a str, &'static str);
+struct EdgeRow<'a>(&'a str, &'a str, &'static str, &'static str);
 
 impl<'a> EdgeRow<'a> {
     fn new(e: &'a DanglingEdge) -> Self {
-        Self(&e.from_key, &e.to_key, e.to_type.as_str())
+        Self(
+            &e.from_key,
+            &e.to_key,
+            e.to_type.as_str(),
+            e.from_type.as_str(),
+        )
     }
 }
 
@@ -37,7 +42,7 @@ pub fn dangling_to_wire_json(audit: &Audit) -> Result<String> {
         None => (None, None),
     };
     crate::wire::to_json(&DanglingEnvelope {
-        cols: &["from", "to", "to_type"],
+        cols: &["from", "to", "to_type", "from_type"],
         scope_info: &audit.scope_info,
         targets: dangling_targets(&audit.dangling),
         dangling: crate::wire::Rows::new(rows),
@@ -47,7 +52,7 @@ pub fn dangling_to_wire_json(audit: &Audit) -> Result<String> {
 }
 
 #[derive(Serialize)]
-struct BacklinkRow<'a>(&'a str, &'a str);
+struct BacklinkRow<'a>(&'a str, &'a str, &'static str);
 
 #[derive(Serialize)]
 struct BacklinksEnvelope<'a> {
@@ -56,9 +61,12 @@ struct BacklinksEnvelope<'a> {
 }
 
 pub fn backlinks_to_wire_json(rows: &[Backlink]) -> Result<String> {
-    let backlinks = rows.iter().map(|b| BacklinkRow(&b.key, &b.title)).collect();
+    let backlinks = rows
+        .iter()
+        .map(|b| BacklinkRow(&b.key, &b.title, b.from_type.as_str()))
+        .collect();
     crate::wire::to_json(&BacklinksEnvelope {
-        cols: &["key", "title"],
+        cols: &["key", "title", "from_type"],
         backlinks: crate::wire::Rows::new(backlinks),
     })
 }

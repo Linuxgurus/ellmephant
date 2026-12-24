@@ -156,7 +156,8 @@ HOW it ended, the date only says WHEN, and reopening clears it. PATCHING: every 
 omit one and the stored value is left alone, so `project_get` is NOT required to edit a single \
 field. Empty is an instruction: `goal: \"\"`/`state: \"\"` clear, `owner: []` unassigns, and \
 `tags: []`/`preload: []` clear — but `title`/`status` may never be empty (an empty `status` is \
-refused, not quietly read as `todo`). A new key needs a `title`. A memory joins a project by \
+refused, not quietly read as `todo`). A new key needs a `title`. `state` is parsed for `[[key]]` \
+edges at write time (backticked tokens are inert); `goal` and `title` are not parsed. A memory joins a project by \
 carrying the `prj:<key>` TAG; nothing links it. List a project's memories with `memory_search`'s \
 `tags` filter.";
 

@@ -368,6 +368,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0073_pen_pending_credential.sql"),
         "pending credential rotation: old secret stays valid until confirm (#206)",
     ),
+    (
+        74,
+        include_str!("../../migrations/0074_project_link.sql"),
+        "project edges: project_link keyed by project key, no FK",
+    ),
 ];
 
 pub const COMMONS_REPORT: &str = "migration.0065.commons_state";

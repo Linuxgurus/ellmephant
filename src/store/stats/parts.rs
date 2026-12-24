@@ -358,6 +358,19 @@ pub(super) fn link_summary(
             visible_dangling.insert(pair);
         }
     }
+    let mut stmt = conn.prepare(
+        "SELECT l.to_key, l.to_type FROM project_link l
+           JOIN project p ON p.key = l.project_key
+          WHERE ((l.to_type = 'memory' AND l.to_key NOT IN (SELECT key FROM memory))
+              OR (l.to_type = 'project' AND l.to_key NOT IN (SELECT key FROM project)))",
+    )?;
+    let project_rows =
+        stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for row in project_rows {
+        let pair = row?;
+        total_dangling.insert(pair.clone());
+        visible_dangling.insert(pair);
+    }
     let edges_rows = sides.rows(
         conn,
         "SELECT l.from_id, l.to_key, CASE WHEN {vis} THEN 1 ELSE 0 END \

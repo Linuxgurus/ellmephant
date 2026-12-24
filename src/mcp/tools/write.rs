@@ -519,7 +519,7 @@ impl MemoryServer {
 
     #[tool(
         name = "memory_rename",
-        description = "Rename one memory from `key` to `new_key` in ONE transaction, with NO content change: the row keeps identical title, body, tags, audience and owner; every prose `[[key]]` (never inside code spans) is rewritten to `[[new_key]]` and snapshotted first, link-table edges repointed, project `preload` entries rewritten; versions stay addressed under the OLD key. Refuses if `new_key` already exists (a rename is never a merge). Gate is the same write authority as `memory_delete`: you cannot rename what you could not remove; protected rows need their live lease. Reports bodies rewritten, edges repointed, preload entries and versions retained.",
+        description = "Rename one memory from `key` to `new_key` in ONE transaction, with NO content change: the row keeps identical title, body, tags, audience and owner; every prose `[[key]]` (never inside code spans) is rewritten to `[[new_key]]` and snapshotted first, link-table edges and project `state` links repointed, project `preload` entries rewritten; versions stay addressed under the OLD key. Refuses if `new_key` already exists (a rename is never a merge). Gate is the same write authority as `memory_delete`: you cannot rename what you could not remove; protected rows need their live lease. Reports bodies and project states rewritten, edges repointed, preload entries and versions retained.",
         annotations(
             title = "Rename memory",
             read_only_hint = false,
@@ -548,6 +548,7 @@ impl MemoryServer {
             tool = "memory_rename",
             key = %out.key,
             bodies = out.bodies,
+            projects = out.projects,
             edges = out.edges,
             preloads = out.preloads,
             "memory renamed"

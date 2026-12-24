@@ -71,6 +71,8 @@ fn drop_sent_under(conn: &Connection) {
     ] {
         let _ = conn.execute(&format!("DROP TABLE IF EXISTS {table}"), []);
     }
+    let _ = conn.execute("DROP TRIGGER IF EXISTS project_link_cleanup", []);
+    let _ = conn.execute("DROP TABLE IF EXISTS project_link", []);
 }
 
 #[test]
@@ -85,9 +87,25 @@ fn fresh_store_is_at_latest_schema_with_every_object() {
     assert!(db::migrate::latest() >= 7, "one-home removal exists");
     assert!(db::migrate::latest() >= 8, "encode queue exists");
 
-    for name in ["memory", "memory_link", "meta", "project", "config"] {
+    for name in [
+        "memory",
+        "memory_link",
+        "meta",
+        "project",
+        "project_link",
+        "config",
+    ] {
         assert!(object_exists(&conn, "table", name), "missing table {name}");
     }
+    assert!(
+        object_exists(&conn, "index", "idx_project_link_to"),
+        "missing project link target index"
+    );
+    assert!(
+        object_exists(&conn, "trigger", "project_link_cleanup"),
+        "missing project link cleanup trigger"
+    );
+    assert!(db::migrate::latest() >= 74, "project link migration exists");
     for column in ["set_audience", "read_audience"] {
         assert!(
             column_exists(&conn, "config", column),
@@ -328,6 +346,51 @@ fn a_pre_0072_store_retires_short_term_enabled_pens_and_keeps_other_config_rows(
         count(&conn, "SELECT count(*) FROM config WHERE key = 'kept'"),
         1,
         "retiring the flag leaves other config rows alone"
+    );
+}
+
+#[test]
+fn a_pre_0074_store_gains_project_link_and_keeps_projects() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).unwrap();
+    conn.execute(
+        "INSERT INTO project (key, title, state) VALUES ('kept', 'Kept', 'see [[prj:kept]]')",
+        [],
+    )
+    .unwrap();
+    conn.execute("DROP TRIGGER IF EXISTS project_link_cleanup", [])
+        .unwrap();
+    conn.execute("DROP TABLE project_link", []).unwrap();
+    conn.pragma_update(None, "user_version", 73).unwrap();
+    drop(conn);
+
+    let conn = db::open(&paths).expect("reopen runs 0074");
+    assert_eq!(db::migrate::version(&conn).unwrap(), db::migrate::latest());
+    assert!(object_exists(&conn, "table", "project_link"));
+    assert!(object_exists(&conn, "index", "idx_project_link_to"));
+    assert!(object_exists(&conn, "trigger", "project_link_cleanup"));
+    assert_eq!(
+        count(&conn, "SELECT count(*) FROM project WHERE key = 'kept'"),
+        1,
+        "adding the edge table keeps projects"
+    );
+    assert_eq!(
+        count(&conn, "SELECT count(*) FROM project_link"),
+        0,
+        "existing projects do not gain edges until reparse"
+    );
+    conn.execute(
+        "INSERT INTO project_link (project_key, to_key, to_type, rel)
+         VALUES ('kept', 'ghost', 'memory', 'see')",
+        [],
+    )
+    .unwrap();
+    conn.execute("DELETE FROM project WHERE key = 'kept'", [])
+        .unwrap();
+    assert_eq!(
+        count(&conn, "SELECT count(*) FROM project_link"),
+        0,
+        "the cleanup trigger removes edges with the deleted project"
     );
 }
 

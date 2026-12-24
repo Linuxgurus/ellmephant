@@ -417,7 +417,7 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
 
     #[tool(
         name = "memory_backlinks",
-        description = "List memories whose body point at `key` with `[[…]]`.",
+        description = "List referrers whose prose points at memory `key` with `[[…]]`: memory bodies and project `state` both count, and `from_type` says which (`memory` or `project`).",
         annotations(
             title = "Backlinks",
             read_only_hint = true,
@@ -445,7 +445,7 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
 
     #[tool(
         name = "memory_dangling",
-        description = "List every BROKEN `[[…]]` edge as a row: the referrer (`from`), the target that resolves to nothing (`to`), and the table it was expected in (`to_type`). ★ Read through the caller's own Reader: an edge is only listed when its REFERRER is visible to you, so a private note's broken links are not reported to anyone else. A target that exists but whose audience excludes you is neither dangling nor healthy — it is absent from this list, and a maintenance reader sees it in `withheld` instead. ★ `memory_stats.dangling` counts DISTINCT MISSING TARGETS, not edges — two bodies pointing at one missing key are `dangling: 1` and TWO rows here, so the count can never tell you which body to repair. Repair by deleting the token, renaming the target, or writing the missing memory; an empty list is the only proof the count is honestly 0. ★ The reply states `scope_info` (`over the N rows you can see`); an empty list means no visible broken edge, never that the store is clean. Detection runs globally and a finding is shown only to a reader who can see its referrer.",
+        description = "List every BROKEN `[[…]]` edge as a row: the referrer (`from`), the source kind (`from_type`: `memory` or `project`), the target that resolves to nothing (`to`), and the table it was expected in (`to_type`). Sources include memory bodies and project `state`. ★ Read through the caller's own Reader: an edge is only listed when its REFERRER is visible to you, so a private note's broken links are not reported to anyone else. A target that exists but whose audience excludes you is neither dangling nor healthy — it is absent from this list, and a maintenance reader sees it in `withheld` instead. ★ `memory_stats.dangling` counts DISTINCT MISSING TARGETS, not edges — two bodies pointing at one missing key are `dangling: 1` and TWO rows here, so the count can never tell you which body to repair. Repair by deleting the token, renaming the target, or writing the missing memory; an empty list is the only proof the count is honestly 0. ★ The reply states `scope_info` (`over the N rows you can see`); an empty list means no visible broken edge, never that the store is clean. Detection runs globally and a finding is shown only to a reader who can see its referrer.",
         annotations(
             title = "Dangling links",
             read_only_hint = true,
@@ -679,13 +679,13 @@ meaning over the kinds that have vectors (memory does). Ask for one, or omit `ty
 
     #[tool(
         name = "memory_reparse",
-        description = "Rebuild the `[[link]]` graph from every memory body — NO model, NO queue, \
-                       milliseconds. Edge derivation happens at write time, so a textual rewrite \
-                       (rename, merge), a parser change, or an older binary can leave edges the \
-                       bodies no longer imply. `memory_reembed` repairs the same thing but loads the \
-                       model and queues the whole store; run this first, and check `memory_stats` \
-                       for `dangling` afterwards. Returns `rows` visited and `edges` the graph now \
-                       holds.",
+        description = "Rebuild the `[[link]]` graph from every memory body and every project \
+                       `state` — NO model, NO queue, milliseconds. Edge derivation happens at \
+                       write time, so a textual rewrite (rename, merge), a parser change, or an \
+                       older binary can leave edges the bodies no longer imply. \
+                       `memory_reembed` repairs the same thing but loads the model and queues the \
+                       whole store; run this first, and check `memory_stats` for `dangling` \
+                       afterwards. Returns `rows` visited and `edges` the graph now holds.",
         annotations(
             title = "Re-parse link graph",
             read_only_hint = false,

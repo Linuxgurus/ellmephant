@@ -188,7 +188,6 @@ pub(super) fn stats_text(s: &store::stats::Stats) -> String {
                 s.scope.reader, s.scope.sees_all, s.memories
             ),
         ),
-        ("projects".to_string(), s.projects.to_string()),
         (
             "body chars".to_string(),
             counted(s.body_chars, s.body_chars_total),

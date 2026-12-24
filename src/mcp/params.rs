@@ -8,14 +8,12 @@ is fixed when it is created, and the store refuses to reinterpret stored vectors
 back wrong neighbours. It also re-parses every body to rebuild the `[[link]]` graph, whose edges are \
 computed at write time and so do not follow a parser change on their own. It repairs a torn index \
 too: a document with no vector is queued, and the index is what says so — nothing on the row claims \
-it was indexed. The rows \
-(`memory` — keys, tags, titles, bodies; `project` — a project's own fields) are the source of truth; \
-everything this touches is derived, so nothing written can be lost and re-running it is harmless. \
-It is a PRODUCER, not an embedder: it returns immediately with `{queued: N, projects: M}` and a \
-background worker embeds the documents one at a time, so a rebuild is no longer an hour-long write \
-outage. Projects are re-embedded too (reported as `projects`), and a second run reports zero when \
-their vectors are current. Only a dimension change still blocks, and only for the table's drop and \
-recreate.";
+it was indexed. The rows (`memory` — keys, tags, titles, bodies) are the source of truth; everything this \
+touches is derived, so nothing written can be lost and re-running it is harmless. It is a \
+PRODUCER, not an embedder: it returns immediately with `{queued: N}` and a background worker \
+embeds the documents one at a time, so a rebuild is no longer an hour-long write outage. A second \
+run reports zero when vectors are current. Only a dimension change still blocks, and only for the \
+table's drop and recreate.";
 
 pub(super) const UPSERT_DESCRIPTION: &str = "\
 Upsert one memory. A MEMORY IS A COHESIVE SET OF FACTS ABOUT ONE TIGHTLY SCOPED SUBJECT — a \
@@ -39,7 +37,7 @@ never be empty. A new key needs both a `title` and a `body`. The reply's \
 the store's encode worker, so a semantic search straight after a write may not see it yet. Nothing on \
 the ROW records encoding state — the queue holds the work and the index holds the result, by design. \
 The same reply carries `body_chars` (stored body length) and `links` (only the `[[...]]` edges this \
-write created, project targets as `prj:key`; empty when none). \
+write created; empty when none). \
 PROVENANCE: pass `from_record: <record id>` when promoting a record-shelf row to a memory; the id \
 must name an existing record at write time, is stored in the `from_record` column, echoed in the \
 reply, and survives later pruning of the record. On merge/fold the keeper keeps its OWN \
@@ -100,8 +98,7 @@ pub(super) const MERGE_DESCRIPTION: &str = "\
 Integrate one redundant memory about the SAME tightly scoped subject into another and delete it — \
 never concatenate distinct subjects into a page; split a page instead. Every line of `from`'s body that `into` does not \
 already carry is appended to `into` VERBATIM — nothing is lost, nothing is paraphrased — then every \
-`[[from]]` reference is repointed at `into` (bodies, the `[[…]]` graph, and any project `preload` \
-naming it) and `from` is deleted. `into` SURVIVES: name the keeper as `into`, because you are judging \
+`[[from]]` reference is repointed at `into` (bodies and the `[[…]]` graph) and `from` is deleted. `into` SURVIVES: name the keeper as `into`, because you are judging \
 which of the two is the stronger memory. Lines `into` already carries are not appended, so a merge \
 REMOVES redundancy — that is what it is for, and a merge that only ever appends is the thing this \
 replaces. The survivor takes the EARLIER `keep_until` of the two — absorbing an expiring body into a \
@@ -109,8 +106,7 @@ permanent one would launder the promise its author made. Fold the prose yourself
 upsert) when you want the survivor to read as one thing rather than as an append: nothing is then missing, `integrated` comes back empty, and the \
 call has nothing to integrate. Returns `integrated` — the lines it appended on your behalf — so the fold it \
 made for you is visible. Both keys must exist: a merge into a typo would destroy the source. To \
-discard prose on purpose use `memory_delete`: a merge integrates, a delete discards. `[[prj:from]]` \
-is not rewritten (that names a project). Reports what moved.";
+discard prose on purpose use `memory_delete`: a merge integrates, a delete discards. Reports what moved.";
 
 pub(super) const FOLD_DESCRIPTION: &str = "\
 Fold one redundant memory's lines about the SAME tightly scoped subject into another WITHOUT deleting the source and WITHOUT needing write \
@@ -120,9 +116,8 @@ it. A fold can only APPEND — it cannot change the keeper's title, audience, ta
 already carries — so it takes only the READ gate on both rows, plus the keeper's lease if it is \
 PROTECTED. The keeper takes the EARLIER `keep_until` of the two — a fold must not launder an expiring \
 body into a longer life. It records `edited_by` (the pen that folded) and the absorbed key, and it \
-names both in its report. It never deletes `from`, never repoints `[[links]]`, and never touches a project \
-preload: removing the absorbed row is the act of the pen that answers for it, and this verb \
-deliberately cannot do it. It requires a PROVEN pen: an append nobody is named for is \
+names both in its report. It never deletes `from` and never repoints `[[links]]`: removing the \
+absorbed row is the act of the pen that answers for it, and this verb deliberately cannot do it. It requires a PROVEN pen: an append nobody is named for is \
 indistinguishable from a mistake, so an unproven caller is refused rather than recorded with no \
 actor. It is not for growing a keeper into a page: if the two rows answer different questions, \
 keep them separate and link them. If the keeper already carries every line, it says so and writes nothing \
@@ -140,45 +135,6 @@ a choice, never a duty. PASS `to` TO GIVE THE ROW TO ANOTHER PEN: a pen may name
 subtree, and naming anyone else is refused. \
 Taking an already-owned row needs `force: true`.";
 
-pub(super) const PROJECT_UPSERT_DESCRIPTION: &str = "\
-Create or patch a project — an activity completed over time: identity, status, prose, and an \
-ordered `preload`. A project is the structure half of the store and a container you can stand \
-inside; facts go in memories, where the store matches them by meaning. `key` is a plain slug — the \
-name is the identity, `prj:`/`prj-` are accepted and stripped, and a memory may share it. \
-`status` is todo|active|paused|done|aborted — `done` and `aborted` both end a project, and `project_delete` snapshots the final state first so it stays in `project_history`; \
-`owner` is a set of names, e.g. [\"Cline\",\"James\"] — free text, since the store keeps no list of \
-who exists (and `me` would mean whatever reader asks). `preload` is the ORDERED list of memory keys to load as \
-context to work \
-in here; it replaces the previous list, and it may name memories this project did not author \
-(conventions, boot notes). `start_date`/`end_date` are ISO dates (`YYYY-MM-DD`): `start_date` is \
-yours if you state one, else it is stamped the moment the project stops being `todo` — a `todo` \
-project has NOT started — and it is never cleared, so a start on a `todo` project means it was \
-worked on once and parked. `end_date` is stamped when `status` becomes done|aborted — `status` says \
-HOW it ended, the date only says WHEN, and reopening clears it. PATCHING: every field is optional — \
-omit one and the stored value is left alone, so `project_get` is NOT required to edit a single \
-field. Empty is an instruction: `goal: \"\"`/`state: \"\"` clear, `owner: []` unassigns, and \
-`tags: []`/`preload: []` clear — but `title`/`status` may never be empty (an empty `status` is \
-refused, not quietly read as `todo`). A new key needs a `title`. `state` is parsed for `[[key]]` \
-edges at write time (backticked tokens are inert); `goal` and `title` are not parsed. A memory joins a project by \
-carrying the `prj:<key>` TAG; nothing links it. List a project's memories with `memory_search`'s \
-`tags` filter. VERSIONS AND EMBEDDINGS: each document change (`title`/`goal`/`state`) snapshots the replaced state in `memory_version` under type `project`, readable with `project_history`; a status/owner/tag/preload-only write creates no version. The project document (`title` + `goal` + `state`, state capped) is queued as `project:<key>` for semantic search; a status-only edit re-embeds nothing, and a trivial state tweak does not re-embed the state until it materially changes. The writing pen is stamped `last_written_by` (and `asserted_by` write-once).";
-
-pub(super) const PROJECT_GET_DESCRIPTION: &str = "\
-Read one project whole, with its `preload` resolved — the ordered context to load (project -> \
-memory), titles hydrated. A referenced key whose title is null resolves to nothing: a forward \
-reference or rot. The read reports it rather than hiding it. `hydrate` (`none` default, `snippet`, \
-`full`) optionally carries each preload memory's BODY, so a project can be a warm start rather than \
-a reading list; the bodies ride in a sister `bodies` table, in preload order. Membership is a TAG, \
-not a relation: a project's memories are the ones carrying `prj:<key>`, found with `memory_search`'s \
-`tags` filter (intersect with a topic tag to narrow to one facet).";
-
-pub(super) const PROJECT_LIST_DESCRIPTION: &str = "\
-List projects — the cheap index over them (`key`, `status`, `owner`, `tags`, `title`, `goal`, \
-`start_date`, `end_date`; never `state`, which is a `project_get` away). Filters intersect: `status`, `tags` (every listed \
-tag must be present), a literal/regex `pattern` over `key`/`title`/`goal`/`state`, and a semantic \
-`query` over each project's embedded document (`title` + `goal` + `state`), ranked closest first. \
-Omit them all to list every project in key order.";
-
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HistorySearchParams {
@@ -186,9 +142,6 @@ pub struct HistorySearchParams {
         description = "Words to find in ANY past state of any document — superseded, rewritten or deleted. Exact tokens, not meaning: this is the axis for hashes, keys and negations."
     )]
     pub query: String,
-    #[serde(default, rename = "type", alias = "kind")]
-    #[schemars(description = "Document kind to search: `memory` (default) or `project`.")]
-    pub doc_type: Option<String>,
     #[serde(default)]
     #[schemars(description = "Most hits to return (default 10).")]
     pub k: Option<usize>,
@@ -212,11 +165,6 @@ pub struct HistoryEraseParams {
         description = "Retention policy: keep the newest N versions per key and erase the rest. N must be at least 1; live rows are checked for ownership and protected leases, and refused keys are reported."
     )]
     pub keep: Option<usize>,
-    #[serde(default, rename = "type", alias = "kind")]
-    #[schemars(
-        description = "Document kind to erase: `memory` or `project`. Omit to cover both kinds."
-    )]
-    pub doc_type: Option<String>,
     #[serde(default)]
     #[schemars(
         description = "REQUIRED and must be true. This is the store's only act that destroys text: versions are not backed up anywhere else, and nothing can restore them afterwards."
@@ -336,11 +284,6 @@ pub struct SemanticSearchParams {
     #[serde(default)]
     #[schemars(description = "Phrase to hunt with, matched against each document's embedding.")]
     pub query: Option<String>,
-    #[serde(rename = "type", alias = "kind", default)]
-    #[schemars(
-        description = "Restrict to one document type (`memory`, `project`). Absent = every type that has vectors."
-    )]
-    pub doc_type: Option<String>,
     #[serde(default)]
     #[schemars(
         description = "Search the GRAVEYARD: documents that were deleted. Never merged with live hits — it is a different index. Returns keys and `deleted_at`, never bodies."
@@ -481,11 +424,6 @@ pub struct SearchParams {
     pub max_out_links: Option<i64>,
     #[serde(default)]
     #[schemars(
-        description = "`true` returns only rows named in some project's `preload` — the rows a session starts with."
-    )]
-    pub in_preload: Option<bool>,
-    #[serde(default)]
-    #[schemars(
         description = "Only rows at least this many days old (derived from `created`; ISO windows remain `created_after`/`created_before`)."
     )]
     pub min_age_days: Option<u32>,
@@ -608,9 +546,6 @@ pub struct HistoryParams {
     )]
     #[serde(default)]
     pub key: Option<String>,
-    #[serde(default, rename = "type", alias = "kind")]
-    #[schemars(description = "Document kind: `memory` (default) or `project`.")]
-    pub doc_type: Option<String>,
     #[schemars(
         description = "Index mode only (`key` omitted): return just the keys whose memory is GONE — history that is now the only copy of its content."
     )]
@@ -672,7 +607,7 @@ pub struct RenameParams {
     )]
     pub key: String,
     #[schemars(
-        description = "The new key (slug). The rename refuses a key that already exists, and never merges. Links and project preloads follow the row in one transaction; versions stay addressed under the old key."
+        description = "The new key (slug). The rename refuses a key that already exists, and never merges. Links follow the row in one transaction; versions stay addressed under the old key."
     )]
     pub new_key: String,
 }
@@ -1106,143 +1041,6 @@ pub struct TagsMergeParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ProjectKeyParams {
-    #[schemars(description = "Project key — a plain slug (`prj:`/`prj-` accepted and stripped).")]
-    pub key: String,
-    #[serde(default)]
-    #[schemars(
-        description = "How much of each `preload` memory's BODY to carry: `none` (default — keys and titles only, a reading list), `snippet` (first ~280 chars), `full` (whole body). Order is preserved; a key that resolves to nothing is shown with a null title, not dropped."
-    )]
-    pub hydrate: Option<String>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectUpsertParams {
-    #[serde(default)]
-    #[schemars(description = "Stable slug — a plain name; reuse replaces that project.")]
-    pub key: Option<String>,
-    #[serde(default)]
-    #[schemars(description = "One sharp line. Omit to keep the stored one; never empty.")]
-    pub title: Option<String>,
-    #[serde(default)]
-    #[schemars(description = "What this is for. One line.")]
-    pub goal: Option<String>,
-    #[serde(default)]
-    #[schemars(description = "Mutable current-state prose: where it stands, what's next.")]
-    pub state: Option<String>,
-    #[serde(default)]
-    #[schemars(
-        description = "todo | active | paused | done | aborted. Omit to keep the stored status (a fresh project is `todo`); never empty."
-    )]
-    pub status: Option<String>,
-    #[serde(default)]
-    #[schemars(
-        description = "Whose it is: a set of names, e.g. [\"Cline\",\"James\"]. Free text; empty = unassigned."
-    )]
-    pub owner: Option<Vec<String>>,
-    #[serde(default)]
-    #[schemars(
-        description = "Aspects of the subject, e.g. continuity, storage. Omit to keep them; `[]` clears them."
-    )]
-    pub tags: Option<Vec<String>>,
-    #[serde(default)]
-    #[schemars(
-        description = "ORDERED memory keys to load to work in here; replaces the previous list. May name memories this project did not author."
-    )]
-    pub preload: Option<Vec<String>>,
-    #[serde(default)]
-    #[schemars(
-        description = "When the work started, ISO `YYYY-MM-DD`. Leave it out and it is stamped the moment the project stops being `todo` (a `todo` project has not started); it is never cleared. State one to backfill a late entry."
-    )]
-    pub start_date: Option<String>,
-    #[serde(default)]
-    #[schemars(
-        description = "When it ended, ISO `YYYY-MM-DD` — only with status done|aborted (both END a project; `status` says how, this says when). Stamped when omitted, cleared if reopened."
-    )]
-    pub end_date: Option<String>,
-    #[serde(default)]
-    #[schemars(
-        description = "Why this change — recorded on the version snapshot this write creates."
-    )]
-    pub version_note: Option<String>,
-}
-
-impl ProjectUpsertParams {
-    pub(super) fn into_patch(self) -> project::Patch {
-        project::Patch {
-            key: self.key,
-            title: self.title,
-            goal: self.goal,
-            state: self.state,
-            status: self.status,
-            owner: self.owner,
-            tags: self.tags,
-            preload: self.preload,
-            start_date: self.start_date,
-            end_date: self.end_date,
-            acted_by: None,
-            version_note: self.version_note,
-        }
-    }
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectListParams {
-    #[serde(default)]
-    #[schemars(description = "Only this status.")]
-    pub status: Option<String>,
-    #[serde(default)]
-    #[schemars(description = "Tag filter; a project must carry EVERY listed tag.")]
-    pub tags: Vec<String>,
-    #[serde(default)]
-    #[schemars(
-        description = "Owner filter; a project must list EVERY given name (case-insensitive)."
-    )]
-    pub owner: Vec<String>,
-    #[serde(default)]
-    #[schemars(
-        description = "Literal/regex pattern over `key`/`title`/`goal`/`state`. Blank = no lexical leg."
-    )]
-    pub pattern: Option<String>,
-    #[serde(default)]
-    #[schemars(description = "How `pattern` is read: `literal` (substring, default) or `regex`.")]
-    pub mode: Option<MatchModeParam>,
-    #[serde(default, alias = "q")]
-    #[schemars(
-        description = "Semantic query over project documents (`title` + `goal` + `state`); ranked by meaning, closest first. Intersects with the other filters."
-    )]
-    pub query: Option<String>,
-    #[serde(default)]
-    #[schemars(description = "Most semantic project hits to rank (default = configured k).")]
-    pub k: Option<usize>,
-    #[serde(default)]
-    #[schemars(description = "Cosine-distance ceiling for the semantic query.")]
-    pub max_distance: Option<f32>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectHistoryParams {
-    #[serde(default)]
-    #[schemars(
-        description = "Project key. Omit for the index of every project key holding versions, with `orphan` marking deleted projects."
-    )]
-    pub key: Option<String>,
-    #[serde(default)]
-    #[schemars(description = "Read version N of `key` instead of listing versions.")]
-    pub version: Option<i64>,
-    #[serde(default)]
-    #[schemars(description = "Index mode only: list only orphaned projects whose row is gone.")]
-    pub orphans_only: bool,
-    #[serde(default)]
-    #[schemars(description = "Most rows to return.")]
-    pub limit: Option<u32>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct ChannelSendParams {
     #[schemars(
         description = "The channel key, without the `#`: `general`, `changes`, `emergency`, `ops_team`."
@@ -1334,7 +1132,7 @@ pub struct GarbageParams {
     pub include_text_classes: Option<bool>,
     #[serde(default)]
     #[schemars(
-        description = "Also include rows normally excluded outright: in a project preload, 5+ votes, or 3+ inbound links. Default false."
+        description = "Also include rows normally excluded outright: 5+ votes or 3+ inbound links. Default false."
     )]
     pub include_protected: Option<bool>,
     #[serde(default)]

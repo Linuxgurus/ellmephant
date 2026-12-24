@@ -10,7 +10,7 @@ use crate::mcp::{
     DUPES_LIMIT, GET_NUDGE, HISTORY_LIMIT, MatchModeParam, MemoryServer, ReminisceParams,
     SERVER_NAME, SearchParams, SemanticSearchParams, instructions, json_ok, tool_catalog,
 };
-use crate::store::{self, encode, project, tags};
+use crate::store::{self, encode, tags};
 use crate::wire::links::{backlinks_to_wire_json, dangling_to_wire_json};
 use crate::wire::search::Field;
 use rusqlite::OptionalExtension;
@@ -307,63 +307,6 @@ fn memory_patch_json(bytes: &[u8]) -> Result<(store::Patch, Option<String>), Str
     ))
 }
 
-#[derive(serde::Deserialize)]
-struct ProjectJson {
-    key: Option<String>,
-    title: Option<String>,
-    goal: Option<String>,
-    state: Option<String>,
-    status: Option<String>,
-    owner: Option<Vec<String>>,
-    tags: Option<Vec<String>>,
-    preload: Option<Vec<String>>,
-    start_date: Option<String>,
-    end_date: Option<String>,
-    version_note: Option<String>,
-}
-
-impl ProjectJson {
-    fn into_patch(self) -> project::Patch {
-        project::Patch {
-            key: self.key,
-            title: self.title,
-            goal: self.goal,
-            state: self.state,
-            status: self.status,
-            owner: self.owner,
-            tags: self.tags,
-            preload: self.preload,
-            start_date: self.start_date,
-            end_date: self.end_date,
-            acted_by: None,
-            version_note: self.version_note,
-        }
-    }
-}
-
-fn project_patch_json(bytes: &[u8]) -> Result<project::Patch, String> {
-    let p: ProjectJson = serde_json::from_slice(bytes).map_err(|e| format!("bad JSON: {e}"))?;
-    Ok(p.into_patch())
-}
-
-fn project_patch_text(text: &str) -> Result<project::Patch, String> {
-    let fm = front_matter(text)?;
-    Ok(project::Patch {
-        key: fm.key,
-        title: fm.title,
-        goal: (!fm.body.is_empty()).then_some(fm.body),
-        tags: fm.tags,
-        state: None,
-        status: None,
-        owner: None,
-        preload: None,
-        start_date: None,
-        end_date: None,
-        acted_by: None,
-        version_note: None,
-    })
-}
-
 fn is_json_content(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
@@ -500,10 +443,6 @@ fn search_params(p: &Params) -> Result<SearchParams, String> {
         max_in_links: p.parse_as::<i64>("max_in_links")?,
         min_out_links: p.parse_as::<i64>("min_out_links")?,
         max_out_links: p.parse_as::<i64>("max_out_links")?,
-        in_preload: p
-            .maybe("in_preload")
-            .map(|v| bool_param(v, "in_preload"))
-            .transpose()?,
         min_age_days: p.parse_as::<u32>("min_age_days")?,
         title: p.maybe("title").map(ToString::to_string),
         status: p.maybe("status").map(ToString::to_string),

@@ -88,12 +88,12 @@ fn the_fixture_matrix_is_byte_identical() {
         &reader,
         &q(Some("zebra calculus"), None, false),
         r#"{"semantic":[{"key":"semantic-row","title":"semantic-row","chars":47,"via":"semantic","distance":1.0},{"key":"both-row","title":"both-row","chars":37,"via":"semantic","distance":1.0}],"lexical":[],"hits":[{"key":"semantic-row","title":"semantic-row","chars":47,"via":"semantic","distance":1.0},{"key":"both-row","title":"both-row","chars":37,"via":"semantic","distance":1.0}],"search":{"max_distance":null,"semantic_candidates":2,"lexical_candidates":0}}"#,
-        r#"{"cols":["key","via","title","tags","chars","distance","score","visits","times_useful","created","updated","versions","in_links","out_links","in_preload"],"hits":[
-["semantic-row","semantic","semantic-row",[],47,1.0,null,null,null,null,null,null,null,null,null],
-["both-row","semantic","both-row",[],37,1.0,null,null,null,null,null,null,null,null,null]
+        r#"{"cols":["key","via","title","tags","chars","distance","score","visits","times_useful","created","updated","versions","in_links","out_links"],"hits":[
+["semantic-row","semantic","semantic-row",[],47,1.0,null,null,null,null,null,null,null,null],
+["both-row","semantic","both-row",[],37,1.0,null,null,null,null,null,null,null,null]
 ],"semantic":[
-["semantic-row","semantic","semantic-row",[],47,1.0,null,null,null,null,null,null,null,null,null],
-["both-row","semantic","both-row",[],37,1.0,null,null,null,null,null,null,null,null,null]
+["semantic-row","semantic","semantic-row",[],47,1.0,null,null,null,null,null,null,null,null],
+["both-row","semantic","both-row",[],37,1.0,null,null,null,null,null,null,null,null]
 ],"lexical":[],"search":{"max_distance":null,"semantic_candidates":2,"lexical_candidates":0,"predicates":[]}}"#,
     );
     assert_pinned(
@@ -102,12 +102,12 @@ fn the_fixture_matrix_is_byte_identical() {
         &reader,
         &q(Some("alpha"), Some(0.0), false),
         r#"{"semantic":[],"lexical":[{"key":"both-row","title":"both-row","chars":37,"via":"lexical","score":-1e-6},{"key":"lexical-row","title":"lexical-row","chars":43,"via":"lexical","score":-1e-6}],"hits":[{"key":"both-row","title":"both-row","chars":37,"via":"lexical","score":-1e-6},{"key":"lexical-row","title":"lexical-row","chars":43,"via":"lexical","score":-1e-6}],"search":{"max_distance":0.0,"semantic_candidates":0,"lexical_candidates":2}}"#,
-        r#"{"cols":["key","via","title","tags","chars","distance","score","visits","times_useful","created","updated","versions","in_links","out_links","in_preload"],"hits":[
-["both-row","lexical","both-row",[],37,null,-1e-6,null,null,null,null,null,null,null,null],
-["lexical-row","lexical","lexical-row",[],43,null,-1e-6,null,null,null,null,null,null,null,null]
+        r#"{"cols":["key","via","title","tags","chars","distance","score","visits","times_useful","created","updated","versions","in_links","out_links"],"hits":[
+["both-row","lexical","both-row",[],37,null,-1e-6,null,null,null,null,null,null,null],
+["lexical-row","lexical","lexical-row",[],43,null,-1e-6,null,null,null,null,null,null,null]
 ],"semantic":[],"lexical":[
-["both-row","lexical","both-row",[],37,null,-1e-6,null,null,null,null,null,null,null,null],
-["lexical-row","lexical","lexical-row",[],43,null,-1e-6,null,null,null,null,null,null,null,null]
+["both-row","lexical","both-row",[],37,null,-1e-6,null,null,null,null,null,null,null],
+["lexical-row","lexical","lexical-row",[],43,null,-1e-6,null,null,null,null,null,null,null]
 ],"search":{"max_distance":0.0,"semantic_candidates":0,"lexical_candidates":2,"predicates":[]}}"#,
     );
     assert_pinned(
@@ -116,16 +116,16 @@ fn the_fixture_matrix_is_byte_identical() {
         &reader,
         &q(Some("alpha shared marker"), None, false),
         r#"{"semantic":[{"key":"both-row","title":"both-row","chars":37,"via":"both","distance":0.34534636,"score":-3e-6},{"key":"semantic-row","title":"semantic-row","chars":47,"via":"semantic","distance":0.7817821}],"lexical":[{"key":"both-row","title":"both-row","chars":37,"via":"both","score":-3e-6},{"key":"lexical-row","title":"lexical-row","chars":43,"via":"lexical","score":-3e-6}],"hits":[{"key":"both-row","title":"both-row","chars":37,"via":"both","distance":0.34534636,"score":-3e-6},{"key":"semantic-row","title":"semantic-row","chars":47,"via":"semantic","distance":0.7817821},{"key":"lexical-row","title":"lexical-row","chars":43,"via":"lexical","score":-3e-6}],"search":{"max_distance":null,"semantic_candidates":2,"lexical_candidates":2}}"#,
-        r#"{"cols":["key","via","title","tags","chars","distance","score","visits","times_useful","created","updated","versions","in_links","out_links","in_preload"],"hits":[
-["both-row","both","both-row",[],37,0.3453,-3e-6,null,null,null,null,null,null,null,null],
-["semantic-row","semantic","semantic-row",[],47,0.7818,null,null,null,null,null,null,null,null,null],
-["lexical-row","lexical","lexical-row",[],43,null,-3e-6,null,null,null,null,null,null,null,null]
+        r#"{"cols":["key","via","title","tags","chars","distance","score","visits","times_useful","created","updated","versions","in_links","out_links"],"hits":[
+["both-row","both","both-row",[],37,0.3453,-3e-6,null,null,null,null,null,null,null],
+["semantic-row","semantic","semantic-row",[],47,0.7818,null,null,null,null,null,null,null,null],
+["lexical-row","lexical","lexical-row",[],43,null,-3e-6,null,null,null,null,null,null,null]
 ],"semantic":[
-["both-row","both","both-row",[],37,0.3453,-3e-6,null,null,null,null,null,null,null,null],
-["semantic-row","semantic","semantic-row",[],47,0.7818,null,null,null,null,null,null,null,null,null]
+["both-row","both","both-row",[],37,0.3453,-3e-6,null,null,null,null,null,null,null],
+["semantic-row","semantic","semantic-row",[],47,0.7818,null,null,null,null,null,null,null,null]
 ],"lexical":[
-["both-row","both","both-row",[],37,null,-3e-6,null,null,null,null,null,null,null,null],
-["lexical-row","lexical","lexical-row",[],43,null,-3e-6,null,null,null,null,null,null,null,null]
+["both-row","both","both-row",[],37,null,-3e-6,null,null,null,null,null,null,null],
+["lexical-row","lexical","lexical-row",[],43,null,-3e-6,null,null,null,null,null,null,null]
 ],"search":{"max_distance":null,"semantic_candidates":2,"lexical_candidates":2,"predicates":[]}}"#,
     );
     assert_pinned(
@@ -134,7 +134,7 @@ fn the_fixture_matrix_is_byte_identical() {
         &reader,
         &q(Some("no such words"), Some(0.0), false),
         r#"{"semantic":[],"lexical":[],"hits":[],"search":{"max_distance":0.0,"semantic_candidates":0,"lexical_candidates":0}}"#,
-        r#"{"cols":["key","via","title","tags","chars","distance","score","visits","times_useful","created","updated","versions","in_links","out_links","in_preload"],"hits":[],"semantic":[],"lexical":[],"search":{"max_distance":0.0,"semantic_candidates":0,"lexical_candidates":0,"predicates":[]}}"#,
+        r#"{"cols":["key","via","title","tags","chars","distance","score","visits","times_useful","created","updated","versions","in_links","out_links"],"hits":[],"semantic":[],"lexical":[],"search":{"max_distance":0.0,"semantic_candidates":0,"lexical_candidates":0,"predicates":[]}}"#,
     );
     assert_pinned(
         &conn,
@@ -142,10 +142,10 @@ fn the_fixture_matrix_is_byte_identical() {
         &reader,
         &q(None, None, false),
         r#"{"hits":[{"key":"both-row","title":"both-row","chars":37,"via":"listing"},{"key":"lexical-row","title":"lexical-row","chars":43,"via":"listing"},{"key":"semantic-row","title":"semantic-row","chars":47,"via":"listing"}],"search":{"max_distance":null,"semantic_candidates":0,"lexical_candidates":0}}"#,
-        r#"{"cols":["key","via","title","tags","chars","distance","score","visits","times_useful","created","updated","versions","in_links","out_links","in_preload"],"hits":[
-["both-row","listing","both-row",[],37,null,null,null,null,null,null,null,null,null,null],
-["lexical-row","listing","lexical-row",[],43,null,null,null,null,null,null,null,null,null,null],
-["semantic-row","listing","semantic-row",[],47,null,null,null,null,null,null,null,null,null,null]
+        r#"{"cols":["key","via","title","tags","chars","distance","score","visits","times_useful","created","updated","versions","in_links","out_links"],"hits":[
+["both-row","listing","both-row",[],37,null,null,null,null,null,null,null,null,null],
+["lexical-row","listing","lexical-row",[],43,null,null,null,null,null,null,null,null,null],
+["semantic-row","listing","semantic-row",[],47,null,null,null,null,null,null,null,null,null]
 ],"search":{"max_distance":null,"semantic_candidates":0,"lexical_candidates":0,"predicates":[]}}"#,
     );
 }

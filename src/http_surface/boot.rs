@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::project_memory::{self, ProjectDoc};
 
 impl BootView {
     fn read(paths: &Paths, reader: &crate::store::audience::Reader) -> Self {
@@ -46,7 +47,7 @@ impl BootView {
             note,
             tag,
             self_set,
-            projects: project::open(conn)?,
+            projects: project_memory::list_open(conn, reader)?,
             state: Some(state_line(conn)?),
             unreadable: None,
         })
@@ -86,14 +87,14 @@ pub(super) struct BootView {
     note: Option<(String, String, String)>,
     tag: String,
     self_set: Vec<(String, String)>,
-    projects: Vec<(String, String, String)>,
+    projects: Vec<ProjectDoc>,
     state: Option<String>,
     unreadable: Option<String>,
 }
 
 pub(super) fn state_line(conn: &rusqlite::Connection) -> crate::error::Result<String> {
     let memories: i64 = conn.query_row("SELECT count(*) FROM memory", [], |r| r.get(0))?;
-    let projects = project::count(conn)?;
+    let projects = project_memory::count(conn)?;
     let schema = db::migrate::version(conn)?;
     let latest = db::migrate::latest();
     let queue = encode::counts(conn)?;
@@ -221,13 +222,15 @@ fn self_set_section(view: &BootView) -> String {
 
 fn open_work_section(view: &BootView) -> String {
     let mut out = format!(
-        "\n## 3. OPEN WORK — {} projects still running; state, goal and `preload`: GET /project/{{key}}\n",
+        "\n## 3. OPEN WORK — {} project-tagged memories still running; read one with GET /memory/{{key}}\n",
         view.projects.len()
     );
-    for (key, status, goal) in &view.projects {
+    for doc in &view.projects {
         out.push_str(&format!(
-            "  {status:<7} {key:<20} {}\n",
-            clip(goal, PROJECT_GOAL_CHARS)
+            "  {:<7} {:<20} {}\n",
+            doc.status,
+            doc.key,
+            clip(&doc.goal, PROJECT_GOAL_CHARS)
         ));
     }
     out
@@ -235,8 +238,8 @@ fn open_work_section(view: &BootView) -> String {
 
 const STYLE_SECTION: &str = "\n## 4. STYLE — how to work here (the full standing text rides ?tools=true)\n\
      \x20 smart-caveman: big words in, small words out. Upvote any memory that shaped your task.\n\
-     \x20 A project is an activity over time; a memory JOINS one by carrying the `prj:<key>` tag and\n\
-     \x20 POINTS at one with `[[prj:key]]`. Keys are plain names, and the tool descriptions are the spec.\n";
+     \x20 A project is an ordinary memory carrying the `project` tag; member memories carry `prj:<key>`.\n\
+     \x20 Links are ordinary `[[key]]` memory links, and the tool descriptions are the spec.\n";
 
 fn tools_section(tools: Option<&[BootTool]>) -> String {
     match tools {
@@ -409,7 +412,6 @@ pub(super) fn boot_json(view: &BootView, tools: Option<&[BootTool]>) -> serde_js
                 { "call": "GET /memory/{key}?format=json", "for": "one memory whole, by key" },
                 { "call": "GET /search?q=…&format=json", "for": "hunt by meaning; &tags=todo for what I meant to do next" },
                 { "call": "GET /search?format=json&tags=cline-self", "for": "every key of the resident self set" },
-                { "call": "GET /projects?format=json", "for": "all projects; ?status=active to narrow" },
                 { "call": "POST /memory", "for": "write: a JSON body of `memory_upsert`'s args" },
                 { "call": "GET /bootstrap?tools=true", "for": "the full tool catalogue with every argument (≈15KB)" }
             ],
@@ -430,9 +432,9 @@ pub(super) fn boot_json(view: &BootView, tools: Option<&[BootTool]>) -> serde_js
                 "key": key, "title": clip(title, INDEX_TITLE_CHARS),
             })).collect::<Vec<_>>(),
         },
-        "openProjects": view.projects.iter().map(|(key, status, goal)| serde_json::json!({
-            "key": key, "status": status, "goal": clip(goal, PROJECT_GOAL_CHARS),
-            "call": format!("GET /project/{key}?hydrate=full"),
+        "openProjects": view.projects.iter().map(|doc| serde_json::json!({
+            "key": doc.key, "status": doc.status, "goal": clip(&doc.goal, PROJECT_GOAL_CHARS),
+            "call": format!("GET /memory/{}", doc.key),
         })).collect::<Vec<_>>(),
     });
     if let Some(tools) = tools {

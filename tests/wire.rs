@@ -9,7 +9,6 @@ use ellmephant::store::garbage::{
     self, Components, Evidence, Report as GarbageReport, Row as GarbageRow,
 };
 use ellmephant::store::links::{Audit, Backlink, DanglingEdge, Kind};
-use ellmephant::store::project::{Project, Ref, View};
 use ellmephant::wire::search::{Field, Fields};
 
 fn scope_info() -> ReportScope {
@@ -151,67 +150,6 @@ fn links_envelopes_keep_field_order_and_omit_withheld() {
 }
 
 #[test]
-fn project_envelopes_keep_field_order_and_optional_bodies() {
-    let list = ellmephant::wire::project::list_to_wire_json(&[]).unwrap();
-    assert_eq!(
-        list,
-        concat!(
-            r#"{"cols":["key","status","owner","tags","title","goal","start_date","#,
-            r#""end_date"],"projects":[]}"#
-        )
-    );
-
-    let project = Project {
-        key: "p".into(),
-        title: "P".into(),
-        ..Default::default()
-    };
-    let view = View {
-        project: project.clone(),
-        preload: vec![Ref {
-            key: "a".into(),
-            title: Some("A".into()),
-            body: None,
-        }],
-    };
-    let wire = ellmephant::wire::project::view_to_wire_json(&view).unwrap();
-    assert_eq!(
-        wire,
-        format!(
-            concat!(
-                r#"{{"project":{},"preload":{{"cols":["key","title"],"rows":["#,
-                "\n",
-                r#"["a","A"]"#,
-                "\n",
-                r#"]}}}}"#
-            ),
-            serde_json::to_string(&project).unwrap()
-        )
-    );
-    assert!(!wire.contains("bodies"), "{wire}");
-
-    let view = View {
-        project,
-        preload: vec![Ref {
-            key: "a".into(),
-            title: Some("A".into()),
-            body: Some("alpha".into()),
-        }],
-    };
-    let wire = ellmephant::wire::project::view_to_wire_json(&view).unwrap();
-    assert!(
-        wire.ends_with(concat!(
-            r#","bodies":{"cols":["key","body"],"rows":["#,
-            "\n",
-            r#"["a","alpha"]"#,
-            "\n",
-            r#"]}}"#
-        )),
-        "{wire}"
-    );
-}
-
-#[test]
 fn dupes_envelopes_keep_field_order() {
     let plan = MergePlan::default();
     assert_eq!(
@@ -349,19 +287,6 @@ fn identifier_quotes_are_escaped_in_links_projects_and_dupes() {
         serde_json::from_str(&ellmephant::wire::links::backlinks_to_wire_json(&rows).unwrap())
             .expect("valid json");
     assert_eq!(value["backlinks"][0][0], serde_json::json!(weird));
-
-    let projects = vec![Project {
-        key: weird.into(),
-        title: weird.into(),
-        goal: weird.into(),
-        ..Default::default()
-    }];
-    let value: serde_json::Value =
-        serde_json::from_str(&ellmephant::wire::project::list_to_wire_json(&projects).unwrap())
-            .expect("valid json");
-    assert_eq!(value["projects"][0][0], serde_json::json!(weird));
-    assert_eq!(value["projects"][0][4], serde_json::json!(weird));
-    assert_eq!(value["projects"][0][5], serde_json::json!(weird));
 
     let pairs = vec![DupePair {
         key_a: weird.into(),

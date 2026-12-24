@@ -576,8 +576,6 @@ pub(super) struct VersionSummary {
     pub(super) bytes: i64,
     pub(super) bytes_total: i64,
     pub(super) orphans: i64,
-    pub(super) project_versions: i64,
-    pub(super) project_version_bytes: i64,
     pub(super) fts_rows: i64,
     pub(super) fts_bytes: i64,
 }
@@ -604,12 +602,6 @@ pub(super) fn version_summary(conn: &Connection, sides: &Sides) -> Result<Versio
         [],
         |r| r.get(0),
     )?;
-    let (project_versions, project_version_bytes) = conn.query_row(
-        "SELECT count(*), COALESCE(sum(length(content)), 0) FROM memory_version \
-          WHERE type = 'project'",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
     let (fts_rows, fts_bytes) = crate::store::version::fts_count(conn)?;
     Ok(VersionSummary {
         count,
@@ -617,8 +609,6 @@ pub(super) fn version_summary(conn: &Connection, sides: &Sides) -> Result<Versio
         bytes,
         bytes_total,
         orphans,
-        project_versions,
-        project_version_bytes,
         fts_rows,
         fts_bytes,
     })

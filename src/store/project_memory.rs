@@ -156,3 +156,15 @@ pub fn list_open(conn: &Connection, reader: &Reader) -> Result<Vec<ProjectDoc>> 
     }
     Ok(out)
 }
+
+pub fn count(conn: &Connection) -> Result<i64> {
+    let mut stmt = conn.prepare("SELECT tags FROM memory")?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    let mut n = 0i64;
+    for row in rows {
+        if tags::decode(&row?).iter().any(|t| t == PROJECT_TAG) {
+            n += 1;
+        }
+    }
+    Ok(n)
+}

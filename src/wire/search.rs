@@ -40,16 +40,12 @@ pub enum Field {
     Versions,
     #[schemars(description = "Number of distinct memories that link TO this row.")]
     InLinks,
-    #[schemars(
-        description = "Number of distinct MEMORY targets this row links to. A `[[prj:…]]` link is a project edge and is not counted — the same memory-only rule as `in_links`."
-    )]
+    #[schemars(description = "Number of distinct memory targets this row links to.")]
     OutLinks,
-    #[schemars(description = "Whether a project preloads this row.")]
-    InPreload,
 }
 
 impl Field {
-    pub const ALL: [Field; 15] = [
+    pub const ALL: [Field; 14] = [
         Field::Key,
         Field::Via,
         Field::Title,
@@ -64,7 +60,6 @@ impl Field {
         Field::Versions,
         Field::InLinks,
         Field::OutLinks,
-        Field::InPreload,
     ];
 
     pub fn name(self) -> &'static str {
@@ -83,7 +78,6 @@ impl Field {
             Field::Versions => "versions",
             Field::InLinks => "in_links",
             Field::OutLinks => "out_links",
-            Field::InPreload => "in_preload",
         }
     }
 
@@ -97,7 +91,6 @@ impl Field {
                 | Field::Versions
                 | Field::InLinks
                 | Field::OutLinks
-                | Field::InPreload
         )
     }
 
@@ -152,7 +145,6 @@ impl Fields {
             Field::Versions => serde_json::json!(h.usage.as_ref().map(|u| u.versions)),
             Field::InLinks => serde_json::json!(h.usage.as_ref().map(|u| u.in_links)),
             Field::OutLinks => serde_json::json!(h.usage.as_ref().map(|u| u.out_links)),
-            Field::InPreload => serde_json::json!(h.usage.as_ref().map(|u| u.in_preload)),
         }
     }
 }

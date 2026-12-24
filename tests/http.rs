@@ -122,7 +122,6 @@ async fn health_json_carries_the_fields() {
         "vectors",
         "projection",
         "links",
-        "projects",
         "writer",
         "encode_pending",
         "encode_failed",
@@ -635,7 +634,6 @@ async fn reading_a_memory_counts_a_visit() {
         "/memory/counted/backlinks?format=json",
         "/search?q=counted&format=json",
         "/dupes?format=json",
-        "/projects?format=json",
     ] {
         let (status, _, _) = get(&app, uri).await;
         assert_eq!(status, StatusCode::OK, "{uri}");
@@ -1007,17 +1005,10 @@ async fn bootstrap_stays_inside_its_budget() {
     }
     for i in 0..13 {
         let body = format!(
-            r#"{{"key":"prj-{i:02}","title":"project {i}","status":"active","goal":"a goal line long enough to be clipped by the boot, as the real ones are"}}"#
+            "Key: prj-{i:02}\nTitle: project {i}\nTags: project,status:active\n---\n\n## Goal\na goal line long enough to be clipped by the boot, as the real ones are\n\n## State\n"
         );
-        let (status, response, _) = request(
-            &app,
-            Method::POST,
-            "/project",
-            Some("tok"),
-            Some("application/json"),
-            &body,
-        )
-        .await;
+        let (status, response, _) =
+            request(&app, Method::POST, "/memory", Some("tok"), None, &body).await;
         assert_eq!(status, StatusCode::OK, "project seed failed: {response}");
     }
 
@@ -1187,7 +1178,7 @@ async fn boot_text_renders_arguments_from_the_schema() {
         "{doc}"
     );
     assert!(
-        doc.contains("(\"key\"|\"via\"|\"title\"|\"tags\"|\"chars\"|\"distance\"|\"score\"|\"visits\"|\"times_useful\"|\"created\"|\"updated\"|\"versions\"|\"in_links\"|\"out_links\"|\"in_preload\")[]"),
+        doc.contains("(\"key\"|\"via\"|\"title\"|\"tags\"|\"chars\"|\"distance\"|\"score\"|\"visits\"|\"times_useful\"|\"created\"|\"updated\"|\"versions\"|\"in_links\"|\"out_links\")[]"),
         "{doc}"
     );
     assert!(doc.contains("key: string (required)"), "{doc}");
@@ -1253,16 +1244,10 @@ async fn the_two_doors_are_one_core() {
         json!({ "key": "beta", "title": "Beta", "body": "a different body", "tags": ["t"] }),
     )
     .await;
-    tool(
-        service.peer(),
-        "project_upsert",
-        json!({ "key": "proj", "title": "Project P", "status": "active", "tags": ["work"] }),
-    )
-    .await;
 
     settle(dir.path());
 
-    let cases: [(&str, &str, serde_json::Value); 6] = [
+    let cases: [(&str, &str, serde_json::Value); 4] = [
         ("/stats?format=json", "memory_stats", json!({})),
         (
             "/memory/alpha/backlinks?format=json",
@@ -1275,12 +1260,6 @@ async fn the_two_doors_are_one_core() {
             json!({ "query": "alpha", "k": 5, "fields": ["key", "title"] }),
         ),
         ("/dupes?format=json", "memory_dupes", json!({})),
-        ("/projects?format=json", "project_list", json!({})),
-        (
-            "/project/proj?format=json",
-            "project_get",
-            json!({ "key": "proj" }),
-        ),
     ];
     for (uri, name, args) in cases {
         let (status, http_body, _) = get(&app, uri).await;

@@ -191,31 +191,6 @@ pub const ROUTES: &[Route] = &[
         tool: "memory_reparse",
     },
     Route {
-        method: "POST",
-        path: "/project",
-        tool: "project_upsert",
-    },
-    Route {
-        method: "GET",
-        path: "/project/{key}",
-        tool: "project_get",
-    },
-    Route {
-        method: "GET",
-        path: "/projects",
-        tool: "project_list",
-    },
-    Route {
-        method: "DELETE",
-        path: "/project/{key}",
-        tool: "project_delete",
-    },
-    Route {
-        method: "GET",
-        path: "/project/{key}/history",
-        tool: "project_history",
-    },
-    Route {
         method: "GET",
         path: "/config",
         tool: "config_list",

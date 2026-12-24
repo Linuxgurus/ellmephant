@@ -36,12 +36,12 @@ wrappers over the same `Session`. This adds a door; it does not move one.
 | --- | --- | --- |
 | `GET /health` | read-only readiness + the writer witness | **implemented** |
 | `GET /bootstrap` | the boot payload in one read | **implemented** |
-| `GET /stats`, `GET /dupes`, `GET /projects` | the read surfaces | **implemented** |
+| `GET /stats`, `GET /dupes` | the read surfaces | **implemented** |
 | `GET /memory/{key}`, `GET /memory/{key}/backlinks` | one memory, body included | **implemented** |
 | `GET /search?q=&k=&tag=` | the query surface | **implemented** |
 | `GET /reminisce?query=&k=` | long-term search with a `long_term` section | **implemented** |
 | `POST /memory`, `DELETE /memory/{key}`, `POST /memory/{key}/merge` | writes | **implemented** |
-| `POST /memory/{key}/upvote`, `POST /project` | writes | **implemented** |
+| `POST /memory/{key}/upvote` | writes | **implemented** |
 | `POST /reembed` | QUEUES a re-embed (`{queued: N}`) and returns; the worker does the work | **implemented** |
 | `GET /api`, `GET /api/{group}` | the surface map for clients that cannot carry every schema | **implemented** |
 | `POST /memory/{key}/split`, `POST /memory/{key}/rebalance` | rewrite store verbs (split to hub / rebalance one fact between keys) | **implemented** |
@@ -187,9 +187,6 @@ becomes a compatibility shim for clients that speak it rather than a dependency 
 | `memory_garbage` | `GET /garbage` | **implemented** |
 | `memory_reembed` | `POST /reembed` | **implemented** — QUEUES (`{queued: N}`); the worker does the work |
 | `memory_reparse` | `POST /reparse` | **implemented** |
-| `project_upsert` | `POST /project` | **implemented** |
-| `project_get` | `GET /project/{key}` | **implemented** |
-| `project_list` | `GET /projects` | **implemented** |
 | `config_get` | `GET /config/{key}` | **implemented** |
 | `config_set` | `POST /config/{key}` | **implemented** |
 | `config_unset` | `DELETE /config/{key}` | **implemented** |
@@ -310,10 +307,9 @@ file can point at a URL and the agent's whole existence travels over HTTPS.
    because a fetch is evidence that needs no declaration: that is exactly the difference between `visits`
    and the *declared* `times_useful`. `GET /memory/{key}` therefore counts, and the two doors agree byte
    for byte. Everything else about a read stays pure; `/health` and `/bootstrap` write nothing at all.
-   And MCP's `project_get` does **not** count the bodies it hydrates, so nothing here does either: no
-   route counts a read MCP would not. There is no `POST /memory/{key}/visit` — it existed only to work
-   around the old rule, and once the rule went it would have been the one reachable route with no
-   counterpart on the other door.
+   No route counts a read MCP would not. There is no `POST /memory/{key}/visit` — it existed only to
+   work around the old rule, and once the rule went it would have been the one reachable route with
+   no counterpart on the other door.
 2. **Writes take the store lock; reads do not.** `Session` is one connection behind one mutex, so a read
    that needs it queues behind a writer. `/health` and `/bootstrap` therefore answer from a **second,
    read-only connection** (`SQLITE_OPEN_READ_ONLY`), never from `Session`. Slice 1 proved the pattern.
@@ -338,8 +334,6 @@ Reads — no auth, `?format=json` everywhere; pure except the `visits` counter:
 | GET | `/reminisce` | `reminisce` | `?query=&k=` |
 | GET | `/dupes` | `memory_dupes` | `?max_distance=&limit=` |
 | GET | `/garbage` | `memory_garbage` | `?limit=` |
-| GET | `/projects` | `project_list` | `?status=&pattern=&mode=&tag=` |
-| GET | `/project/{key}` | `project_get` | `?hydrate=none\|snippet\|full` |
 
 Writes — **auth-gated by design and OPEN today** (invariant 3; set `ELLMEPHANT_WRITE_TOKEN` to close them):
 
@@ -352,7 +346,6 @@ Writes — **auth-gated by design and OPEN today** (invariant 3; set `ELLMEPHANT
 | POST | `/memory/{key}/split` | `memory_split` | JSON `{"key","parts":[{"key","title","body","tags"?}]}` (`key` may be omitted and taken from the path) |
 | POST | `/memory/{key}/rebalance` | `memory_rebalance` | JSON `{"from","to","fact"}` (`from` may be omitted and taken from the path), or `?to=<key>&fact=<line>` |
 | DELETE | `/memory/{key}` | `memory_delete` | — |
-| POST | `/project` | `project_upsert` | JSON — a project patch is structured (owner / preload / tags) and front-matter has no grammar for it |
 | POST | `/reembed` | `memory_reembed` | — **last**: heaviest lock holder, and `/health` watches it |
 | POST | `/forget` | `forget` | JSON `{"information"}` — memory key or free text; proven pen |
 
@@ -475,7 +468,7 @@ HOW TO GET AT IT — this endpoint is the door, not a handshake. Four calls reac
   agent-drive                        Agent drives: what makes work interesting, …
   …
 
-## 3. OPEN WORK — 13 projects still running; state, goal and `preload`: GET /project/{key}
+## 3. OPEN WORK — 13 project-tagged memories still running; read one with GET /memory/{key}
   active  ellmephant           Own and grow the memory MCP: storage, search, projects, …
   …
 ```
@@ -494,7 +487,7 @@ and each card is MCP's with `method`/`path` where MCP had `name`:
   "state": "ready — 302 memories, 15 projects, schema v8, encode 0 pending, 0 failed (detail: /health)",
   "youResident": { "key": "stet-self", "title": "...", "body": "..." },
   "selfSet": { "tag": "cline-self", "keys": [ { "key": "...", "title": "..." } ] },
-  "openProjects": [ { "key": "...", "status": "active", "goal": "...", "call": "GET /project/{key}?hydrate=full" } ],
+  "openProjects": [ { "key": "...", "status": "active", "goal": "...", "call": "GET /memory/{key}" } ],
   "tools": [ { "method": "GET", "path": "/memory/{key}", "description": "...", "inputSchema": { }, "annotations": { } } ]
 }
 ```

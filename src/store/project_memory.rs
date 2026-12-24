@@ -134,7 +134,8 @@ pub fn list_open(conn: &Connection, reader: &Reader) -> Result<Vec<ProjectDoc>> 
     let scope = reader.scope();
     let rows = scope.rows(
         conn,
-        "SELECT key, title, tags, body FROM memory WHERE {pred} ORDER BY key",
+        "SELECT key, title, tags, body FROM memory \
+          WHERE {pred} AND (',' || tags || ',') LIKE '%,project,%' ORDER BY key",
         |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -155,4 +156,21 @@ pub fn list_open(conn: &Connection, reader: &Reader) -> Result<Vec<ProjectDoc>> 
         out.push(doc);
     }
     Ok(out)
+}
+
+pub fn count(conn: &Connection, reader: &Reader) -> Result<i64> {
+    let scope = reader.scope();
+    let rows = scope.rows(
+        conn,
+        "SELECT tags FROM memory \
+          WHERE {pred} AND (',' || tags || ',') LIKE '%,project,%'",
+        |r| r.get::<_, String>(0),
+    )?;
+    let mut n = 0i64;
+    for row in rows {
+        if tags::decode(&row).iter().any(|t| t == PROJECT_TAG) {
+            n += 1;
+        }
+    }
+    Ok(n)
 }

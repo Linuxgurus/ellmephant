@@ -650,198 +650,6 @@ async fn search_filters_round_trip() {
 }
 
 #[tokio::test]
-async fn projects_round_trip_over_the_transport() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = MemoryServer::new(session(dir.path())).with_identity("tester");
-
-    let (server_io, client_io) = tokio::io::duplex(64 * 1024);
-    let handle = tokio::spawn(async move {
-        server
-            .serve(server_io)
-            .await
-            .expect("serve")
-            .waiting()
-            .await
-            .expect("wait");
-    });
-    let client = ().serve(client_io).await.expect("client handshake");
-
-    let listed = client.list_tools(Default::default()).await.expect("list");
-    for name in ["project_upsert", "project_get", "project_list"] {
-        assert!(
-            listed.tools.iter().any(|t| t.name == name),
-            "{name} not advertised"
-        );
-    }
-
-    call(
-        &client,
-        "memory_upsert",
-        serde_json::json!({ "key": "boot-note", "title": "Read me first", "body": "boot" }),
-    )
-    .await;
-    let stored = call(
-        &client,
-        "project_upsert",
-        serde_json::json!({
-            "key": "chronos",
-            "title": "Chronos — the timing subsystem",
-            "goal": "Place my own intent into a future I won't occupy",
-            "state": "Design only",
-            "status": "active",
-            "owner": ["Cline", "James"],
-            "start_date": "2026-09-01",
-            "tags": ["continuity"],
-            "preload": ["boot-note"]
-        }),
-    )
-    .await;
-    assert!(!stored.is_error.unwrap_or(false), "{}", text(&stored));
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&text(&stored)).unwrap()["key"],
-        serde_json::json!("chronos"),
-        "the key comes back as a plain name"
-    );
-
-    let got = call(
-        &client,
-        "project_get",
-        serde_json::json!({ "key": "chronos" }),
-    )
-    .await;
-    let v: serde_json::Value = serde_json::from_str(&text(&got)).expect("json");
-    assert_eq!(v["project"]["status"], serde_json::json!("active"));
-    assert_eq!(
-        v["project"]["start_date"],
-        serde_json::json!("2026-09-01"),
-        "a backfilled start survives the wire"
-    );
-    assert_eq!(
-        v["project"]["end_date"],
-        serde_json::json!(""),
-        "a running project has no end"
-    );
-    assert_eq!(
-        v["project"]["owner"],
-        serde_json::json!(["Cline", "James"]),
-        "the owner set crosses the wire as an array, sorted"
-    );
-    assert_eq!(v["preload"]["rows"][0][0], serde_json::json!("boot-note"));
-    assert_eq!(
-        v["preload"]["rows"][0][1],
-        serde_json::json!("Read me first")
-    );
-    assert!(
-        v.get("contains").is_none(),
-        "membership is a tag now: there is no `contains` table on the wire"
-    );
-    assert!(
-        v.get("bodies").is_none(),
-        "hydration is opt-in: the default read carries no bodies"
-    );
-
-    let full = call(
-        &client,
-        "project_get",
-        serde_json::json!({ "key": "chronos", "hydrate": "full" }),
-    )
-    .await;
-    let v: serde_json::Value = serde_json::from_str(&text(&full)).expect("json");
-    assert_eq!(v["bodies"]["cols"], serde_json::json!(["key", "body"]));
-    assert_eq!(v["bodies"]["rows"][0][0], serde_json::json!("boot-note"));
-
-    let tagged = call(
-        &client,
-        "memory_upsert",
-        serde_json::json!({
-            "key": "chronos-design",
-            "title": "Chronos design v0",
-            "body": "bells + periods",
-            "tags": ["prj:chronos", "design"]
-        }),
-    )
-    .await;
-    assert!(!tagged.is_error.unwrap_or(false), "{}", text(&tagged));
-
-    let lean = call(&client, "memory_stats", serde_json::json!({})).await;
-    assert!(
-        !text(&lean).contains("all_tags"),
-        "the default digest carries no vocabulary: {}",
-        text(&lean)
-    );
-    let vocab = call(&client, "memory_stats", serde_json::json!({ "tags": true })).await;
-    let v: serde_json::Value = serde_json::from_str(&text(&vocab)).expect("json");
-    let all = v["all_tags"]
-        .as_array()
-        .expect("`tags: true` adds all_tags");
-    assert!(
-        all.iter().any(|t| t[0] == serde_json::json!("design")),
-        "the vocabulary lists the tags in use: {}",
-        text(&vocab)
-    );
-
-    let members = call(
-        &client,
-        "memory_search",
-        serde_json::json!({ "tags": ["prj:chronos", "design"] }),
-    )
-    .await;
-    let found: serde_json::Value = serde_json::from_str(&text(&members)).expect("json");
-    assert_eq!(
-        found["hits"][0][0],
-        serde_json::json!("chronos-design"),
-        "the project tag, intersected with a topic tag, finds its members"
-    );
-
-    call(
-        &client,
-        "project_upsert",
-        serde_json::json!({ "key": "sessions", "title": "Sessions" }),
-    )
-    .await;
-    let both = call(
-        &client,
-        "memory_upsert",
-        serde_json::json!({
-            "key": "chronos-design",
-            "title": "Chronos design v0",
-            "body": "bells + periods",
-            "tags": ["prj:chronos", "prj:sessions", "design"]
-        }),
-    )
-    .await;
-    assert!(
-        !both.is_error.unwrap_or(false),
-        "two project tags are fine — nothing enforces one home: {}",
-        text(&both)
-    );
-
-    let all = call(&client, "project_list", serde_json::json!({})).await;
-    let v: serde_json::Value = serde_json::from_str(&text(&all)).expect("json");
-    assert_eq!(v["projects"].as_array().unwrap().len(), 2);
-    let active = call(
-        &client,
-        "project_list",
-        serde_json::json!({ "status": "active", "pattern": "timing" }),
-    )
-    .await;
-    let v: serde_json::Value = serde_json::from_str(&text(&active)).expect("json");
-    assert_eq!(v["projects"].as_array().unwrap().len(), 1);
-    assert_eq!(v["projects"][0][0], serde_json::json!("chronos"));
-
-    let missing = call(&client, "project_get", serde_json::json!({ "key": "nope" })).await;
-    assert_eq!(missing.is_error, Some(true));
-    assert!(
-        text(&missing).contains("no such project"),
-        "{}",
-        text(&missing)
-    );
-
-    client.cancel().await.expect("cancel");
-    handle.await.expect("join");
-}
-
-#[tokio::test]
 async fn upsert_patches_one_field_over_the_transport() {
     let dir = tempfile::tempdir().unwrap();
     let server = MemoryServer::new(session(dir.path())).with_identity("tester");
@@ -972,42 +780,6 @@ async fn upsert_patches_one_field_over_the_transport() {
     )
     .await;
     assert!(bad.is_error.unwrap_or(false), "{}", text(&bad));
-
-    let made = call(
-        &client,
-        "project_upsert",
-        serde_json::json!({ "key": "chronos", "title": "Chronos", "status": "active" }),
-    )
-    .await;
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&text(&made)).expect("json")["status"],
-        serde_json::json!("created"),
-        "a new key reports itself: this is what makes a mistyped key LOUD instead of a duplicate"
-    );
-    let set = call(
-        &client,
-        "project_upsert",
-        serde_json::json!({ "key": "chronos", "state": "Design only" }),
-    )
-    .await;
-    assert!(!set.is_error.unwrap_or(false), "{}", text(&set));
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&text(&set)).expect("json")["status"],
-        serde_json::json!("updated")
-    );
-    let got = call(
-        &client,
-        "project_get",
-        serde_json::json!({ "key": "chronos" }),
-    )
-    .await;
-    let g: serde_json::Value = serde_json::from_str(&text(&got)).expect("json");
-    assert_eq!(g["project"]["state"], serde_json::json!("Design only"));
-    assert_eq!(
-        g["project"]["status"],
-        serde_json::json!("active"),
-        "an omitted status keeps its stored value"
-    );
 
     client.cancel().await.expect("cancel");
     handle.await.expect("join");
@@ -1140,12 +912,11 @@ async fn dupes_and_reembed_round_trip_over_the_transport() {
 }
 
 #[tokio::test]
-async fn semantic_search_honours_the_kind_parameter() {
+async fn semantic_search_searches_memories_without_a_kind_parameter() {
     let dir = tempfile::tempdir().unwrap();
     let server = MemoryServer::new(session(dir.path())).with_identity("tester");
-
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);
-    tokio::spawn(async move {
+    let handle = tokio::spawn(async move {
         server
             .serve(server_io)
             .await
@@ -1165,28 +936,10 @@ async fn semantic_search_honours_the_kind_parameter() {
     assert!(!m.is_error.unwrap_or(false), "{}", text(&m));
     settle(dir.path());
 
-    let projects = call(
-        &client,
-        "semantic_search",
-        serde_json::json!({ "query": "velero", "type": "project", "k": 10, "fields": ["key"] }),
-    )
-    .await;
-    assert_eq!(
-        projects.is_error,
-        Some(true),
-        "a kind with no vectors must be refused, not silently widened: {}",
-        text(&projects)
-    );
-    assert!(
-        text(&projects).contains("project"),
-        "and the refusal must name the kind: {}",
-        text(&projects)
-    );
-
     let memories = call(
         &client,
         "semantic_search",
-        serde_json::json!({ "query": "velero", "type": "memory", "k": 10, "fields": ["key"] }),
+        serde_json::json!({ "query": "velero", "k": 10, "fields": ["key"] }),
     )
     .await;
     assert!(!memories.is_error.unwrap_or(false), "{}", text(&memories));
@@ -1199,10 +952,13 @@ async fn semantic_search_honours_the_kind_parameter() {
     let alias = call(
         &client,
         "semantic_search",
-        serde_json::json!({ "query": "velero", "kind": "project", "k": 10, "fields": ["key"] }),
+        serde_json::json!({ "query": "velero", "k": 10 }),
     )
     .await;
-    assert_eq!(alias.is_error, Some(true), "`kind` is an alias of `type`");
+    assert!(!alias.is_error.unwrap_or(false), "{}", text(&alias));
+
+    client.cancel().await.expect("cancel");
+    handle.await.expect("join");
 }
 
 #[tokio::test]

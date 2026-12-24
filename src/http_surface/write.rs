@@ -186,17 +186,12 @@ pub async fn history_search(
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(10)
         .clamp(1, 200);
-    let kind = match params.get("type").map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => crate::store::links::Kind::parse(raw)
-            .ok_or_else(|| ApiError::bad(true, format!("unknown document type `{raw}`")))?,
-        None => crate::store::links::Kind::Memory,
-    };
     let scope = authorize(&state, &headers, true)?;
     proven_pen(&caller, true)?;
     let reader = reader_from(&caller);
     match server
         .with_read("memory_history_search", reader, move |s| {
-            Ok((s.history_search_of(kind, &phrase, limit)?, s.scope_info()?))
+            Ok((s.history_search(&phrase, limit)?, s.scope_info()?))
         })
         .await
     {
@@ -258,13 +253,6 @@ pub async fn history_erase(
         .parse_as::<usize>("keep")
         .map_err(|e| ApiError::bad(true, e))?;
     let ask_confirm = matches!(params.get("confirm"), Some("true") | Some("1"));
-    let doc_type = match params.get("type").map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => Some(
-            crate::store::links::Kind::parse(raw)
-                .ok_or_else(|| ApiError::bad(true, format!("unknown document type `{raw}`")))?,
-        ),
-        None => None,
-    };
     let json = true;
     let scope = authorize(&state, &headers, json)?;
     if !ask_confirm {
@@ -277,12 +265,8 @@ pub async fn history_erase(
     match (ask_key, ask_orphans, ask_keep) {
         (Some(key), false, None) => {
             let lookup = crate::names::Key::new(&key).map_err(|e| ApiError::store(json, e))?;
-            let kind = doc_type;
             match server
-                .with_store("memory_history_erase", move |s| match kind {
-                    Some(kind) => s.erase_history_of(kind, &lookup),
-                    None => s.erase_history_any(&lookup),
-                })
+                .with_store("memory_history_erase", move |s| s.erase_history(&lookup))
                 .await
             {
                 Ok(n) => {
@@ -307,10 +291,7 @@ pub async fn history_erase(
             }
         }
         (None, true, None) => match server
-            .with_store("memory_history_erase", move |s| match doc_type {
-                Some(kind) => s.erase_orphan_history_of(kind),
-                None => s.erase_orphan_history(),
-            })
+            .with_store("memory_history_erase", move |s| s.erase_orphan_history())
             .await
         {
             Ok((keys, versions)) => {
@@ -979,14 +960,12 @@ pub async fn reembed(
                     report,
                     |report| {
                         json_ok(serde_json::json!({
-                                        "status": "queued",
-                                        "queued": report.queued,
-                                        "projects": report.projects,
-                        "projects_queued": report.projects,
-                                        "dim": report.dim,
-                                        "rebuilt": report.rebuilt,
-                                        "model": report.model,
-                                    }))
+                            "status": "queued",
+                            "queued": report.queued,
+                            "dim": report.dim,
+                            "rebuilt": report.rebuilt,
+                            "model": report.model,
+                        }))
                     },
                     |report| {
                         format!(
@@ -997,106 +976,6 @@ pub async fn reembed(
                 ),
             )
         }
-        Err(e) => Err(ApiError::store(json, e)),
-    }
-}
-
-pub async fn project_upsert(
-    State(state): State<HttpState>,
-    server: Server,
-    caller: crate::identity::Caller,
-    RawQuery(raw): RawQuery,
-    headers: HeaderMap,
-    body: Body,
-) -> ApiResult<Response> {
-    let json = Params::parse(raw.as_deref()).json();
-    let scope = authorize(&state, &headers, json)?;
-    let bytes = match body_bytes(body).await {
-        Ok(b) => b,
-        Err(e) => return Err(ApiError::bad(json, e)),
-    };
-    let patch = if is_json_content(&headers) {
-        project_patch_json(&bytes)
-    } else {
-        project_patch_text(&String::from_utf8_lossy(&bytes))
-    };
-    let patch = match patch {
-        Ok(p) => p,
-        Err(e) => return Err(ApiError::bad(json, e)),
-    };
-    let proven = match caller.pen() {
-        Ok(name) => name.clone(),
-        Err(r) => return Err(refusal_response(json, r, StatusCode::UNAUTHORIZED)),
-    };
-    match server
-        .with_store("project_upsert", move |s| {
-            crate::ops::project_upsert(s, &proven, &patch)
-        })
-        .await
-    {
-        Ok(out) => {
-            tracing::info!(area = scope.area, key = %out.key, "project stored over http");
-            present(
-                StatusCode::OK,
-                json,
-                &report(
-                    out,
-                    |out| {
-                        json_ok(serde_json::json!({
-                            "status": if out.created { "created" } else { "updated" },
-                            "key": out.key,
-                        }))
-                    },
-                    |out| {
-                        format!(
-                            "stored project {} ({})",
-                            out.key,
-                            if out.created { "created" } else { "updated" }
-                        )
-                    },
-                ),
-            )
-        }
-        Err(e) => Err(ApiError::store(json, e)),
-    }
-}
-
-pub async fn project_delete(
-    State(state): State<HttpState>,
-    server: Server,
-    caller: crate::identity::Caller,
-    Path(key): Path<String>,
-    RawQuery(raw): RawQuery,
-    headers: HeaderMap,
-) -> ApiResult<Response> {
-    let json = Params::parse(raw.as_deref()).json();
-    let scope = authorize(&state, &headers, json)?;
-    let pen = proven_pen(&caller, json)?;
-    let shown = project::normalize_key(&key);
-    match server
-        .with_store("project_delete", move |s| {
-            crate::ops::project_delete(s, &pen, &key)
-        })
-        .await
-    {
-        Ok(true) => {
-            tracing::info!(area = scope.area, key = %shown, "project removed over http");
-            present(
-                StatusCode::OK,
-                json,
-                &report(
-                    shown,
-                    |key| {
-                        json_ok(serde_json::json!({
-                            "status": "removed",
-                            "key": key,
-                        }))
-                    },
-                    |key| format!("removed project {key}"),
-                ),
-            )
-        }
-        Ok(false) => Err(ApiError::store(json, crate::error::Error::NoProject(shown))),
         Err(e) => Err(ApiError::store(json, e)),
     }
 }
@@ -1162,7 +1041,6 @@ pub async fn rename(
                 key = %key,
                 new_key = %out.key,
                 bodies = out.bodies,
-                projects = out.projects,
                 edges = out.edges,
                 "memory renamed over http"
             );
@@ -1174,13 +1052,8 @@ pub async fn rename(
                     |(out, _)| serde_json::to_string(out).unwrap_or_default(),
                     |(out, old)| {
                         format!(
-                            "renamed {old} -> {} ({} body/bodies and {} project state(s) rewritten, {} edge(s) repointed, {} preload(s), {} version(s) retained under the old key)",
-                            out.key,
-                            out.bodies,
-                            out.projects,
-                            out.edges,
-                            out.preloads,
-                            out.versions_retained
+                            "renamed {old} -> {} ({} body/bodies rewritten, {} edge(s) repointed, {} version(s) retained under the old key)",
+                            out.key, out.bodies, out.edges, out.versions_retained
                         )
                     },
                 ),

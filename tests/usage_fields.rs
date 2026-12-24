@@ -7,7 +7,7 @@ use common::temp_store;
 use ellmephant::db;
 use ellmephant::embed::HashEmbedder;
 use ellmephant::search::{self, Query};
-use ellmephant::store::{Memory, Patch, project};
+use ellmephant::store::{Memory, Patch};
 use ellmephant::wire::search::{Field, Fields, to_wire_json};
 use rusqlite::Connection;
 
@@ -44,7 +44,7 @@ fn find<'a>(bundle: &'a search::Bundle, key: &str) -> &'a search::Hit {
 }
 
 fn seed(conn: &Connection, embedder: &HashEmbedder) {
-    // alpha cites beta; gamma is isolated; a project preloads gamma.
+    // alpha cites beta; gamma is isolated.
     common::add_now(conn, embedder, &memory("alpha", "see [[beta]]", &[])).unwrap();
     common::add_now(
         conn,
@@ -65,26 +65,6 @@ fn seed(conn: &Connection, embedder: &HashEmbedder) {
         ..Patch::default()
     };
     common::merge_now(conn, embedder, &patch).unwrap();
-
-    project::upsert(
-        conn,
-        &project::Project {
-            key: "p".into(),
-            title: "p".into(),
-            goal: String::new(),
-            state: String::new(),
-            status: "todo".into(),
-            owner: Vec::new(),
-            tags: Vec::new(),
-            created: String::new(),
-            updated: String::new(),
-            start_date: String::new(),
-            end_date: String::new(),
-            ..Default::default()
-        },
-        Some(&["gamma".to_string()]),
-    )
-    .unwrap();
 }
 
 #[test]
@@ -110,7 +90,6 @@ fn fields_report_usage_degree_versions_and_preload() {
 
     let gamma = find(&bundle, "gamma").usage.as_ref().expect("usage");
     assert_eq!(gamma.times_useful, 1);
-    assert!(gamma.in_preload);
     assert_eq!(gamma.in_links, 0);
     assert_eq!(gamma.out_links, 0);
     assert_eq!(gamma.versions, 0);
@@ -123,12 +102,7 @@ fn wire_carries_the_requested_columns() {
     let embedder = HashEmbedder::new(DIM);
     seed(&conn, &embedder);
 
-    let fields = Fields::selection([
-        Field::InLinks,
-        Field::OutLinks,
-        Field::TimesUseful,
-        Field::InPreload,
-    ]);
+    let fields = Fields::selection([Field::InLinks, Field::OutLinks, Field::TimesUseful]);
     let mut q = query(10);
     q.usage = true;
     let bundle = search::run(&conn, Some(&embedder), &reader(), &q).unwrap();
@@ -184,10 +158,6 @@ fn predicates_use_the_tables_and_compose() {
     let mut q = query(50);
     q.min_in_links = Some(1);
     assert_eq!(keys(&q), vec!["beta"]);
-
-    let mut q = query(50);
-    q.in_preload = true;
-    assert_eq!(keys(&q), vec!["gamma"]);
 
     let mut q = query(50);
     q.never_edited = true;

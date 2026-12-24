@@ -10,7 +10,7 @@ use axum::response::Response;
 use rusqlite::{Connection, OpenFlags};
 
 use crate::config::{Config, Paths};
-use crate::store::{encode, links, project, tags};
+use crate::store::{encode, links, tags};
 use crate::{db, index};
 
 fn now_ms() -> u64 {
@@ -131,8 +131,6 @@ pub(crate) struct HealthReport {
     pub(crate) tags: usize,
     pub(crate) versions: i64,
     pub(crate) version_bytes: i64,
-    pub(crate) projects: i64,
-    pub(crate) projects_dangling: usize,
     pub(crate) writer: String,
     pub(crate) encode_pending: i64,
     pub(crate) encode_failed: i64,
@@ -159,8 +157,6 @@ impl HealthReport {
             tags: 0,
             versions: 0,
             version_bytes: 0,
-            projects: 0,
-            projects_dangling: 0,
             writer: "free".to_string(),
             encode_pending: 0,
             encode_failed: 0,
@@ -193,10 +189,6 @@ impl HealthReport {
         out.push_str(&format!(
             "  {:<12}{} row(s), {} bytes\n",
             "versions", self.versions, self.version_bytes
-        ));
-        out.push_str(&format!(
-            "  {:<12}{} project(s), {} dangling preload key(s)\n",
-            "projects", self.projects, self.projects_dangling
         ));
         out.push_str(&format!("  {:<12}{}\n", "writer", self.writer));
         let queue = if self.schema < encode::SCHEMA {
@@ -237,8 +229,6 @@ impl HealthReport {
             "tags": self.tags,
             "versions": self.versions,
             "version_bytes": self.version_bytes,
-            "projects": self.projects,
-            "projects_dangling": self.projects_dangling,
             "writer": self.writer,
             "encode_pending": self.encode_pending,
             "encode_failed": self.encode_failed,
@@ -263,8 +253,6 @@ pub(crate) fn probe(paths: &Paths, watch: &LockWatch, started: Instant) -> Healt
         tags: 0,
         versions: 0,
         version_bytes: 0,
-        projects: 0,
-        projects_dangling: 0,
         writer: watch.witness(),
         encode_pending: 0,
         encode_failed: 0,
@@ -319,8 +307,6 @@ fn read_store(paths: &Paths, report: &mut HealthReport) -> crate::error::Result<
     let (versions, version_bytes) = crate::store::version::count(&conn)?;
     report.versions = versions;
     report.version_bytes = version_bytes;
-    report.projects = project::count(&conn)?;
-    report.projects_dangling = project::dangling(&conn)?.len();
     if report.schema >= encode::SCHEMA {
         let queue = encode::counts(&conn)?;
         report.encode_pending = queue.pending;

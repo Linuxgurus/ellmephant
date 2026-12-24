@@ -388,8 +388,7 @@ fn rank(filtered: &Filtered, q: &Query) -> Vec<Candidate> {
 fn refuse_status(q: &Query) -> Result<()> {
     if q.status.is_some() {
         return Err(crate::error::Error::Invalid(
-            "`status` filters PROJECTS: this search is over memories. Use `project_list` with \
-             `status`, or drop the parameter — it is not applied here."
+            "`status` is not a search parameter; project status lives in the `status:<value>` tag."
                 .into(),
         ));
     }

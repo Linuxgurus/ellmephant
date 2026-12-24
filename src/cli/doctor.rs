@@ -5,7 +5,7 @@ use super::model::verify_weights;
 use crate::config::{Config, Paths};
 use crate::error::Result;
 use crate::model;
-use crate::store::{links, maintain, project, tags, version};
+use crate::store::{links, maintain, tags, version};
 use crate::{db, index};
 
 pub fn run(paths: &Paths, cfg: &Config, spec: &model::Spec, verify: bool) -> Result<()> {
@@ -213,9 +213,6 @@ fn print_index_health(conn: &Connection) -> Result<()> {
     }
     let tag_count = tags::list(conn, &reader)?.len();
     println!("  tags           {tag_count} tag(s)");
-    let projects = project::count(conn)?;
-    let project_rot = project::dangling(conn)?.len();
-    println!("  projects       {projects} project(s), {project_rot} dangling preload key(s)");
     let (versions, version_bytes) = version::count(conn)?;
     let (fts_rows, fts_bytes) = version::fts_count(conn)?;
     let version_orphans = version::index(conn, crate::store::links::Kind::Memory)?

@@ -73,7 +73,6 @@ impl MemoryServer {
             ));
         }
         let k = p.k.unwrap_or(5).max(1);
-        let log_query = query.clone();
         if p.deleted.unwrap_or(false) {
             let md = p.max_distance;
             let hits = self
@@ -102,130 +101,30 @@ impl MemoryServer {
                 &serde_json::json!({ "deleted": true, "hits": hits }),
             )?);
         }
-        let kind = p
-            .doc_type
-            .as_deref()
-            .map(|raw| {
-                crate::store::links::Kind::parse(raw).ok_or_else(|| {
-                    crate::error::Error::Invalid(format!(
-                        "unknown document type `{raw}` (one of: memory, project)"
-                    ))
-                })
+        let fields = Fields::selection(p.fields);
+        let log_k = query.clone();
+        let qtext = query.clone();
+        let started = std::time::Instant::now();
+        let bundle = self
+            .with_read("semantic_search", reader, move |s| {
+                let q = Query {
+                    text: Some(qtext.clone()),
+                    k,
+                    max_distance: p.max_distance.or_else(|| s.default_max_distance()),
+                    ..Query::default()
+                };
+                s.search(&q)
             })
-            .transpose()?;
-        if let Some(kind) = kind
-            && kind != crate::store::links::Kind::Memory
-        {
-            let probe = kind.as_str().to_string();
-            let n = self
-                .with_read("semantic_search", reader.clone(), move |s| {
-                    s.vectors_of(&probe)
-                })
-                .await?;
-            if n == 0 {
-                return Err(crate::error::Error::Invalid(format!(
-                    "no `{}` documents are indexed yet — this store can only search by \
-meaning over the kinds that have vectors. Ask for one, or omit `type`.",
-                    kind.as_str()
-                )));
-            }
-        }
-        if kind == Some(crate::store::links::Kind::Project) {
-            let fields = Fields::selection(p.fields);
-            let log_k = query.clone();
-            let q = query.clone();
-            let bundle = self
-                .with_read("semantic_search", reader, move |s| {
-                    s.search_projects(&q, k, p.max_distance)
-                })
-                .await?;
-            let json = crate::wire::search::to_wire_json(&bundle, &fields)?;
-            log_search(Some(&log_k), 0, &bundle, json.len(), 0);
-            return Ok(json);
-        }
-        if kind.is_none() {
-            let fields = Fields::selection(p.fields);
-            let log_k = query.clone();
-            let qtext = query.clone();
-            let started = std::time::Instant::now();
-            let bundle = self
-                .with_read("semantic_search", reader, move |s| {
-                    let q = Query {
-                        text: Some(qtext.clone()),
-                        k,
-                        max_distance: p.max_distance.or_else(|| s.default_max_distance()),
-                        ..Query::default()
-                    };
-                    let mut mem = s.search(&q)?;
-                    if s.vectors_of("project")? > 0 {
-                        let proj = s.search_projects(&qtext, k, p.max_distance)?;
-                        if let Some(meta) = proj.search.as_ref()
-                            && let Some(m) = mem.search.as_mut()
-                        {
-                            m.semantic_candidates += meta.semantic_candidates;
-                            m.lexical_candidates += meta.lexical_candidates;
-                        }
-                        if let Some(sem) = proj.semantic {
-                            mem.semantic.get_or_insert_with(Vec::new).extend(sem);
-                        }
-                        mem.hits.extend(proj.hits);
-                        mem.hits.sort_by(|a, b| {
-                            a.distance
-                                .unwrap_or(f32::MAX)
-                                .partial_cmp(&b.distance.unwrap_or(f32::MAX))
-                                .unwrap_or(std::cmp::Ordering::Equal)
-                                .then_with(|| a.key.cmp(&b.key))
-                        });
-                        mem.hits.truncate(k.max(1));
-                    }
-                    Ok(mem)
-                })
-                .await?;
-            let json = crate::wire::search::to_wire_json(&bundle, &fields)?;
-            log_search(
-                Some(&log_k),
-                0,
-                &bundle,
-                json.len(),
-                started.elapsed().as_millis() as u64,
-            );
-            return Ok(json);
-        }
-        let _ = log_query;
-        let params = SearchParams {
-            query: Some(query),
-            pattern: None,
-            mode: None,
-            k: Some(k),
-            max_distance: p.max_distance,
-            semantic_only: None,
-            expand: None,
-            tags: Vec::new(),
-            min_chars: None,
-            max_chars: None,
-            created_after: None,
-            created_before: None,
-            updated_after: None,
-            updated_before: None,
-            key: None,
-            key_prefix: None,
-            orphans: None,
-            untagged: None,
-            never_voted: None,
-            never_edited: None,
-            min_votes: None,
-            max_votes: None,
-            min_in_links: None,
-            max_in_links: None,
-            min_out_links: None,
-            max_out_links: None,
-            in_preload: None,
-            min_age_days: None,
-            title: None,
-            status: None,
-            fields: p.fields,
-        };
-        self.run_search(params, reader).await
+            .await?;
+        let json = crate::wire::search::to_wire_json(&bundle, &fields)?;
+        log_search(
+            Some(&log_k),
+            0,
+            &bundle,
+            json.len(),
+            started.elapsed().as_millis() as u64,
+        );
+        Ok(json)
     }
 
     #[tool(
@@ -425,26 +324,20 @@ meaning over the kinds that have vectors. Ask for one, or omit `type`.",
         Parameters(p): Parameters<HistoryParams>,
     ) -> std::result::Result<String, String> {
         let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
-        let kind = match p.doc_type.as_deref() {
-            Some(raw) => crate::store::links::Kind::parse(raw).ok_or_else(|| {
-                format!("unknown document type `{raw}` (one of: memory, project)")
-            })?,
-            None => crate::store::links::Kind::Memory,
-        };
         let cap = p.limit.unwrap_or(HISTORY_LIMIT as u32) as usize;
         match p.key {
             Some(key) => {
                 let lookup = crate::names::Key::new(&key).map_err(|e| e.to_string())?;
                 let rows = self
                     .with_read("memory_history", reader.clone(), move |s| {
-                        s.versions_of(kind, &lookup)
+                        s.versions(&lookup)
                     })
                     .await?;
                 let total = rows.len();
                 tracing::debug!(tool = "memory_history", key = %key, total, "history listed");
                 Ok(json_ok(serde_json::json!({
                     "key": key,
-                    "type": kind.as_str(),
+                    "type": "memory",
                     "count": total,
                     "versions": rows.into_iter().take(cap).collect::<Vec<_>>(),
                 })))
@@ -453,12 +346,12 @@ meaning over the kinds that have vectors. Ask for one, or omit `type`.",
                 let orphans = p.orphans_only;
                 let rows = self
                     .with_read("memory_history", reader.clone(), move |s| {
-                        s.version_index_of(kind, orphans)
+                        s.version_index(orphans)
                     })
                     .await?;
                 let total = rows.len();
                 Ok(json_ok(serde_json::json!({
-                    "type": kind.as_str(),
+                    "type": "memory",
                     "count": total,
                     "keys": rows.into_iter().take(cap).collect::<Vec<_>>(),
                 })))
@@ -751,8 +644,6 @@ meaning over the kinds that have vectors. Ask for one, or omit `type`.",
         Ok(json_ok(serde_json::json!({
             "status": "queued",
             "queued": report.queued,
-            "projects": report.projects,
-            "projects_queued": report.projects,
             "dim": report.dim,
             "rebuilt": report.rebuilt,
             "model": report.model,
@@ -843,7 +734,7 @@ fn query_from(p: SearchParams, k: usize, max_distance: Option<f32>, wants_usage:
         max_in_links: p.max_in_links,
         min_out_links: p.min_out_links,
         max_out_links: p.max_out_links,
-        in_preload: p.in_preload.unwrap_or(false),
+        in_preload: false,
         min_age_days: p.min_age_days,
         title: p.title,
         status: p.status,

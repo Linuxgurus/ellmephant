@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::error::Result;
 use crate::store::audience::Reader;
-use crate::store::{encode, project, tags};
+use crate::store::{encode, tags};
 
 mod parts;
 use parts::*;
@@ -45,7 +45,6 @@ pub struct Stats {
     pub memories_total: Option<i64>,
     pub db_bytes: u64,
     pub schema: i32,
-    pub projects: i64,
     pub body_chars: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body_chars_total: Option<i64>,
@@ -153,9 +152,6 @@ pub struct Stats {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version_bytes_total: Option<i64>,
     pub version_orphans: i64,
-    pub project_versions: i64,
-    pub project_version_bytes: i64,
-    pub project_vectors: i64,
     pub version_fts_rows: i64,
     pub version_fts_bytes: i64,
     pub expiring_7d: i64,
@@ -263,7 +259,6 @@ pub fn compute_with(conn: &Connection, reader: &Reader, with_tags: bool) -> Resu
         memories_total: diff(t.memories, total.memories),
         db_bytes,
         schema: crate::db::migrate::latest(),
-        projects: project::count(conn)?,
         body_chars: t.body_chars,
         body_chars_total: diff(t.body_chars, total.body_chars),
         body_min: t.body_min,
@@ -345,9 +340,6 @@ pub fn compute_with(conn: &Connection, reader: &Reader, with_tags: bool) -> Resu
         version_bytes: versions.bytes,
         version_bytes_total: diff(versions.bytes, versions.bytes_total),
         version_orphans: versions.orphans,
-        project_versions: versions.project_versions,
-        project_version_bytes: versions.project_version_bytes,
-        project_vectors: crate::index::vec::count_of(conn, "project")?,
         version_fts_rows: versions.fts_rows,
         version_fts_bytes: versions.fts_bytes,
         expiring_7d,
@@ -380,7 +372,6 @@ mod tests {
             memories_total: None,
             db_bytes: 0,
             schema: 0,
-            projects: 0,
             body_chars: 200,
             body_chars_total: None,
             body_min: 10,
@@ -451,9 +442,6 @@ mod tests {
             version_bytes: 0,
             version_bytes_total: None,
             version_orphans: 0,
-            project_versions: 0,
-            project_version_bytes: 0,
-            project_vectors: 0,
             version_fts_rows: 0,
             version_fts_bytes: 0,
             expiring_7d: 0,

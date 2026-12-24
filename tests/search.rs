@@ -298,8 +298,7 @@ fn wire_json_is_positional_with_a_cols_header() {
             "updated",
             "versions",
             "in_links",
-            "out_links",
-            "in_preload"
+            "out_links"
         ])
     );
     assert_eq!(
@@ -311,7 +310,6 @@ fn wire_json_is_positional_with_a_cols_header() {
             ["a", "b"],
             3,
             0.42,
-            null,
             null,
             null,
             null,
@@ -704,7 +702,7 @@ fn status_on_a_memory_search_is_an_error_that_names_the_field() {
     let err = search::run(&conn, None, &reader, &q)
         .unwrap_err()
         .to_string();
-    assert!(err.contains("status") && err.contains("PROJECTS"), "{err}");
+    assert!(err.contains("status") && err.contains("status:"), "{err}");
 }
 
 #[test]

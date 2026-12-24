@@ -300,7 +300,6 @@ pub async fn semantic_search(
     };
     let p = SemanticSearchParams {
         query: params.maybe("q").map(ToString::to_string),
-        doc_type: params.maybe("type").map(ToString::to_string),
         deleted,
         k: params.maybe("k").and_then(|v| v.parse().ok()),
         max_distance: params.maybe("max_distance").and_then(|v| v.parse().ok()),

@@ -12,8 +12,8 @@ use crate::config::{Config, Paths};
 use crate::error::Error;
 use crate::model;
 use crate::search::{Bundle, MatchMode};
+use crate::store;
 use crate::store::session::Session;
-use crate::store::{self, project};
 
 pub(crate) const SERVER_NAME: &str = "ellmephant";
 
@@ -60,12 +60,9 @@ const INSTRUCTIONS: &str = "ellmephant = Memory storage in smart-caveman style �
 small words out; drop filler, articles, glue. List-shaped reads return a positional table: a \
 `cols` header names the fields, rows are bare arrays. Curation is part of the job, not an extra: \
 when a memory shapes your task, `memory_upvote` it — the store's own rankings ride on your votes. \
-A project is an activity over time — a container you can stand inside: \
-`project_upsert` writes one, `project_get` reads one with its `preload`, `project_list` \
-shows them all; a memory JOINS a project by carrying the `prj:<key>` TAG (search it — intersect \
-with a topic tag to narrow to one facet) and POINTS at one \
-from its body with `[[prj:key]]` (a bare `[[key]]` is a memory; keys are plain names, and the two \
-tables may share one). \
+A project is an ordinary memory carrying the `project` tag and `status:<todo|active|paused|done|aborted>`; \
+its body is `## Goal`, `## State`, `## Fields` with `owner:`, `start_date:`, `end_date:`, `preload:` lines; \
+members carry the `prj:<key>` tag, and links are ordinary `[[key]]` memory links. \
 Tool descriptions are the spec.";
 
 impl MemoryServer {
@@ -75,7 +72,7 @@ impl MemoryServer {
         router.merge(Self::consistency_tool_router());
         router.merge(Self::mail_tool_router());
         router.merge(Self::pen_tool_router());
-        router.merge(Self::project_tool_router());
+        router.merge(Self::config_tool_router());
         router.merge(Self::read_tool_router());
         router.merge(Self::record_tool_router());
         router.merge(Self::write_tool_router());
@@ -258,8 +255,7 @@ mod tests {
         assert_eq!(
             groups,
             [
-                "channel", "claim", "config", "core", "hygiene", "identity", "mail", "project",
-                "record"
+                "channel", "claim", "config", "core", "hygiene", "identity", "mail", "record"
             ]
             .into_iter()
             .collect(),
@@ -472,25 +468,6 @@ mod tests {
             "field defs belong on the fields: {upsert}"
         );
 
-        let start_desc = props(&tools, "project_upsert")
-            .get("start_date")
-            .and_then(|v| v.get("description"))
-            .and_then(|v| v.as_str())
-            .expect("start_date description")
-            .to_lowercase();
-        assert!(
-            start_desc.contains("todo"),
-            "the start_date description must state the derivation: {start_desc}"
-        );
-        assert!(
-            start_desc.contains("never cleared"),
-            "the start_date description must say it is never cleared: {start_desc}"
-        );
-        assert!(
-            !start_desc.contains("stamped on first write"),
-            "start_date is not stamped at creation time: {start_desc}"
-        );
-
         let props = props(&tools, "memory_search");
         for gone in ["tag_match", "field", "match"] {
             assert!(
@@ -507,7 +484,6 @@ mod tests {
                 "created_before",
                 "expand",
                 "fields",
-                "in_preload",
                 "k",
                 "key",
                 "key_prefix",

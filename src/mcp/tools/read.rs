@@ -644,8 +644,6 @@ impl MemoryServer {
         Ok(json_ok(serde_json::json!({
             "status": "queued",
             "queued": report.queued,
-            "projects": report.projects,
-            "projects_queued": report.projects,
             "dim": report.dim,
             "rebuilt": report.rebuilt,
             "model": report.model,

@@ -41,7 +41,9 @@ write created; empty when none). \
 PROVENANCE: pass `from_record: <record id>` when promoting a record-shelf row to a memory; the id \
 must name an existing record at write time, is stored in the `from_record` column, echoed in the \
 reply, and survives later pruning of the record. On merge/fold the keeper keeps its OWN \
-`from_record` (two stamps are never merged).";
+`from_record` (two stamps are never merged). PROJECT MEMORIES: a project is an ordinary memory \
+tagged `project` plus `status:<todo|active|paused|done|aborted>`; its body is `## Goal`, `## State`, \
+`## Fields` with `owner:`, `start_date:`, `end_date:`, `preload:` lines; members carry `prj:<key>`.";
 
 pub(super) const UPVOTE_DESCRIPTION: &str = "Upvote the memories that shaped this task — one that changed a \
 decision, dodged a bug, or you followed its law. A bare fetch is a visit, not this. Pass every key \
@@ -272,11 +274,10 @@ impl UpsertParams {
 }
 
 pub(super) const SEMANTIC_SEARCH_DESCRIPTION: &str = "\
-Search the whole store by meaning: every document type that has vectors, one `type` if you name it, \
-or the GRAVEYARD of deleted documents when `deleted` is true. Live and deleted results are never \
-merged — a tombstone hit gives `type`/`key`/`distance`/`deleted_at` and no body, because a deleted \
-document is a name to look up rather than text to read (`memory_history KEY` holds what it said). \
-`memory_search` remains the memory-only alias.";
+Search the store's memories by meaning, or the GRAVEYARD of deleted documents when `deleted` is \
+true. Live and deleted results are never merged — a tombstone hit gives `type`/`key`/`distance`/\
+`deleted_at` and no body, because a deleted document is a name to look up rather than text to read \
+(`memory_history KEY` holds what it said). `memory_search` is the filterable alias.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -432,7 +433,7 @@ pub struct SearchParams {
     pub title: Option<String>,
     #[serde(default)]
     #[schemars(
-        description = "PROJECTS ONLY (`active`, `paused`, …). A memory search REFUSES it by name rather than ignoring it — a dropped filter is a widened search."
+        description = "Refused on memory_search: project status is the `status:<value>` tag, filtered with `tags`."
     )]
     pub status: Option<String>,
     #[serde(default)]

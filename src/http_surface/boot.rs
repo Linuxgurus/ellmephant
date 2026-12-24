@@ -48,7 +48,7 @@ impl BootView {
             tag,
             self_set,
             projects: project_memory::list_open(conn, reader)?,
-            state: Some(state_line(conn)?),
+            state: Some(state_line(conn, reader)?),
             unreadable: None,
         })
     }
@@ -92,9 +92,12 @@ pub(super) struct BootView {
     unreadable: Option<String>,
 }
 
-pub(super) fn state_line(conn: &rusqlite::Connection) -> crate::error::Result<String> {
+pub(super) fn state_line(
+    conn: &rusqlite::Connection,
+    reader: &crate::store::audience::Reader,
+) -> crate::error::Result<String> {
     let memories: i64 = conn.query_row("SELECT count(*) FROM memory", [], |r| r.get(0))?;
-    let projects = project_memory::count(conn)?;
+    let projects = project_memory::count(conn, reader)?;
     let schema = db::migrate::version(conn)?;
     let latest = db::migrate::latest();
     let queue = encode::counts(conn)?;
@@ -238,8 +241,9 @@ fn open_work_section(view: &BootView) -> String {
 
 const STYLE_SECTION: &str = "\n## 4. STYLE — how to work here (the full standing text rides ?tools=true)\n\
      \x20 smart-caveman: big words in, small words out. Upvote any memory that shaped your task.\n\
-     \x20 A project is an ordinary memory carrying the `project` tag; member memories carry `prj:<key>`.\n\
-     \x20 Links are ordinary `[[key]]` memory links, and the tool descriptions are the spec.\n";
+     \x20 A project is an ordinary memory carrying `project` plus `status:<todo|active|paused|done|aborted>`.\n\
+     \x20 Its body is `## Goal`, `## State`, `## Fields` with `owner:`, `start_date:`, `end_date:`, `preload:` lines.\n\
+     \x20 Members carry `prj:<key>`; links are ordinary `[[key]]` memory links, and the tool descriptions are the spec.\n";
 
 fn tools_section(tools: Option<&[BootTool]>) -> String {
     match tools {

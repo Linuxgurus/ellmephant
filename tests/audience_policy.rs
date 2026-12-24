@@ -25,8 +25,8 @@ fn seeded(dir: &std::path::Path) -> rusqlite::Connection {
     }
     for (key, body, private, author) in [
         ("open-note", "public facts", false, "james"),
-        ("stets-note", "private facts", true, "stet"),
         ("points-at-it", "see [[stets-note]]", false, "james"),
+        ("stets-note", "private facts", true, "stet"),
     ] {
         store::merge(
             &conn,

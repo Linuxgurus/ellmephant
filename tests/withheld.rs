@@ -4,18 +4,22 @@
 //! backlinks, the dangling audit, and project `preload`. The `withheld` class is probed beside
 //! them and is shown to maintenance only.
 
-use ellmephant::config::Paths;
+use ellmephant::config::{Config, Paths};
 use ellmephant::db;
+use ellmephant::embed::HashEmbedder;
+use ellmephant::model::Spec;
+use ellmephant::names::{Key, Pen};
 use ellmephant::search::{self, Query};
 use ellmephant::store::audience::Reader;
+use ellmephant::store::session::{Encoder, Session};
 use ellmephant::{Result, store};
 
 fn seeded(dir: &std::path::Path) -> rusqlite::Connection {
     let conn = db::open(&Paths::from_root(dir)).unwrap();
     for (key, body, private, author) in [
         ("open-note", "public facts", false, "stet"),
-        ("stets-note", "private facts", true, "stet"),
         ("points-at-it", "see [[stets-note]]", false, "james"),
+        ("stets-note", "private facts", true, "stet"),
         ("stets-broken", "see [[nowhere]]", true, "stet"),
         ("open-broken", "see [[gone]]", false, "james"),
     ] {
@@ -34,6 +38,19 @@ fn seeded(dir: &std::path::Path) -> rusqlite::Connection {
         )
         .unwrap();
     }
+    store::merge(
+        &conn,
+        &store::Patch {
+            keep_until: None,
+            key: Some(Key::new("stets-note").unwrap()),
+            title: Some("stets-note".into()),
+            body: Some("private facts revised".into()),
+            acted_by: Some(Pen::new("stet").unwrap()),
+            asserted_by: Some(Pen::new("stet").unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     store::project::upsert(
         &conn,
         &store::project::Project {
@@ -96,6 +113,23 @@ fn audit(conn: &rusqlite::Connection, reader: &Reader) -> store::links::Audit {
     store::links::audit(conn, reader).expect("audit")
 }
 
+fn read_session(dir: &std::path::Path, pen: Option<&str>) -> Session {
+    let paths = Paths::from_root(dir);
+    let cfg = Config {
+        model: "fake-hash-v1".to_string(),
+        dim: 8,
+        ..Config::default()
+    };
+    let spec = Spec::from_config(&cfg, &paths);
+    let encoder = Encoder::new(spec, cfg.clone());
+    encoder.inject(Box::new(HashEmbedder::new(8)));
+    let reader = match pen {
+        Some(name) => Reader::pen(&Pen::new(name).unwrap()),
+        None => Reader::anonymous(),
+    };
+    Session::read_only_as(&paths, cfg, encoder, reader).expect("read session")
+}
+
 fn dangling_targets(a: &store::links::Audit) -> Vec<String> {
     a.dangling.iter().map(|e| e.to_key.clone()).collect()
 }
@@ -126,6 +160,10 @@ fn the_author_sees_it_everywhere() -> Result<()> {
         store::project::preload(&conn, "prj", store::project::Hydrate::None, &stet)?.len(),
         2
     );
+    let session = read_session(dir.path(), Some("stet"));
+    let note = Key::new("stets-note").unwrap();
+    assert_eq!(session.versions(&note)?.len(), 1);
+    assert_eq!(session.version(&note, 1)?.unwrap().body, "private facts");
     Ok(())
 }
 
@@ -171,6 +209,11 @@ fn another_pen_sees_absence_on_every_surface() -> Result<()> {
         store::project::preload(&conn, "prj", store::project::Hydrate::None, &james)?.len(),
         1
     );
+    let session = read_session(dir.path(), Some("james"));
+    let note = Key::new("stets-note").unwrap();
+    assert!(session.fetch(&note).is_err());
+    assert!(session.versions(&note).is_err());
+    assert!(session.version(&note, 1).is_err());
     Ok(())
 }
 
@@ -191,6 +234,11 @@ fn no_pen_sees_absence_on_every_surface() -> Result<()> {
         store::project::preload(&conn, "prj", store::project::Hydrate::None, &none)?.len(),
         1
     );
+    let session = read_session(dir.path(), None);
+    let note = Key::new("stets-note").unwrap();
+    assert!(session.fetch(&note).is_err());
+    assert!(session.versions(&note).is_err());
+    assert!(session.version(&note, 1).is_err());
     Ok(())
 }
 

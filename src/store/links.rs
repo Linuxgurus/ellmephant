@@ -10,10 +10,10 @@ use crate::index;
 use crate::names::{Audience, Key, Pen};
 use crate::store::audience::ReportScope;
 
-static LINK_RE: LazyLock<Regex> =
+pub(in crate::store) static LINK_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[\[((?:prj:)?[a-z0-9-]+)\]\]").expect("link regex is valid"));
 
-fn spans(s: &str) -> Vec<(bool, &str)> {
+pub(in crate::store) fn spans(s: &str) -> Vec<(bool, &str)> {
     let mut out = Vec::new();
     let mut in_code = false;
     let mut start = 0;
@@ -167,16 +167,25 @@ pub(in crate::store) fn rewrite_bodies(
     skip: Option<i64>,
     note: &str,
 ) -> Result<usize> {
-    let mut stmt = conn.prepare("SELECT id, key, body FROM memory ORDER BY id")?;
-    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let rows: Vec<(i64, String, String, Audience)> = {
+        let mut stmt = conn.prepare("SELECT id, key, body, audience FROM memory ORDER BY id")?;
+        let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        mapped.collect::<rusqlite::Result<Vec<_>>>()?
+    };
     let mut bodies = 0;
-    for row in rows {
-        let (id, key, body): (i64, String, String) = row?;
+    for (id, key, body, audience) in rows {
         if Some(id) == skip {
             continue;
         }
         let (next, changed) = rewrite_links(&body, from, to);
         if changed {
+            crate::store::allusion::guard_allusion(
+                conn,
+                &key,
+                &audience,
+                &next,
+                Some((&audience, &body)),
+            )?;
             crate::store::version::snapshot(conn, id, &key, Some(note))?;
             conn.execute(
                 "UPDATE memory SET body = ?2, updated = datetime('now') WHERE id = ?1",
@@ -266,7 +275,7 @@ pub fn dangling_edges(
 /// audit must keep out of both lists (shown only to a maintenance reader).
 pub fn audit(conn: &Connection, reader: &crate::store::audience::Reader) -> Result<Audit> {
     let withheld = if reader.is_maintenance() {
-        Some(edges(withheld_rows(conn)?))
+        Some(edges(crate::store::allusion::withheld_rows(conn)?))
     } else {
         None
     };
@@ -333,60 +342,6 @@ fn dangling_rows(
            JOIN project p ON p.key = l.project_key
           WHERE ((l.to_type = 'memory'  AND l.to_key NOT IN (SELECT key FROM memory))
               OR (l.to_type = 'project' AND l.to_key NOT IN (SELECT key FROM project)))
-          ORDER BY l.to_key, l.project_key",
-    )?;
-    let project_rows = stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            Kind::from_stored(&r.get::<_, String>(1)?),
-            r.get::<_, String>(2)?,
-        ))
-    })?;
-    for row in project_rows {
-        let (to_key, to_type, from_key) = row?;
-        out.push((to_key, to_type, from_key, Kind::Project));
-    }
-    out.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.cmp(&b.1))
-            .then_with(|| a.2.cmp(&b.2))
-            .then_with(|| a.3.cmp(&b.3))
-    });
-    Ok(out)
-}
-
-/// Edges that cross a narrower audience than the referrer's. Today that is exactly "a public body
-/// names a key that is not public": the allusion rule says the referrer's audience must be a
-/// subset of the target's, and this is the direction that breaks it. Projects carry no audience in
-/// this schema, so only memory targets can be withheld.
-fn withheld_rows(conn: &Connection) -> Result<Vec<DanglingRow>> {
-    let mut stmt = conn.prepare(
-        "SELECT l.to_key, l.to_type, m.key FROM memory_link l
-           JOIN memory m ON m.id = l.from_id
-           JOIN memory t ON t.key = l.to_key
-          WHERE l.to_type = 'memory'
-            AND m.audience = 'public'
-            AND t.audience <> 'public'
-          ORDER BY l.to_key, m.key",
-    )?;
-    let rows = stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            Kind::from_stored(&r.get::<_, String>(1)?),
-            r.get::<_, String>(2)?,
-        ))
-    })?;
-    let mut out: Vec<DanglingRow> = rows
-        .collect::<rusqlite::Result<Vec<_>>>()?
-        .into_iter()
-        .map(|(to_key, to_type, from_key)| (to_key, to_type, from_key, Kind::Memory))
-        .collect();
-    let mut stmt = conn.prepare(
-        "SELECT l.to_key, l.to_type, l.project_key FROM project_link l
-           JOIN project p ON p.key = l.project_key
-           JOIN memory t ON t.key = l.to_key
-          WHERE l.to_type = 'memory'
-            AND t.audience <> 'public'
           ORDER BY l.to_key, l.project_key",
     )?;
     let project_rows = stmt.query_map([], |r| {
@@ -484,10 +439,15 @@ pub fn merge_into(
         params![from_id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let (into_title, into_body, into_keep): (String, String, Option<String>) = conn.query_row(
-        "SELECT title, body, keep_until FROM memory WHERE id = ?1",
+    let (into_title, into_body, into_keep, into_audience): (
+        String,
+        String,
+        Option<String>,
+        Audience,
+    ) = conn.query_row(
+        "SELECT title, body, keep_until, audience FROM memory WHERE id = ?1",
         params![into_id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
     let integrated = missing_lines(&from_body, &into_body);
     let mut into_after = into_body.clone();
@@ -496,6 +456,13 @@ pub fn merge_into(
     if !integrated.is_empty() {
         let body = format!("{}\n{}", into_body.trim_end(), integrated.join("\n"));
         into_after = body.clone();
+        crate::store::allusion::guard_allusion(
+            &tx,
+            &into,
+            &into_audience,
+            &body,
+            Some((&into_audience, into_body.as_str())),
+        )?;
         let keep_until = crate::store::clock::earlier(from_keep.as_deref(), into_keep.as_deref());
         crate::store::version::snapshot(&tx, into_id, &into, Some(&format!("merge from {from}")))?;
         tx.execute(
@@ -662,8 +629,15 @@ pub fn fold_into(
         });
     }
 
-    crate::store::version::snapshot(&tx, into_id, &into, Some(&format!("fold from {from}")))?;
     let body = format!("{}\n{}", into_body.trim_end(), integrated.join("\n"));
+    crate::store::allusion::guard_allusion(
+        &tx,
+        &into,
+        &into_audience,
+        &body,
+        Some((&into_audience, into_body.as_str())),
+    )?;
+    crate::store::version::snapshot(&tx, into_id, &into, Some(&format!("fold from {from}")))?;
     let keep_until = crate::store::clock::earlier(from_keep.as_deref(), into_keep.as_deref());
     tx.execute(
         "UPDATE memory SET body = ?2, edited_by = ?3, keep_until = ?4, updated = datetime('now') WHERE id = ?1",

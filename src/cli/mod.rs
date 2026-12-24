@@ -72,6 +72,12 @@ pub enum Command {
     },
     /// Rebuild the `[[link]]` graph from every body. No model, no queue — milliseconds.
     Reparse,
+    /// List or remove `[[link]]` tokens that break the allusion rule (dry run unless --apply).
+    Repair {
+        /// Remove the forbidden tokens from the referrer bodies.
+        #[arg(long)]
+        apply: bool,
+    },
     /// Purge every memory past its `keep_until`: no version, no tombstone. The read
     /// filter already hides them; this reclaims the space.
     Expire,
@@ -217,6 +223,7 @@ pub fn run(cli: Cli) -> Result<()> {
     match command {
         Command::Doctor { verify } => doctor::run(&paths, &cfg, &spec, verify),
         Command::Reparse => doctor::reparse(&paths, &cfg),
+        Command::Repair { apply } => doctor::repair(&paths, &cfg, apply),
         Command::Expire => {
             let conn = crate::db::open(&paths)?;
             let removed = crate::store::expire::sweep(&conn)?;

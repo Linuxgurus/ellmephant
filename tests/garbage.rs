@@ -319,14 +319,14 @@ fn a_hidden_citer_does_not_count_toward_a_visible_rows_degree() {
         &embedder,
         &memory("mine", "a public fact", &["t"], ""),
     );
-    let mut hidden = memory("hidden", "hers alone", &["t"], "pen:stet");
-    hidden.asserted_by = Some(ellmephant::names::Pen::new("stet").unwrap());
-    add(&conn, &embedder, &hidden);
     add(
         &conn,
         &embedder,
         &memory("citer", "see [[hidden]]", &["t"], ""),
     );
+    let mut hidden = memory("hidden", "hers alone", &["t"], "pen:stet");
+    hidden.asserted_by = Some(ellmephant::names::Pen::new("stet").unwrap());
+    add(&conn, &embedder, &hidden);
     for key in ["p1", "p2", "p3"] {
         let mut citer = memory(key, "see [[mine]]", &["t"], "pen:stet");
         citer.asserted_by = Some(ellmephant::names::Pen::new("stet").unwrap());

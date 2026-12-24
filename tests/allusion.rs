@@ -276,64 +276,6 @@ fn cli(home: &std::path::Path, args: &[&str]) -> std::process::Output {
 }
 
 #[test]
-fn cli_doctor_lists_and_repair_removes_withheld_project_tokens() -> Result<()> {
-    let dir = tempfile::tempdir().unwrap();
-    let conn = open(dir.path());
-    merge(&conn, "open-note", "james", "public facts", false)?;
-    merge(&conn, "secret-note", "stet", "private facts", true)?;
-    store::project::upsert(
-        &conn,
-        &store::project::Project {
-            key: "prj".into(),
-            title: "a project".into(),
-            state: "see [[open-note]] and [[secret-note]]".into(),
-            ..Default::default()
-        },
-        None,
-    )?;
-    drop(conn);
-
-    let doctor = cli(dir.path(), &["doctor"]);
-    assert!(doctor.status.success(), "{doctor:?}");
-    let text = String::from_utf8_lossy(&doctor.stdout);
-    assert!(text.contains("1 withheld"), "{text}");
-    assert!(text.contains("ellmephant repair --apply"), "{text}");
-
-    let dry = cli(dir.path(), &["repair"]);
-    assert!(dry.status.success(), "{dry:?}");
-    let text = String::from_utf8_lossy(&dry.stdout);
-    assert!(text.contains("prj -> secret-note (memory)"), "{text}");
-    assert!(text.contains("dry run"), "{text}");
-
-    let applied = cli(dir.path(), &["repair", "--apply"]);
-    assert!(applied.status.success(), "{applied:?}");
-    let text = String::from_utf8_lossy(&applied.stdout);
-    assert!(text.contains("repaired 1 body"), "{text}");
-    assert!(text.contains("0 withheld edge(s) remain"), "{text}");
-
-    let conn = db::open(&Paths::from_root(dir.path())).unwrap();
-    let project = store::project::get(&conn, "prj")?.unwrap();
-    assert!(!project.state.contains("secret-note"), "{}", project.state);
-    assert!(project.state.contains("[[open-note]]"), "{}", project.state);
-    let project_edges: Vec<String> = conn
-        .prepare("SELECT to_key FROM project_link WHERE project_key = 'prj' ORDER BY to_key")
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .collect::<rusqlite::Result<_>>()
-        .unwrap();
-    assert_eq!(project_edges, vec!["open-note".to_string()]);
-    let audit = store::links::audit(&conn, &Reader::everything())?;
-    assert!(
-        audit.withheld.unwrap_or_default().is_empty(),
-        "withheld edges must be gone after project repair"
-    );
-    let again = store::allusion::repair_withheld(&conn)?;
-    assert_eq!((again.rows, again.tokens, again.remaining), (0, 0, 0));
-    Ok(())
-}
-
-#[test]
 fn cli_doctor_lists_withheld_and_repair_applies() -> Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let conn = open(dir.path());

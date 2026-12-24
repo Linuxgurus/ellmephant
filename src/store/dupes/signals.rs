@@ -13,7 +13,7 @@ static IDENT_RE: LazyLock<Regex> = LazyLock::new(|| {
         (?P<url>https?://[^\s`"'<>()]+)
         | (?P<route>\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+/[A-Za-z0-9_./{}<>:%~$?&=+-]*)
         | (?P<path>(?:\.{1,2}/|/)?(?:[A-Za-z0-9_.{}<>-]+/)+[A-Za-z0-9_.{}<>:-]+)
-        | (?P<wikilink>\[\[(?:prj:)?[a-z0-9-]+\]\])
+        | (?P<wikilink>\[\[[a-z0-9-]+\]\])
         | (?P<flag>(?:^|[^A-Za-z0-9_-])--?[A-Za-z][A-Za-z0-9_-]*)
         | (?P<qualified>\b[A-Za-z_][A-Za-z0-9_]{1,}\.[A-Za-z_][A-Za-z0-9_]{1,}\b)
         | (?P<namespaced>\b[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+\b)

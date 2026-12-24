@@ -7,7 +7,7 @@ use common::temp_store;
 use ellmephant::db;
 use ellmephant::embed::HashEmbedder;
 use ellmephant::names::Pen;
-use ellmephant::store::{self, Memory, links, project};
+use ellmephant::store::{self, Memory, links};
 use rusqlite::Connection;
 
 const DIM: usize = 64;
@@ -33,26 +33,12 @@ fn add(conn: &Connection, key: &str, body: &str, owner: Option<&str>) {
     common::add_now(conn, &embedder, &mem).expect("add");
 }
 
-fn project_fixture(key: &str) -> project::Project {
-    project::Project {
-        key: key.to_string(),
-        title: key.to_string(),
-        ..Default::default()
-    }
-}
-
 #[test]
-fn rename_is_one_transaction_and_links_and_preloads_follow_it() {
+fn rename_is_one_transaction_and_links_follow_it() {
     let (_dir, conn) = open();
     add(&conn, "old", "the old body", Some("tester"));
     add(&conn, "ref", "see [[old]] and `[[old]]`", Some("tester"));
     add(&conn, "other", "unrelated", Some("tester"));
-    project::upsert(
-        &conn,
-        &project_fixture("p"),
-        Some(&["old".to_string(), "other".to_string()]),
-    )
-    .expect("project");
     let before_versions: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM memory_version WHERE type = 'memory' AND key = 'old'",
@@ -74,7 +60,6 @@ fn rename_is_one_transaction_and_links_and_preloads_follow_it() {
         "the referrer's prose token moved; the code span did not"
     );
     assert_eq!(out.edges, 1, "the link edge repointed");
-    assert_eq!(out.preloads, 1, "the project preload followed");
     assert_eq!(out.versions_retained, before_versions);
 
     assert!(store::get(&conn, "old").unwrap().is_none());
@@ -88,14 +73,6 @@ fn rename_is_one_transaction_and_links_and_preloads_follow_it() {
         "see [[renamed]] and `[[old]]`",
         "only prose links are rewritten"
     );
-
-    let preload: String = conn
-        .query_row("SELECT mem_preload FROM project WHERE key = 'p'", [], |r| {
-            r.get(0)
-        })
-        .expect("preload");
-    assert!(preload.contains("renamed"), "preload: {preload}");
-    assert!(!preload.contains("old"), "preload: {preload}");
 }
 
 #[test]
@@ -171,6 +148,6 @@ fn renaming_to_the_same_key_is_a_noop() {
         &Key::new("same").unwrap(),
     )
     .unwrap();
-    assert_eq!((out.bodies, out.edges, out.preloads), (0, 0, 0));
+    assert_eq!((out.bodies, out.edges), (0, 0));
     assert!(store::get(&conn, "same").unwrap().is_some());
 }

@@ -337,8 +337,7 @@ pub(super) fn link_summary(
         conn,
         "SELECT l.to_key, l.to_type, CASE WHEN {vis} THEN 1 ELSE 0 END \
            FROM memory_link l JOIN memory m ON m.id = l.from_id \
-          WHERE ((l.to_type = 'memory' AND l.to_key NOT IN (SELECT key FROM memory)) \
-              OR (l.to_type = 'project' AND l.to_key NOT IN (SELECT key FROM project))) \
+          WHERE l.to_type = 'memory' AND l.to_key NOT IN (SELECT key FROM memory) \
             AND {all}",
         &[],
         |r| {
@@ -357,19 +356,6 @@ pub(super) fn link_summary(
         if is_visible != 0 {
             visible_dangling.insert(pair);
         }
-    }
-    let mut stmt = conn.prepare(
-        "SELECT l.to_key, l.to_type FROM project_link l
-           JOIN project p ON p.key = l.project_key
-          WHERE ((l.to_type = 'memory' AND l.to_key NOT IN (SELECT key FROM memory))
-              OR (l.to_type = 'project' AND l.to_key NOT IN (SELECT key FROM project)))",
-    )?;
-    let project_rows =
-        stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-    for row in project_rows {
-        let pair = row?;
-        total_dangling.insert(pair.clone());
-        visible_dangling.insert(pair);
     }
     let edges_rows = sides.rows(
         conn,
@@ -594,11 +580,9 @@ pub(super) fn version_summary(conn: &Connection, sides: &Sides) -> Result<Versio
     )?;
     let orphans: i64 = conn.query_row(
         "SELECT count(*) FROM ( \
-           SELECT DISTINCT v.type, v.key FROM memory_version v \
+           SELECT DISTINCT v.key FROM memory_version v \
              LEFT JOIN memory m ON m.key = v.key AND v.type = 'memory' \
-             LEFT JOIN project p ON p.key = v.key AND v.type = 'project' \
-            WHERE (v.type = 'memory' AND m.id IS NULL) \
-               OR (v.type = 'project' AND p.key IS NULL))",
+            WHERE v.type = 'memory' AND m.id IS NULL)",
         [],
         |r| r.get(0),
     )?;

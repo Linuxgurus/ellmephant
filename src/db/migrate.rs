@@ -383,6 +383,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0076_projects_to_memories.sql"),
         "fold projects into memories: project-tagged memories, rewritten links and tags, old project history/vectors cleared (#465)",
     ),
+    (
+        77,
+        include_str!("../../migrations/0077_drop_project_type.sql"),
+        "drop the project and project_link tables and the project link trigger/index (#467)",
+    ),
 ];
 
 pub const COMMONS_REPORT: &str = "migration.0065.commons_state";

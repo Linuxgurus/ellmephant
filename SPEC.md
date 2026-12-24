@@ -87,8 +87,8 @@ mcp-memory-service → typed edges + tag AND/OR).
   cold start were removed; see §11.)
   A shared daemon is *optional* and only if bare one-shot latency annoys us (see §15).
 - **Indexes are derived:** the document vectors (`memory_vec`) and links (`memory_link`) are all
-  rebuildable from the rows. The rows are truth — `memory` and the project tables (§7.1) — and there
-  is no FTS index or tag table, so nothing else needs keeping in sync.
+  rebuildable from the rows. The rows are truth — `memory` — and there is no FTS index or tag table,
+  so nothing else needs keeping in sync.
 
 ## 6. Embedder
 
@@ -183,7 +183,7 @@ smart-caveman. It carries `tags` — a normalised, comma-joined list of aspects 
 (where it came from: a command, a path, a repo, a quote). A memory is **found** by meaning (the
 semantic `query`) or by a literal/`regex` `pattern`, and narrowed by structured filters (tags,
 size); it is **read whole** by `memory_get`; and it **points** at other rows with
-`[[key]]` — another memory's key, or a project's (`[[prj:key]]`; see §8). Its row also holds runtime
+`[[key]]` (see §8). Its row also holds runtime
 bookkeeping (`visits`, `times_useful`) that is never written by hand and never
 embedded.
 
@@ -222,7 +222,7 @@ CREATE VIRTUAL TABLE memory_vec USING vec0(
 CREATE TABLE memory_link (
   from_id INTEGER NOT NULL REFERENCES memory(id) ON DELETE CASCADE,
   to_key  TEXT    NOT NULL,                     -- target KEY, not id: a plain name
-  to_type TEXT    NOT NULL DEFAULT 'memory',    -- memory|project (v6): WHICH table that name is in
+  to_type TEXT    NOT NULL DEFAULT 'memory',    -- memory (v77 retired the project kind)
   rel     TEXT    NOT NULL DEFAULT 'see',        -- see|supersedes|part-of|contradicts
   PRIMARY KEY (from_id, to_key, rel)
 ) WITHOUT ROWID;
@@ -284,35 +284,24 @@ key kind, link target or API. The convention below is the schema; migration 0076
 
 ## 8. Cross-links (wiki semantics)
 
-- **Author:** inline `[[key]]` in `body` (canonical, greppable, exportable). `[[prj:key]]` crosses
-  into the structures half: links live in memory bodies, so a bare token is a *memory* and only the
-  other kind needs saying. `:` cannot occur in a slug (`[a-z0-9-]+`), so no name can squat on the
-  marker — and `[[prj-foo]]` is a memory *called* `prj-foo`, not a project.
-  A token inside a **backtick code span** is literal text, not a reference: a body *about* links
-  writes `` the marker is `[[prj:x]]` `` and becomes no edge (the escape the parser used to lack).
-  An unclosed backtick makes the remainder of the body code.
+- **Author:** inline `[[key]]` in `body` (canonical, greppable, exportable). A token inside a
+  **backtick code span** is literal text, not a reference: a body *about* links writes
+  `` the marker is `[[x]]` `` and becomes no edge (the escape parser). An unclosed backtick makes
+  the remainder of the body code.
 - **Index:** parse to `memory_link(from_id, to_key, to_type, rel)` at write time — a *derived* index.
-  The **type rides on the edge**, never on the key, because one name may exist in both tables
-  (`sessions` the project, `sessions` the memories about it).
 - **By key, never by id:** survives a `reembed`; supports forward refs; dangling links are
-  detected (non-fatal) rather than broken FKs. Resolution is **per kind**, so a missing project and
-  a missing memory are different reports:
-  `SELECT to_key, to_type FROM memory_link l WHERE (l.to_type = 'memory' AND l.to_key NOT IN
-  (SELECT key FROM memory)) OR (l.to_type = 'project' AND l.to_key NOT IN (SELECT key FROM project));`
+  detected (non-fatal) rather than broken FKs:
+  `SELECT to_key, to_type FROM memory_link l WHERE l.to_key NOT IN (SELECT key FROM memory);`
 - **Backlinks:** `SELECT from_id FROM memory_link WHERE to_key = ? AND to_type = 'memory'` → powers
-  one-hop graph expansion in search and the "derived profile" assembly of §9. A project edge is not
-  a backlink of a memory that happens to share its name.
+  one-hop graph expansion in search and the "derived profile" assembly of §9.
 - **Rename:** keys are near-immutable; `rename` deliberately rewrites `[[oldkey]]` across
-  bodies **and** repoints edges — memory edges only, so a project's incoming links are untouched.
-  The renamed row is **re-embedded**: `key` is in the embed projection (§6), so its document moved.
-  The rows whose bodies had `[[oldkey]]` rewritten are *not* re-embedded — links are stripped from
-  the projection, so their document is unchanged by the token swap.
-  **No interface exposes it today**: the CLI verb was its only caller and went with the REPL, so
-  `store::links::rename` is reachable only from tests. A `memory_rename` tool is the obvious way back;
-  the decision is open.
+  bodies **and** repoints edges. The renamed row is **re-embedded**: `key` is in the embed
+  projection (§6), so its document moved. The rows whose bodies had `[[oldkey]]` rewritten are *not*
+  re-embedded — links are stripped from the projection, so their document is unchanged by the token
+  swap.
 - **Embedding:** `[[...]]` stripped from the embed projection; a token inside a backtick code span
   is **kept** — there it is literal text, not a reference.
-- Key charset `[a-z0-9-]+`; the link regex is `\[\[((?:prj:)?[a-z0-9-]+)\]\]`.
+- Key charset `[a-z0-9-]+`; the link regex is `\[\[([a-z0-9-]+)\]\]`.
 
 ## 9. Memory philosophy (how memories are "tuned")
 
@@ -404,7 +393,7 @@ SELECT memory_id, distance FROM memory_vec WHERE embedding MATCH ?1 AND k = ?2 O
 `memory_delete`, `memory_merge`, `memory_fold`,
 `memory_search`,
 `memory_get`, `memory_backlinks`, `memory_upvote`, `memory_stats`,
-`memory_dupes`, `memory_reembed`, `project_upsert`, `project_get`, `project_list`.
+`memory_dupes`, `memory_reembed`.
 
 - **Each tool states its own law in its own description** — that is what the model actually
   reads, so nothing is written twice. The §9 write policy rides on `memory_upsert`'s
@@ -432,17 +421,15 @@ SELECT memory_id, distance FROM memory_vec WHERE embedding MATCH ?1 AND k = ?2 O
   `{"cols":["key",…],"hits":[[…],…]}` (`key` default; `fields` adds columns per §10); link `neighbors`
   (with `expand>0`) carry their own `cols`/`rows` table. `memory_backlinks` →
   `{"cols":["key","title"],"backlinks":[[…],…]}`. `--json`/core keep the keyed form.
-- `memory_upsert` / `project_upsert` are **partial** writes: every field is optional, and an omitted
-  field keeps the value already stored under `key`. That is what lets one field change without
-  resending the row. Empty is an instruction only where empty is a **fact** — `source: ""`,
-  `tags: []`, `owner: []` clear — and is **refused** where empty is nonsense (`title`, `body`,
-  `status`), so an empty `status` cannot quietly read as `todo`. A create (a key with no row) still
-  needs its minimum: a `title` and a `body` for a memory, a `title` for a project.
+- `memory_upsert` is a **partial** write: every field is optional, and an omitted field keeps the
+  value already stored under `key`. That is what lets one field change without resending the row.
+  Empty is an instruction only where empty is a **fact** — `source: ""`, `tags: []` clear — and is
+  **refused** where empty is nonsense (`title`, `body`). A create (a key with no row) needs a
+  `title` and a `body`.
 - The write law is **per-field invalidation**, and it asks one question. *Re-embed?* follows
-  the document (`key` + title + body): `title`/`body` re-embed, `tags`/`source` do not, and
-  a project never does. So a `tags` or `source` edit is *filing*, not *meaning*: it moves no vector.
-  Membership in a project is a `tags` write (`prj:<key>`); `project_upsert`'s `status` still follows
-  the §7.1 date rules.
+  the document (`key` + title + body): `title`/`body` re-embed, `tags`/`source` do not. So a `tags`
+  or `source` edit is *filing*, not *meaning*: it moves no vector. Membership in a project is a
+  `tags` write (`prj:<key>`); the project tag convention is §7.1.
 - `memory_upvote` takes one or more `keys` (`{keys:[…]}`) and bumps `times_useful` for each that
   exists — a feedback sweep in one call. It returns `{status, upvoted:[{key,times_useful}], missing?}`;
   a key that does not exist is reported in `missing` (not fatal), but a sweep that hits **nothing**
@@ -482,12 +469,11 @@ SELECT memory_id, distance FROM memory_vec WHERE embedding MATCH ?1 AND k = ?2 O
   and naming it is the caller's judgement of which memory is stronger: the store has no quality
   signal, and the read telemetry (`visits`, `times_useful`) measures readers, not truth. Then it
   rewrites every `[[from]]` token in every body, repoints the edges in lockstep (dropping any
-  self-link the rewrite would create), repoints any project `preload` naming `from`, and deletes
-  `from`. A caller may fold the prose itself first — the write policy asks for that when the
+  self-link the rewrite would create), and deletes `from`. A caller may fold the prose itself first — the write policy asks for that when the
   survivor should read as one thing — and `integrated` then comes back empty, making the call a pure
   delete. **Verbatim append rather than a generated rewrite** because the store keeps facts straight
   and a model writes the words: a fold this store cannot verify is a way to lose a fact with nothing
-  to notice it. `[[prj:from]]` is not rewritten (that names a project). This is the actor that makes
+  to notice it. This is the actor that makes
   hygiene safe: without it a merge leaves dangling references, so merging never happened. Returns
   `integrated` — the lines it appended on the caller's behalf (`store::links::merge_into`).
 - `memory_fold` is the **append-only cross-pen maintenance verb** (#199). `memory_merge` is a patch,
@@ -505,7 +491,7 @@ SELECT memory_id, distance FROM memory_vec WHERE embedding MATCH ?1 AND k = ?2 O
   configured port (8888) unless `--stdio`. This is the whole read/write path; the tool surface is
   §9–§10.
 - `ellmephant doctor` → paths, schema version and derived-index health: vectors, links, tags,
-  projects, and every kind of rot.
+  history, and every kind of rot.
 - `ellmephant model` → weights cache: `status` | `fetch` | `rm` (§6.5).
 
 An interactive **REPL** and the one-shot store verbs (`add`, `search`, `show`, `list`, `stats`,
@@ -618,17 +604,14 @@ any model is touched; flags are re-checked the same way after they override the 
 - **Memory** — one body of text holding closely related facts: a `key` (identity *and* link
   target), a `title` (the gist), a `body` (the facts), `tags` and a `source`. Found by meaning or
   by a literal/regex pattern, read whole by `memory_get`, cross-linked with `[[key]]`.
-- **Project** — an activity completed over time: a plain-name `key` (shared with `memory` if it
-  wants one), a `title`, a `goal`, mutable
-  `state` prose, a `status`, an `owner` set, `tags`, an ordered `preload`, and `start_date`/`end_date`
-  (the project's own dates; `status` says how it ended, `end_date` only says when). Listed by field
-  (`project_list`), read whole by `project_get`. Never embedded (§7.1).
-- **Preload** — a project's ordered list of memory keys to load as context for working in it
-  ("to work in here, load these"): the boot set, generalized. The order is the payload. The
-  *relation* is `preload`; the column that stores it is `mem_preload`.
+- **Project** — an ordinary memory carrying the `project` tag: its `title` and a record `body`
+  (`goal`, `state`, `owner`, `start_date`, `end_date`, `preload`) plus the `status:<value>` tag
+  and ordinary topic tags. There is no separate project table, type or API (§7.1).
+- **Preload** — a project memory's ordered `preload:` body line: memory keys to load as context
+  for working in it ("to work in here, load these"). The order is the payload.
 - **Membership** — a memory belongs to a project by carrying the `prj:<key>` tag, intersected with
   topic tags by the ordinary `tags` filter (`prj:seaweedfs` + `storage` is "the storage memories
-  belonging to seaweedfs"). No relation, no per-memory limit, nothing to maintain (0007).
+  belonging to seaweedfs"). No relation, no per-memory limit, nothing to maintain.
 - **Derived view / profile** — a composed answer built at query time from atoms; never stored.
 - **Key** — the global-unique slug; identity *and* link target (wiki semantics).
 - **Title / body** — the one-liner and the fact; stored literally and folded into the document embedding.

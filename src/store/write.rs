@@ -38,11 +38,8 @@ fn non_self_links(key: &str, body: &str) -> Vec<(links::Kind, String)> {
         .collect()
 }
 
-fn reply_link((kind, target): (links::Kind, String)) -> String {
-    match kind {
-        links::Kind::Project => format!("prj:{target}"),
-        links::Kind::Memory => target,
-    }
+fn reply_link((_kind, target): (links::Kind, String)) -> String {
+    target
 }
 
 pub(in crate::store) fn write_links(

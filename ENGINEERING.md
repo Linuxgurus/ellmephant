@@ -29,10 +29,8 @@ The decisions the code obeys:
   was written.
 - **A memory is one body of closely related facts**, embedded as one document and matched by
   meaning — which is what makes voting and ranking meaningful.
-- **A project is an activity completed over time.** Work with a beginning, a current state and a
-  place to stand: identity, fields, and its relations to memories. Listed by field and read whole —
-  which is what makes embedding it pointless, so it carries no vector, no votes and no verdict of
-  its own.
+- **A project is an ordinary memory carrying the `project` tag.** Its fields live in a small body
+  record and a `status:<value>` tag: one kind, one embed partition, one history (§7.1).
 - **Everything else is derived.** `memory_vec` (the KNN index), `memory_link` (the `[[key]]` graph)
   and `encode_queue` (the documents that still owe a vector) are computed from the rows and
   rebuildable at any time (the `memory_reembed` tool). The relational store must never lie, so there
@@ -41,13 +39,9 @@ The decisions the code obeys:
   because both are one file — and one background worker indexes it, holding the store lock for a row
   write and *nothing* across the model call. The encoder is the slow part of a write, and it is not
   part of a write (`ENCODE-WORKER.md`).
-- **The two kinds live in different tables, split where the machinery changes** — not on a hunch:
-  "project = memory + type" would ship cheaply and model nothing (SPEC §7.1). **Inside a structure,
-  a relation earns its own table only when its invariant is cross-row:** `contains` has one (a memory
-  has one home, *anywhere* — a column cannot see other rows), `preload` does not (ordered, and order
-  is a property of the list, so it is a column). A project's key is a **plain name** — a memory may
-  share it — so the seam that keeps this one store is the *reference*: `[[prj:x]]` in a body, and
-  `memory_link.to_type` on the edge.
+- **One document kind: `memory`.** A project is a memory tag convention (`project` marker,
+  `prj:<key>` membership), not a table or type (SPEC §7.1). Derived indexes (`memory_vec`,
+  `memory_link`, `encode_queue`, history) all answer to the same row.
 - **Local-first, offline-capable.** `--offline` opens no socket. Weights are data fetched once,
   not code compiled in.
 - **Keys, not dumps.** A hit is `key` + `via` — the caller names the extra `fields` it wants
@@ -70,7 +64,7 @@ The decisions the code obeys:
                                   ▼
                    index::vec  (one document vector per row)
                                   ▼
-      SQLite  memory.db  —  the truth:  `memory` (facts) · `project` (structures)
+      SQLite  memory.db  —  the truth:  `memory` (facts; projects are memories with the `project` tag)
       everything else derived & rebuildable:  `memory_vec` · `memory_link`
                                   ▼
       embed::qwen3  (candle, in-binary)  —  weights under ~/.ellmephant/models/
@@ -89,7 +83,7 @@ law lives in `ops` (above the store) and in `store::rules` (inside it), once, fo
 |---|---|---|
 | Storage | `db`, `migrations/` | open SQLite, pragmas, schema, `meta` kv |
 | Write path | `store`, `store::rules`, `embed`, `index/vec`, `store::encode` | upsert a row: key, tags, links, and a queued document — through two ordered rule lists |
-| Structures | `store::project` | projects: identity, the ordered preload (membership is a tag) |
+| Project tag | `store::project_memory` | reads `project`-tagged memories and their record body |
 | Read path | `search`, `index/vec` | one semantic phrase → KNN over the document vectors |
 | Law (one verb, one definition) | `ops` | the gates a write must pass — credit, the store call — once, for both doors |
 | Interfaces (the doors) | `mcp`, `http_surface`, `wire` | MCP server (HTTP default, stdio option); the REST surface; the wire shapes. Each door extracts → calls → renders, and holds no law |
@@ -101,13 +95,9 @@ law lives in `ops` (above the store) and in `store::rules` (inside it), once, fo
 One SQLite file holds two kinds of thing, and both are truth:
 
 - **`memory`** — memories: one body of closely related facts each, embedded as one document and
-  matched by meaning.
-- **`project`** — projects (v5): an activity completed over time, with its own fields and its
-  ordered `mem_preload` list as a column. Its one relation to memories is *preload*; membership is
-  not a relation at all — a memory joins a project by carrying the `prj:<key>` tag (v7 dropped the
-  `project_memory` table that used to enforce a single home; see SPEC §7.1). A project carries no
-  embedding and no telemetry — those belong to facts, the thing matched by
-  meaning.
+  matched by meaning. A project is a memory carrying the `project` tag; member memories carry
+  `prj:<key>` (SPEC §7.1). The old separate project tables were folded in by 0076 and dropped
+  by 0077.
 
 Everything else is **derived** from those rows and can be rebuilt at any time:
 
@@ -124,12 +114,7 @@ not a column on a row. Ids are local; `key` is the stable identity (upsert targe
 Dimensions are frozen at `CREATE`; changing the embedder's width is a deliberate `reembed`, not an
 implicit migration.
 
-Inside a structure, a relation earns its own table only when its invariant is cross-row: `contains`
-has one (a memory has one home, *anywhere* — a column cannot see other rows), `preload` does not
-(a memory may sit in many projects' lists, and order is a property of the list, so it is a column
-rather than a `position`-ordered rowset). Project keys are plain names, so what lets a key cross
-between the two graphs is the reference: `[[prj:x]]` in a body, and `memory_link.to_type` naming the
-table the key lives in. `links::dangling` resolves per kind.
+Links are ordinary `[[key]]` memory edges; there is one key namespace after the project fold.
 
 ## Embeddings
 
@@ -184,20 +169,15 @@ tags and distances when asked, never dumps**; a body is a `show`/`memory_get` aw
 
 ## Wiki links
 
-Links are authored inline in the body as `[[key]]`, or `[[prj:key]]` to point at a project: links
-live in memory bodies, so a bare token means a memory and only the other kind needs saying. `:`
-cannot occur in a slug, so no name can squat on the marker, and the type rides on the **edge**
-(`memory_link.to_type`) rather than on the key — which is what lets a project and a memory share a
-name. At write time a link becomes a derived
-`memory_link` edge; search finds forward links and backlinks, and `--expand` walks them. Links
-are **by key, never by id**, so they survive a `reembed` and forward references. A `[[key]]`
-with no target is reported by `doctor` as a count rather than an error (per kind: a
-missing memory and a missing project are different rot). `ellmephant
-rename OLD NEW` rewrites the tokens and repoints the memory edges in one transaction.
+Links are authored inline in the body as `[[key]]` and become derived `memory_link` edges at write
+time; search finds forward links and backlinks, and `--expand` walks them. Links are **by key,
+never by id**, so they survive a `reembed` and forward references. A `[[key]]` with no target is
+reported by `doctor` as a count rather than an error. `memory_rename` rewrites the tokens and
+repoints the edges in one transaction.
 
 ## Maintenance
 
-The rows are the source of truth — `memory`, `project`; every index on top of them
+The rows are the source of truth — `memory`; every index on top of them
 is rebuildable.
 
 - `reembed` QUEUES: it drops and recreates the vec0 table when the embedder's width changes (the one
@@ -248,7 +228,7 @@ src/
 ├── model/             weights cache: resolve, fetch, verify
 ├── db/                open, pragmas, migrate(), meta key/value
 ├── embed/             Embedder trait, qwen3, tokenize, projection, the encoder loader
-├── store/             rows: add/get, projects, derived indexes (slug, tags, links, shape),
+├── store/             rows: add/get, project tag reader, derived indexes (slug, tags, links, shape),
 │                      the ordered write rules, and `session` (the façade both doors share)
 ├── index/             the vec0 (KNN) document-vector table
 ├── search/            the semantic phrase search over the store

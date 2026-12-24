@@ -44,11 +44,6 @@ fn id_of(conn: &Connection, key: &str) -> i64 {
 #[test]
 fn a_keyslug_says_which_table_and_which_name() {
     assert_eq!(Kind::Memory.keyslug("sessions"), "memory:sessions");
-    assert_eq!(Kind::Project.keyslug("sessions"), "project:sessions");
-    assert_eq!(
-        Kind::from_keyslug("project:sessions"),
-        Some((Kind::Project, "sessions"))
-    );
     assert_eq!(
         Kind::from_keyslug("memory:sessions"),
         Some((Kind::Memory, "sessions"))
@@ -167,52 +162,30 @@ fn an_entry_whose_row_is_gone_is_dropped_rather_than_left_haunting_the_queue() {
 }
 
 #[test]
-fn project_and_memory_documents_are_queued_owed_and_claimed() {
+fn memory_documents_are_queued_owed_and_claimed() {
     let (_d, conn) = store();
     let embedder = HashEmbedder::new(8);
-    crate::store::project::upsert(
-        &conn,
-        &crate::store::project::Project {
-            key: "sessions".into(),
-            title: "Sessions".into(),
-            goal: "keep handoff".into(),
-            ..Default::default()
-        },
-        None,
-    )
-    .unwrap();
-    enqueue(&conn, "project:sessions", "project doc", PRIORITY_LIVE).unwrap();
     crate::store::add(&conn, &mem("a", "doc")).unwrap();
-    assert_eq!(owed(&conn).unwrap(), 2, "both kinds owe a vector");
+    assert_eq!(owed(&conn).unwrap(), 1);
 
-    let project_claim = claim(&conn, "project:sessions")
-        .unwrap()
-        .expect("project claim");
-    assert_eq!(project_claim.doc(), "project doc");
-    let vector = embedder.embed_one(project_claim.doc()).unwrap();
-    settle_encoded(&conn, &project_claim, &vector).unwrap();
-    assert_eq!(pending(&conn).unwrap(), 1);
-    assert!(
-        index::vec::get(&conn, project_claim.id).unwrap().is_some(),
-        "the settle wrote the project vector under the claimed id"
-    );
-    assert_eq!(index::vec::count_of(&conn, "project").unwrap(), 1);
-    drain(&conn, &embedder, 10).unwrap();
+    let claim = claim(&conn, "memory:a").unwrap().expect("memory claim");
+    assert_eq!(claim.doc(), "a\na\ndoc");
+    let vector = embedder.embed_one(claim.doc()).unwrap();
+    settle_encoded(&conn, &claim, &vector).unwrap();
     assert_eq!(pending(&conn).unwrap(), 0);
+    assert!(index::vec::get(&conn, claim.id).unwrap().is_some());
     assert_eq!(index::vec::count_of(&conn, "memory").unwrap(), 1);
 
     let p = Projection {
         stale: false,
         owed: 0,
         recorded: true,
-        projects_never_embedded: false,
     };
     assert_eq!(p.verdict(1, 40), "current");
     let p = Projection {
         stale: false,
         owed: 0,
         recorded: false,
-        projects_never_embedded: false,
     };
     assert_eq!(p.verdict(0, 0), "unrecorded");
 }

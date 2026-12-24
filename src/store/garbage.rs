@@ -22,8 +22,7 @@ use crate::store::health::LOG_CLASS_PREFIXES;
 pub const SCOPE: &str = "visible";
 
 pub const SCOPE_NOTE: &str = "Rows are filtered through the caller's own Reader, and so are the \
-link counters: an edge counts only when the OTHER END is visible too. Versions and preload \
-membership key off the row itself and off `project`, neither of which has an audience.";
+link counters: an edge counts only when the OTHER END is visible too.";
 
 pub const DEFAULT_MIN_SCORE: f64 = 60.0;
 pub const DEFAULT_AGE_MIN_DAYS: i64 = 21;
@@ -58,7 +57,6 @@ pub struct Evidence {
     pub visits: i64,
     pub versions: i64,
     pub age_days: i64,
-    pub in_preload: bool,
     pub degree: i64,
 }
 
@@ -133,7 +131,6 @@ struct Candidate {
     out_links: i64,
     versions: i64,
     foreign_editor: bool,
-    in_preload: bool,
 }
 
 impl Candidate {
@@ -151,20 +148,14 @@ const CANDIDATE_SQL: &str = "SELECT m.key, m.title, m.body, m.tags, m.times_usef
                   WHERE l.to_key = m.key AND l.to_type = 'memory'
                     AND l.from_id IN (SELECT c.id FROM memory c WHERE {pred})) AS in_links,
                 (SELECT count(DISTINCT l.to_key) FROM memory_link l
-                  WHERE l.from_id = m.id
-                    AND (l.to_type = 'project'
-                         OR l.to_key IN (SELECT t.key FROM memory t WHERE {pred}))) AS out_links,
+                  WHERE l.from_id = m.id AND l.to_type = 'memory'
+                    AND l.to_key IN (SELECT t.key FROM memory t WHERE {pred})) AS out_links,
                 (SELECT count(*) FROM memory_version v
                   WHERE v.type = 'memory' AND v.key = m.key) AS versions,
                 EXISTS(SELECT 1 FROM memory_version v JOIN pen p ON p.id = v.edited_by
                         WHERE v.type = 'memory' AND v.key = m.key
                           AND lower(p.name) <> lower(coalesce(m.asserted_by, '')))
-                    AS foreign_editor,
-                -- The LIKE interpolates `m.key`, which looks like the classic wildcard bug and is
-                -- not: keys are slugified to `[a-z0-9-]` at write time, so `%` and `_` cannot appear.
-                EXISTS(SELECT 1 FROM project pr
-                        WHERE (',' || pr.mem_preload || ',') LIKE '%,' || m.key || ',%')
-                    AS in_preload
+                    AS foreign_editor
            FROM memory m WHERE {pred}";
 
 /// A rot criterion as a predicate over a `Candidate`. Each criterion is defined exactly once,
@@ -191,7 +182,6 @@ static NO_OUTBOUND: Spec = Spec::new(|c| c.out_links == 0);
 static ISOLATED: Spec = Spec::new(|c| c.degree() == 0);
 static UNTAGGED: Spec = Spec::new(|c| c.tags.is_empty());
 static NEVER_TOUCHED: Spec = Spec::new(|c| c.versions == 0);
-static IN_PRELOAD: Spec = Spec::new(|c| c.in_preload);
 /// No votes, no inbound links, no versions: no defence and no history.
 static UNDEFENDED: Spec =
     Spec::new(|c| UNVOTED.holds(c) && UNLINKED.holds(c) && NEVER_TOUCHED.holds(c));
@@ -261,7 +251,7 @@ static CLASS_SPECS: &[ClassSpec] = &[
     },
     ClassSpec {
         class: "undefended",
-        applies: |c, _| UNDEFENDED.holds(c) && !IN_PRELOAD.holds(c),
+        applies: |c, _| UNDEFENDED.holds(c),
     },
     ClassSpec {
         class: "isolated",
@@ -292,10 +282,6 @@ struct VerbSpec {
 }
 
 static VERB_SPECS: &[VerbSpec] = &[
-    VerbSpec {
-        verb: "read",
-        applies: |c, _| IN_PRELOAD.holds(c),
-    },
     VerbSpec {
         verb: "delete",
         applies: |c, has_text| has_text && NEVER_TOUCHED.holds(c),
@@ -330,7 +316,6 @@ pub fn find_seen(conn: &Connection, reader: &Reader, args: &Args) -> Result<Repo
             out_links: r.get(8)?,
             versions: r.get(9)?,
             foreign_editor: r.get::<_, i64>(10)? != 0,
-            in_preload: r.get::<_, i64>(11)? != 0,
         })
     })?;
 
@@ -364,9 +349,7 @@ pub fn find_seen(conn: &Connection, reader: &Reader, args: &Args) -> Result<Repo
 
 /// The row, or `None` when the caller's filters or the score exclude it.
 fn nominated(candidate: Candidate, args: &Args) -> Option<Row> {
-    if !args.include_protected
-        && (candidate.in_preload || candidate.votes >= 5 || candidate.in_links >= 3)
-    {
+    if !args.include_protected && (candidate.votes >= 5 || candidate.in_links >= 3) {
         return None;
     }
     if candidate.votes > args.max_votes || candidate.in_links > args.max_in_links {
@@ -390,7 +373,6 @@ fn nominated(candidate: Candidate, args: &Args) -> Option<Row> {
         visits: candidate.visits,
         versions: candidate.versions,
         age_days: candidate.age_days,
-        in_preload: candidate.in_preload,
         degree,
     });
     let class = class_of(&candidate, text_class.is_some());
@@ -513,14 +495,9 @@ fn verb_of(candidate: &Candidate, has_text: bool) -> &'static str {
 }
 
 fn reason(candidate: &Candidate, text: Option<&'static str>) -> String {
-    let preload = if IN_PRELOAD.holds(candidate) {
-        "in a preload"
-    } else {
-        "not in a preload"
-    };
     let text = text.map_or_else(String::new, |t| format!(", text class `{t}`"));
     format!(
-        "{} votes, {} inbound, {} outbound, {} versions, {preload}, {} days old{text}",
+        "{} votes, {} inbound, {} outbound, {} versions, {} days old{text}",
         candidate.votes,
         candidate.in_links,
         candidate.out_links,
@@ -596,7 +573,6 @@ mod tests {
             out_links,
             versions,
             foreign_editor: false,
-            in_preload: false,
         }
     }
 
@@ -690,13 +666,6 @@ mod tests {
         assert_eq!(round1(total), 22.0);
         assert_eq!(class_of(&untagged, text.is_some()), "untagged");
         assert_eq!(verb_of(&untagged, text.is_some()), "retag");
-
-        let mut preloaded = raw(0, 0, 0, 0, 100);
-        preloaded.in_preload = true;
-        let (total, _, text) = score(&preloaded, &args).unwrap();
-        assert_eq!(round1(total), 83.7);
-        assert_eq!(class_of(&preloaded, text.is_some()), "isolated");
-        assert_eq!(verb_of(&preloaded, text.is_some()), "read");
     }
 
     #[test]
@@ -707,8 +676,6 @@ mod tests {
         };
         let mut text_record = raw(0, 0, 0, 0, 0);
         text_record.key = "hygiene-run".into();
-        let mut preloaded = raw(0, 0, 0, 0, 100);
-        preloaded.in_preload = true;
         let candidates = [
             raw(0, 0, 0, 0, 21),
             raw(1, 0, 0, 1, 0),
@@ -717,7 +684,6 @@ mod tests {
             raw(1, 1, 1, 0, 0),
             raw(5, 3, 3, 2, 100),
             text_record,
-            preloaded,
         ];
 
         for candidate in &candidates {
@@ -733,7 +699,7 @@ mod tests {
                 text.is_some(),
                 "text points follow the text verdict: {candidate:?}"
             );
-            if UNDEFENDED.holds(candidate) && !IN_PRELOAD.holds(candidate) {
+            if UNDEFENDED.holds(candidate) {
                 assert!(
                     matches!(class, "undefended" | "record"),
                     "{class} for {candidate:?}"
@@ -742,12 +708,7 @@ mod tests {
             if has_text {
                 assert!(UNDEFENDED.holds(candidate));
                 assert_eq!(class, "record");
-                let expected_verb = if IN_PRELOAD.holds(candidate) {
-                    "read"
-                } else {
-                    "delete"
-                };
-                assert_eq!(verb, expected_verb);
+                assert_eq!(verb, "delete");
             }
             match class {
                 "record" => {
@@ -755,7 +716,7 @@ mod tests {
                     assert_eq!(components.text, POINTS_TEXT_CLASS);
                 }
                 "undefended" => {
-                    assert!(UNDEFENDED.holds(candidate) && !IN_PRELOAD.holds(candidate));
+                    assert!(UNDEFENDED.holds(candidate));
                     assert_ne!(verb, "read");
                 }
                 "isolated" => assert!(ISOLATED.holds(candidate)),
@@ -767,28 +728,13 @@ mod tests {
                 other => panic!("unexpected class {other}"),
             }
             match verb {
-                "retag" => {
-                    assert!(UNTAGGED.holds(candidate) && !IN_PRELOAD.holds(candidate));
-                }
-                "relink" => {
-                    assert!(ISOLATED.holds(candidate) && !IN_PRELOAD.holds(candidate));
-                }
-                "rewrite" => {
-                    assert!(NEVER_TOUCHED.holds(candidate) && !IN_PRELOAD.holds(candidate));
-                }
+                "retag" => assert!(UNTAGGED.holds(candidate)),
+                "relink" => assert!(ISOLATED.holds(candidate)),
+                "rewrite" => assert!(NEVER_TOUCHED.holds(candidate)),
                 "delete" => assert!(has_text && NEVER_TOUCHED.holds(candidate)),
                 "read" => {}
                 other => panic!("unexpected verb {other}"),
             }
-            let preload_phrase = if IN_PRELOAD.holds(candidate) {
-                ", in a preload, "
-            } else {
-                ", not in a preload, "
-            };
-            assert!(
-                reason.contains(preload_phrase),
-                "{reason} for {candidate:?}"
-            );
             if let Some(label) = text {
                 assert!(reason.contains(&format!("text class `{label}`")));
             }

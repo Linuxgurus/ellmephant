@@ -62,7 +62,6 @@ pub struct Query {
     pub max_in_links: Option<i64>,
     pub min_out_links: Option<i64>,
     pub max_out_links: Option<i64>,
-    pub in_preload: bool,
     pub min_age_days: Option<u32>,
     pub title: Option<String>,
     pub status: Option<String>,
@@ -111,7 +110,6 @@ pub struct Usage {
     pub versions: i64,
     pub in_links: i64,
     pub out_links: i64,
-    pub in_preload: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -510,8 +508,6 @@ fn hydrate_usage(conn: &Connection, hits: &mut [Hit]) -> Result<()> {
     }
     let ids: Vec<i64> = hits.iter().map(|h| h.id).collect();
     let marks = vec!["?"; ids.len()].join(",");
-    // #273's `out_links` counts MEMORY targets, symmetric with `in_links` (which is memory-only).
-    // A `[[prj:…]]` link is a project edge, not a memory degree.
     let mut stmt = conn.prepare(&format!(
         "SELECT m.id, m.visits, m.times_useful, m.created, m.updated,
                 (SELECT count(*) FROM memory_version v
@@ -519,9 +515,7 @@ fn hydrate_usage(conn: &Connection, hits: &mut [Hit]) -> Result<()> {
                 (SELECT count(DISTINCT l.from_id) FROM memory_link l
                   WHERE l.to_key = m.key AND l.to_type = 'memory') AS in_links,
                 (SELECT count(DISTINCT l.to_key) FROM memory_link l
-                  WHERE l.from_id = m.id AND l.to_type = 'memory') AS out_links,
-                EXISTS(SELECT 1 FROM project p
-                        WHERE (',' || p.mem_preload || ',') LIKE '%,' || m.key || ',%') AS in_preload
+                  WHERE l.from_id = m.id AND l.to_type = 'memory') AS out_links
            FROM memory m WHERE m.id IN ({marks})"
     ))?;
     let mut usage = std::collections::HashMap::with_capacity(ids.len());
@@ -536,10 +530,6 @@ fn hydrate_usage(conn: &Connection, hits: &mut [Hit]) -> Result<()> {
                 versions: r.get(5)?,
                 in_links: r.get(6)?,
                 out_links: r.get(7)?,
-                // ★ The LIKE interpolates `m.key`, which looks like the classic wildcard bug and
-                // is not: keys are slugified to `[a-z0-9-]` at write time, so `%` and `_` cannot
-                // appear. The stored preload list is comma-separated with no spaces.
-                in_preload: r.get::<_, i64>(8)? != 0,
             },
         ))
     })?;
@@ -573,7 +563,6 @@ fn predicate_set(
         max_in_links_predicate(conn, q)?,
         min_out_links_predicate(conn, q)?,
         max_out_links_predicate(conn, q)?,
-        preload_predicate(conn, q)?,
         age_predicate(conn, q)?,
     ];
     let mut sets = Vec::new();
@@ -723,20 +712,6 @@ fn max_out_links_predicate(conn: &Connection, q: &Query) -> Result<Option<Predic
         return Ok(None);
     };
     Ok(Some(("max_out_links", out_link_ids(conn, "<=", max)?)))
-}
-
-fn preload_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
-    if !q.in_preload {
-        return Ok(None);
-    }
-    let ids = sql_ids(
-        conn,
-        "SELECT m.id FROM memory m WHERE EXISTS(
-             SELECT 1 FROM project p
-              WHERE (',' || p.mem_preload || ',') LIKE '%,' || m.key || ',%')",
-        &[],
-    )?;
-    Ok(Some(("in_preload", ids)))
 }
 
 fn age_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
@@ -980,69 +955,6 @@ fn semantic_ids(
         max_distance: q.max_distance,
     };
     index::vec::knn(conn, &query_vector, &hint, Some("memory"))
-}
-
-pub fn run_projects(
-    conn: &Connection,
-    embedder: &dyn Embedder,
-    query: &str,
-    k: usize,
-    max_distance: Option<f32>,
-) -> Result<Bundle> {
-    let text = query.trim();
-    if text.is_empty() {
-        return Ok(Bundle {
-            search: Some(SearchMeta {
-                max_distance,
-                semantic_candidates: 0,
-                lexical_candidates: 0,
-                predicates: Vec::new(),
-                truncated: false,
-                total: None,
-            }),
-            ..Bundle::default()
-        });
-    }
-    let vector = embedder.embed_query(text)?;
-    let hint = index::vec::Knn {
-        k: k.max(1),
-        max_distance,
-    };
-    let ranked = index::vec::knn_keys(conn, &vector, &hint, "project")?;
-    let mut hits = Vec::new();
-    for (key, distance) in &ranked {
-        let Some(project) = crate::store::project::get(conn, key)? else {
-            continue;
-        };
-        hits.push(Hit {
-            id: project.rowid,
-            key: project.key.clone(),
-            title: project.title.clone(),
-            tags: project.tags.clone(),
-            chars: projection::project_document(&project.title, &project.goal, &project.state)
-                .chars()
-                .count(),
-            via: Via::Semantic,
-            distance: Some(*distance),
-            score: None,
-            usage: None,
-        });
-    }
-    let meta = SearchMeta {
-        max_distance,
-        semantic_candidates: hits.len(),
-        lexical_candidates: 0,
-        predicates: Vec::new(),
-        truncated: false,
-        total: None,
-    };
-    Ok(Bundle {
-        semantic: Some(hits.clone()),
-        lexical: None,
-        hits,
-        neighbors: Vec::new(),
-        search: Some(meta),
-    })
 }
 
 pub fn expand(

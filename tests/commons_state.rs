@@ -94,11 +94,9 @@ fn migration_classifies_commons_by_release_receipt_and_reports_counts_and_rule()
         .unwrap();
     conn.execute_batch(
         "ALTER TABLE memory ADD COLUMN recheck_by TEXT;
-         ALTER TABLE project ADD COLUMN recheck_by TEXT;
          ALTER TABLE memory_link ADD COLUMN asserted_by TEXT NOT NULL DEFAULT 'anonymous';
          ALTER TABLE memory_link ADD COLUMN asserted_at TEXT;
          CREATE INDEX idx_memory_recheck_by ON memory(recheck_by);
-         CREATE INDEX idx_project_recheck_by ON project(recheck_by);
          CREATE INDEX idx_memory_link_rel ON memory_link(rel);",
     )
     .unwrap();
@@ -129,6 +127,25 @@ fn migration_classifies_commons_by_release_receipt_and_reports_counts_and_rule()
              misses INTEGER NOT NULL DEFAULT 0,
              PRIMARY KEY (seq, pen_id)
          );",
+    )
+    .unwrap();
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS project (
+            key TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            goal TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'todo',
+            owner TEXT NOT NULL DEFAULT '',
+            tags TEXT NOT NULL DEFAULT '',
+            mem_preload TEXT NOT NULL DEFAULT '',
+            created TEXT NOT NULL DEFAULT (datetime('now')),
+            updated TEXT NOT NULL DEFAULT (datetime('now')),
+            start_date TEXT NOT NULL DEFAULT '',
+            end_date TEXT NOT NULL DEFAULT '',
+            recheck_by TEXT,
+            CHECK (status IN ('todo', 'active', 'paused', 'done', 'aborted'))
+        );",
     )
     .unwrap();
     conn.pragma_update(None, "user_version", 64).unwrap();

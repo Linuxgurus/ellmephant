@@ -11,7 +11,7 @@ use crate::names::{Audience, Key, Pen};
 use crate::store::audience::ReportScope;
 
 pub(in crate::store) static LINK_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\[\[((?:prj:)?[a-z0-9-]+)\]\]").expect("link regex is valid"));
+    LazyLock::new(|| Regex::new(r"\[\[([a-z0-9-]+)\]\]").expect("link regex is valid"));
 
 pub(in crate::store) fn spans(s: &str) -> Vec<(bool, &str)> {
     let mut out = Vec::new();
@@ -28,7 +28,7 @@ pub(in crate::store) fn spans(s: &str) -> Vec<(bool, &str)> {
     out
 }
 
-pub use super::kind::{Kind, PROJECT_MARKER, parse_target};
+pub use super::kind::Kind;
 
 pub fn extract_links(body: &str) -> Vec<(Kind, String)> {
     let mut seen = Vec::new();
@@ -37,7 +37,7 @@ pub fn extract_links(body: &str) -> Vec<(Kind, String)> {
             continue;
         }
         for cap in LINK_RE.captures_iter(segment) {
-            let target = parse_target(&cap[1]);
+            let target = (Kind::Memory, cap[1].to_string());
             if !seen.contains(&target) {
                 seen.push(target);
             }
@@ -86,8 +86,7 @@ pub fn rewrite_links(body: &str, from: &str, to: &str) -> (String, bool) {
             } else {
                 LINK_RE
                     .replace_all(segment, |caps: &regex::Captures| {
-                        let (kind, key) = parse_target(&caps[1]);
-                        if kind == Kind::Memory && key == from {
+                        if &caps[1] == from {
                             changed = true;
                             format!("[[{to}]]")
                         } else {
@@ -264,8 +263,8 @@ fn dangling_rows(
         conn,
         "SELECT l.to_key, l.to_type, m.key, m.audience FROM memory_link l
            JOIN memory m ON m.id = l.from_id
-          WHERE ((l.to_type = 'memory'  AND l.to_key NOT IN (SELECT key FROM memory))
-              OR (l.to_type = 'project' AND l.to_key NOT IN (SELECT key FROM project)))
+          WHERE l.to_type = 'memory'
+            AND l.to_key NOT IN (SELECT key FROM memory)
             AND ({pred})
           ORDER BY l.to_key, m.key",
         |r| {
@@ -282,24 +281,6 @@ fn dangling_rows(
         .filter(|(_, _, _, audience)| reader.sees(audience))
         .map(|(to_key, to_type, from_key, _)| (to_key, to_type, from_key, Kind::Memory))
         .collect();
-    let mut stmt = conn.prepare(
-        "SELECT l.to_key, l.to_type, l.project_key FROM project_link l
-           JOIN project p ON p.key = l.project_key
-          WHERE ((l.to_type = 'memory'  AND l.to_key NOT IN (SELECT key FROM memory))
-              OR (l.to_type = 'project' AND l.to_key NOT IN (SELECT key FROM project)))
-          ORDER BY l.to_key, l.project_key",
-    )?;
-    let project_rows = stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            Kind::from_stored(&r.get::<_, String>(1)?),
-            r.get::<_, String>(2)?,
-        ))
-    })?;
-    for row in project_rows {
-        let (to_key, to_type, from_key) = row?;
-        out.push((to_key, to_type, from_key, Kind::Project));
-    }
     out.sort_by(|a, b| {
         a.0.cmp(&b.0)
             .then_with(|| a.1.cmp(&b.1))
@@ -319,9 +300,8 @@ pub fn reparse(conn: &Connection) -> Result<usize> {
     for (id, key, body) in &rows {
         crate::store::write_links(&tx, *id, key, body)?;
     }
-    let projects = crate::store::project::reparse(&tx)?;
     tx.commit()?;
-    Ok(rows.len() + projects)
+    Ok(rows.len())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -329,8 +309,6 @@ pub struct MergeInto {
     pub from: Key,
     pub into: Key,
     pub bodies: usize,
-    pub projects: usize,
-    pub preloads: usize,
     pub integrated: Vec<String>,
 }
 
@@ -439,12 +417,6 @@ pub fn merge_into(
         Some(from_id),
         &format!("merge from {from}"),
     )?;
-    let projects = crate::store::project::rewrite_states(&tx, &from, &into)?;
-    tx.execute(
-        "UPDATE OR REPLACE project_link SET to_key = ?2
-          WHERE to_key = ?1 AND to_type = 'memory'",
-        params![from, into],
-    )?;
     tx.execute(
         "UPDATE OR REPLACE memory_link SET to_key = ?2
           WHERE to_key = ?1 AND to_type = 'memory'",
@@ -456,7 +428,6 @@ pub fn merge_into(
             AND to_key = (SELECT key FROM memory WHERE id = memory_link.from_id)",
         [],
     )?;
-    let preloads = crate::store::project::repoint_preload(&tx, &from, &into)?;
     crate::store::version::snapshot(
         &tx,
         Kind::Memory,
@@ -471,8 +442,6 @@ pub fn merge_into(
         "action": "merge",
         "integrated": integrated.len(),
         "bodies": bodies,
-        "projects": projects,
-        "preloads": preloads,
         "before": {
             "from": crate::store::rewrite::sizes(&from_body),
             "into": crate::store::rewrite::sizes(&into_body),
@@ -500,8 +469,6 @@ pub fn merge_into(
         from,
         into,
         bodies,
-        projects,
-        preloads,
         integrated,
     })
 }
@@ -668,7 +635,7 @@ pub fn backlinks(
         return Ok(Vec::new());
     }
     let scope = reader.scope();
-    let mut rows = scope.query(
+    let rows = scope.query(
         conn,
         "SELECT m.key, m.title FROM memory_link l JOIN memory m ON m.id = l.from_id
           WHERE l.to_key = ? AND l.to_type = 'memory' AND ({pred}) ORDER BY m.key",
@@ -681,25 +648,6 @@ pub fn backlinks(
             })
         },
     )?;
-    let mut stmt = conn.prepare(
-        "SELECT p.key, p.title FROM project_link l JOIN project p ON p.key = l.project_key
-          WHERE l.to_key = ?1 AND l.to_type = 'memory' ORDER BY p.key",
-    )?;
-    let projects = stmt.query_map(params![key], |r| {
-        Ok(Backlink {
-            key: r.get(0)?,
-            title: r.get(1)?,
-            from_type: Kind::Project,
-        })
-    })?;
-    for row in projects {
-        rows.push(row?);
-    }
-    rows.sort_by(|a, b| {
-        a.key
-            .cmp(&b.key)
-            .then_with(|| a.from_type.cmp(&b.from_type))
-    });
     Ok(rows)
 }
 

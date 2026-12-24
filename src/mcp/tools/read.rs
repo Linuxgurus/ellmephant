@@ -390,7 +390,7 @@ impl MemoryServer {
 
     #[tool(
         name = "memory_backlinks",
-        description = "List referrers whose prose points at memory `key` with `[[…]]`: memory bodies and project `state` both count, and `from_type` says which (`memory` or `project`).",
+        description = "List referrers whose memory body points at `key` with `[[…]]`.",
         annotations(
             title = "Backlinks",
             read_only_hint = true,
@@ -418,7 +418,7 @@ impl MemoryServer {
 
     #[tool(
         name = "memory_dangling",
-        description = "List every BROKEN `[[…]]` edge as a row: the referrer (`from`), the source kind (`from_type`: `memory` or `project`), the target that resolves to nothing (`to`), and the table it was expected in (`to_type`). Sources include memory bodies and project `state`. ★ Read through the caller's own Reader: an edge is only listed when its REFERRER is visible to you, so a private note's broken links are not reported to anyone else. A target that exists but whose audience does not contain the referrer's — a cross-audience edge forbidden by the allusion rule — is neither dangling nor healthy: it is withheld from every ordinary reader and shown to a maintenance reader in `withheld` instead, and `ellmephant repair --apply` removes the forbidden tokens. ★ `memory_stats.dangling` counts DISTINCT MISSING TARGETS, not edges — two bodies pointing at one missing key are `dangling: 1` and TWO rows here, so the count can never tell you which body to repair. Repair by deleting the token, renaming the target, or writing the missing memory; an empty list is the only proof the count is honestly 0. ★ The reply states `scope_info` (`over the N rows you can see`); an empty list means no visible broken edge, never that the store is clean. Detection runs globally and a finding is shown only to a reader who can see its referrer.",
+        description = "List every BROKEN `[[…]]` edge as a row: the referrer (`from`), the target that resolves to nothing (`to`), and the kind it was expected in (`to_type`). ★ Read through the caller's own Reader: an edge is only listed when its REFERRER is visible to you, so a private note's broken links are not reported to anyone else. A target that exists but whose audience does not contain the referrer's — a cross-audience edge forbidden by the allusion rule — is neither dangling nor healthy: it is withheld from every ordinary reader and shown to a maintenance reader in `withheld` instead, and `ellmephant repair --apply` removes the forbidden tokens. ★ `memory_stats.dangling` counts DISTINCT MISSING TARGETS, not edges — two bodies pointing at one missing key are `dangling: 1` and TWO rows here, so the count can never tell you which body to repair. Repair by deleting the token, renaming the target, or writing the missing memory; an empty list is the only proof the count is honestly 0. ★ The reply states `scope_info` (`over the N rows you can see`); an empty list means no visible broken edge, never that the store is clean. Detection runs globally and a finding is shown only to a reader who can see its referrer.",
         annotations(
             title = "Dangling links",
             read_only_hint = true,
@@ -503,7 +503,7 @@ impl MemoryServer {
 
     #[tool(
         name = "memory_garbage",
-        description = "Rank the rows most likely to be garbage — a REVIEW QUEUE, never a delete list. Read-only, no encoder, one query; its counters are correlated subqueries per row, so this is a sweep-time call, not a hot-path one. ★ The score (0-100) is additive and fully decomposed beside every row (`components`: age, silence, unlinked, isolated, unmaintained, untagged, optional text), so the ranking can be argued with rather than trusted. Signals come from the tables only: upvotes, distinct inbound/outbound links, version snapshots, tags, project preload. Hard exclusions (never returned unless `include_protected`): in a project preload, 5+ votes, 3+ inbound links. Defaults: `min_score` 60, `age_min_days` 21, 0.3 points/day after the floor, `max_votes` 0, `max_in_links` 0. `visits` is returned as evidence and NEVER scored — it counts automation, not interest. `likely_verb` is a proposal (`read` is a complete answer); this call changes nothing. VISIBLE-scoped: `scope: \"visible\"`, `scope_info` states `over the N rows you can see`, and the reply states the true `total` before `limit`; an empty list means no visible nomination, never that the store is clean.",
+        description = "Rank the rows most likely to be garbage — a REVIEW QUEUE, never a delete list. Read-only, no encoder, one query; its counters are correlated subqueries per row, so this is a sweep-time call, not a hot-path one. ★ The score (0-100) is additive and fully decomposed beside every row (`components`: age, silence, unlinked, isolated, unmaintained, untagged, optional text), so the ranking can be argued with rather than trusted. Signals come from the tables only: upvotes, distinct inbound/outbound links, version snapshots, tags. Hard exclusions (never returned unless `include_protected`): 5+ votes or 3+ inbound links. Defaults: `min_score` 60, `age_min_days` 21, 0.3 points/day after the floor, `max_votes` 0, `max_in_links` 0. `visits` is returned as evidence and NEVER scored — it counts automation, not interest. `likely_verb` is a proposal (`read` is a complete answer); this call changes nothing. VISIBLE-scoped: `scope: \"visible\"`, `scope_info` states `over the N rows you can see`, and the reply states the true `total` before `limit`; an empty list means no visible nomination, never that the store is clean.",
         annotations(
             title = "Likely garbage (ranked)",
             read_only_hint = true,
@@ -652,8 +652,7 @@ impl MemoryServer {
 
     #[tool(
         name = "memory_reparse",
-        description = "Rebuild the `[[link]]` graph from every memory body and every project \
-                       `state` — NO model, NO queue, milliseconds. Edge derivation happens at \
+        description = "Rebuild the `[[link]]` graph from every memory body — NO model, NO queue, milliseconds. Edge derivation happens at \
                        write time, so a textual rewrite (rename, merge), a parser change, or an \
                        older binary can leave edges the bodies no longer imply. \
                        `memory_reembed` repairs the same thing but loads the model and queues the \
@@ -734,7 +733,6 @@ fn query_from(p: SearchParams, k: usize, max_distance: Option<f32>, wants_usage:
         max_in_links: p.max_in_links,
         min_out_links: p.min_out_links,
         max_out_links: p.max_out_links,
-        in_preload: false,
         min_age_days: p.min_age_days,
         title: p.title,
         status: p.status,

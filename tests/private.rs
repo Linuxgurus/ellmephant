@@ -123,7 +123,6 @@ fn search_shows_it_to_the_author_and_nobody_else() -> Result<()> {
         max_in_links: None,
         min_out_links: None,
         max_out_links: None,
-        in_preload: false,
         min_age_days: None,
         usage: false,
     };
@@ -193,7 +192,6 @@ fn a_tag_filter_does_not_answer_questions_about_hidden_rows() -> Result<()> {
         max_in_links: None,
         min_out_links: None,
         max_out_links: None,
-        in_preload: false,
         min_age_days: None,
         usage: false,
     };
@@ -295,37 +293,6 @@ fn another_pen_cannot_publish_what_it_cannot_read() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn project_preload_omits_what_the_reader_cannot_see() -> Result<()> {
-    let dir = tempfile::tempdir().unwrap();
-    let conn = seeded(dir.path());
-    store::project::upsert(
-        &conn,
-        &store::project::Project {
-            key: "prj".into(),
-            title: "a project".into(),
-            ..Default::default()
-        },
-        Some(&["open-note".to_string(), "stets-note".to_string()]),
-    )?;
-    let mine = store::project::preload(
-        &conn,
-        "prj",
-        store::project::Hydrate::None,
-        &Reader::pen(&ellmephant::names::Pen::new("stet").unwrap()),
-    )?;
-    assert_eq!(mine.len(), 2);
-    let theirs = store::project::preload(
-        &conn,
-        "prj",
-        store::project::Hydrate::None,
-        &Reader::pen(&ellmephant::names::Pen::new("james").unwrap()),
-    )?;
-    assert_eq!(theirs.len(), 1, "the private entry is absent, not null");
-    assert_eq!(theirs[0].key, "open-note");
-    Ok(())
-}
-
 fn tree(conn: &rusqlite::Connection) {
     conn.execute_batch(
         "INSERT OR IGNORE INTO pen (name, kind) VALUES ('estate', 'self');
@@ -368,7 +335,6 @@ fn all_q() -> Query {
         max_in_links: None,
         min_out_links: None,
         max_out_links: None,
-        in_preload: false,
         min_age_days: None,
         usage: false,
     }

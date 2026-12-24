@@ -30,42 +30,6 @@ pub const DELETED_TABLE: &str = "document_vec_deleted";
 
 const LEGACY_TABLE: &str = "memory_vec";
 
-const PROJECT_ID_BASE: i64 = 1_i64 << 40;
-
-pub fn project_id(rowid: i64) -> i64 {
-    PROJECT_ID_BASE + rowid
-}
-
-pub fn knn_keys(
-    conn: &Connection,
-    query: &[f32],
-    hint: &Knn,
-    kind: &str,
-) -> Result<Vec<(String, f32)>> {
-    if query.is_empty() {
-        return Err(Error::Config("empty query vector".into()));
-    }
-    if !table_exists(conn)? {
-        return Ok(Vec::new());
-    }
-    let k = i64::try_from(hint.k).map_err(|_| Error::Config("k too large".into()))?;
-    let sql = format!(
-        "SELECT key, distance FROM {TABLE} \
-         WHERE embedding MATCH ?1 AND k = ?2 AND type = ?3 ORDER BY distance"
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let mut rows = stmt.query(params![to_blob(query), k, kind])?;
-    let mut out: Vec<(String, f32)> = Vec::new();
-    while let Some(row) = rows.next()? {
-        out.push((row.get(0)?, row.get(1)?));
-    }
-    drop(rows);
-    if let Some(max) = hint.max_distance {
-        out.retain(|(_, d)| *d <= max);
-    }
-    Ok(out)
-}
-
 pub fn register_extension() {
     type EntryPoint = unsafe extern "C" fn(
         *mut rusqlite::ffi::sqlite3,

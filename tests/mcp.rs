@@ -718,15 +718,15 @@ async fn upsert_patches_one_field_over_the_transport() {
         &client,
         "memory_upsert",
         serde_json::json!({
-            "key": "note", "body": "the facts [[other]] and [[prj:chronos]]"
+            "key": "note", "body": "the facts [[other]] and [[chronos]]"
         }),
     )
     .await;
     let v: serde_json::Value = serde_json::from_str(&text(&linked)).expect("json");
-    assert_eq!(v["body_chars"], serde_json::json!(39));
+    assert_eq!(v["body_chars"], serde_json::json!(35));
     assert_eq!(
         v["links"],
-        serde_json::json!(["other", "prj:chronos"]),
+        serde_json::json!(["other", "chronos"]),
         "the reply names the edges in the written body"
     );
 

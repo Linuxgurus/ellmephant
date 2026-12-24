@@ -1,10 +1,9 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::names::Pen;
 use crate::store::links::Kind;
-use crate::store::tags as tag_codec;
 
 pub const MEMORY: &str = "memory";
 
@@ -38,10 +37,7 @@ pub(crate) fn snapshot(
     key: &str,
     note: Option<&str>,
 ) -> Result<i64> {
-    let (content, fts_body, edited_by) = match kind {
-        Kind::Memory => memory_snapshot(tx, id)?,
-        Kind::Project => project_snapshot(tx, key)?,
-    };
+    let (content, fts_body, edited_by) = memory_snapshot(tx, id)?;
     let n: i64 = tx.query_row(
         "SELECT COALESCE(MAX(n), 0) + 1 FROM memory_version WHERE type = ?1 AND key = ?2",
         params![kind.as_str(), key],
@@ -105,85 +101,6 @@ fn memory_snapshot(tx: &Connection, id: i64) -> Result<(String, String, Option<i
     })
     .to_string();
     let edited_by = pen_id_by_name(tx, last_written_by.as_deref())?;
-    Ok((content, body, edited_by))
-}
-
-type ProjectSnapshotRow = (
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    Option<String>,
-    Option<String>,
-);
-
-fn project_snapshot(tx: &Connection, key: &str) -> Result<(String, String, Option<i64>)> {
-    let (
-        k,
-        title,
-        goal,
-        state,
-        status,
-        owner,
-        tags,
-        preload,
-        created,
-        updated,
-        start_date,
-        end_date,
-        asserted_by,
-        last_written_by,
-    ): ProjectSnapshotRow = tx.query_row(
-        "SELECT key, title, goal, state, status, owner, tags, mem_preload, created, updated, \
-                start_date, end_date, asserted_by, last_written_by FROM project WHERE key = ?1",
-        params![key],
-        |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-                r.get(6)?,
-                r.get(7)?,
-                r.get(8)?,
-                r.get(9)?,
-                r.get(10)?,
-                r.get(11)?,
-                r.get(12)?,
-                r.get(13)?,
-            ))
-        },
-    )?;
-    let content = serde_json::json!({
-        "key": k,
-        "title": title,
-        "goal": goal,
-        "state": state,
-        "status": status,
-        "owner": owner.split(',').filter(|s| !s.is_empty()).collect::<Vec<_>>(),
-        "tags": tag_codec::decode(&tags),
-        "preload": preload.split(',').filter(|s| !s.is_empty()).collect::<Vec<_>>(),
-        "created": created,
-        "updated": updated,
-        "start_date": start_date,
-        "end_date": end_date,
-        "asserted_by": asserted_by,
-        "last_written_by": last_written_by,
-    })
-    .to_string();
-    let body = crate::embed::projection::project_document(&title, &goal, &state);
-    let editor = last_written_by.as_deref().or(asserted_by.as_deref());
-    let edited_by = pen_id_by_name(tx, editor)?;
     Ok((content, body, edited_by))
 }
 
@@ -257,22 +174,13 @@ pub fn count_seen(
     kind: Kind,
     scope: &crate::store::audience::Scope,
 ) -> Result<(i64, i64)> {
-    match kind {
-        Kind::Memory => scope.row(
-            conn,
-            "SELECT count(*), COALESCE(sum(length(v.content)), 0) FROM memory_version v \
-               JOIN memory m ON m.key = v.key AND v.type = 'memory' WHERE {pred}",
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        ),
-        Kind::Project => conn
-            .query_row(
-                "SELECT count(*), COALESCE(sum(length(content)), 0) FROM memory_version \
-                  WHERE type = 'project'",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .map_err(Error::from),
-    }
+    let _ = kind;
+    scope.row(
+        conn,
+        "SELECT count(*), COALESCE(sum(length(v.content)), 0) FROM memory_version v \
+           JOIN memory m ON m.key = v.key AND v.type = 'memory' WHERE {pred}",
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
 }
 
 pub fn read_latest(conn: &Connection, kind: Kind, key: &str) -> Result<Option<serde_json::Value>> {
@@ -312,20 +220,10 @@ pub fn erase(conn: &Connection, kind: Kind, key: &str) -> Result<usize> {
 }
 
 pub fn orphan_keys(conn: &Connection, kind: Kind) -> Result<Vec<String>> {
-    let sql = match kind {
-        Kind::Memory => {
-            "SELECT v.key FROM memory_version v \
+    let sql = "SELECT v.key FROM memory_version v \
                LEFT JOIN memory m ON m.key = v.key \
               WHERE v.type = ?1 AND m.id IS NULL \
-              GROUP BY v.key ORDER BY v.key"
-        }
-        Kind::Project => {
-            "SELECT v.key FROM memory_version v \
-               LEFT JOIN project p ON p.key = v.key \
-              WHERE v.type = ?1 AND p.key IS NULL \
-              GROUP BY v.key ORDER BY v.key"
-        }
-    };
+              GROUP BY v.key ORDER BY v.key";
     let mut stmt = conn.prepare(sql)?;
     let rows = stmt.query_map(params![kind.as_str()], |r| r.get(0))?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -511,26 +409,13 @@ pub struct HistoryIndex {
 }
 
 pub fn index(conn: &Connection, kind: Kind) -> Result<Vec<HistoryIndex>> {
-    let sql = match kind {
-        Kind::Memory => {
-            "SELECT v.key, count(*) AS versions, max(v.written_at) AS last_written,
+    let sql = "SELECT v.key, count(*) AS versions, max(v.written_at) AS last_written,
                     (m.id IS NULL) AS orphan
                FROM memory_version v
                LEFT JOIN memory m ON m.key = v.key
               WHERE v.type = ?1
               GROUP BY v.key
-              ORDER BY v.key"
-        }
-        Kind::Project => {
-            "SELECT v.key, count(*) AS versions, max(v.written_at) AS last_written,
-                    (p.key IS NULL) AS orphan
-               FROM memory_version v
-               LEFT JOIN project p ON p.key = v.key
-              WHERE v.type = ?1
-              GROUP BY v.key
-              ORDER BY v.key"
-        }
-    };
+              ORDER BY v.key";
     let mut stmt = conn.prepare(sql)?;
     let rows = stmt.query_map(params![kind.as_str()], |r| {
         Ok(HistoryIndex {
@@ -596,26 +481,13 @@ where
     F: Fn(&str) -> bool,
 {
     let expr = terms(phrase)?;
-    let sql = match kind {
-        Kind::Memory => {
-            "SELECT h.key, h.n, v.written_at, (m.id IS NULL) AS orphan,
+    let sql = "SELECT h.key, h.n, v.written_at, (m.id IS NULL) AS orphan,
                     snippet(history_fts, 0, '[', ']', '…', 12)
                FROM history_fts h
                JOIN memory_version v ON v.key = h.key AND v.n = h.n AND v.type = h.type
                LEFT JOIN memory m ON m.key = h.key
               WHERE h.type = ?1 AND history_fts MATCH ?2
-              ORDER BY rank"
-        }
-        Kind::Project => {
-            "SELECT h.key, h.n, v.written_at, (p.key IS NULL) AS orphan,
-                    snippet(history_fts, 0, '[', ']', '…', 12)
-               FROM history_fts h
-               JOIN memory_version v ON v.key = h.key AND v.n = h.n AND v.type = h.type
-               LEFT JOIN project p ON p.key = h.key
-              WHERE h.type = ?1 AND history_fts MATCH ?2
-              ORDER BY rank"
-        }
-    };
+              ORDER BY rank";
     let mut stmt = conn.prepare(sql)?;
     let mut rows = stmt.query(params![kind.as_str(), expr])?;
     let mut out = Vec::new();

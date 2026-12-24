@@ -529,7 +529,7 @@ fn apply(conn: &Connection, version: &i32, sql: &str) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute_batch(sql)?;
     if *version == 76 {
-        crate::db::project_migration::run(&tx)?;
+        crate::db::migrations::project_migration::run(&tx)?;
     }
     tx.pragma_update(None, "user_version", version)?;
     tx.commit()?;

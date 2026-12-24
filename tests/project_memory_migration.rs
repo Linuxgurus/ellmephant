@@ -321,6 +321,7 @@ fn project_reader_lists_open_tagged_memories_only() {
 fn dangling_project_tokens_are_left_alone_and_recorded() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).unwrap();
+    legacy_project_tables(&conn);
     insert_memory(&conn, "m", "see [[prj:real]] and [[prj:ghost]]", "");
     conn.execute(
         "INSERT INTO project (key, title, state, tags) VALUES

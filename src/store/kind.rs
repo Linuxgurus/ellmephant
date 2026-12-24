@@ -13,7 +13,8 @@ impl Kind {
         }
     }
 
-    pub fn from_stored(_raw: &str) -> Self {
+    pub fn from_stored(raw: &str) -> Self {
+        debug_assert_eq!(raw, "memory");
         Kind::Memory
     }
 

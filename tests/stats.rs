@@ -519,11 +519,11 @@ fn linked_minus_woven_is_rows_whose_only_edges_are_not_visible() {
     )
     .expect("d");
 
+    common::add_now(&conn, &embedder, &memory("e", "links to [[hidden-t]]", &[])).expect("e");
     let mut hidden = memory("hidden-t", "a private target", &[]);
     hidden.audience = ellmephant::names::Audience::new("pen:stet").unwrap();
     hidden.asserted_by = Some(ellmephant::names::Pen::new("stet").unwrap());
     common::add_now(&conn, &embedder, &hidden).expect("hidden");
-    common::add_now(&conn, &embedder, &memory("e", "links to [[hidden-t]]", &[])).expect("e");
 
     let mut expired = memory("expired-t", "an expired target", &[]);
     expired.keep_until = Some("2020-01-01 00:00:00".to_string());

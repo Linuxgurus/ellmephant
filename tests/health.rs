@@ -269,6 +269,11 @@ fn a_visible_row_linking_to_a_private_target_is_not_woven() {
     )
     .expect("seed pens");
 
+    add(
+        &conn,
+        &embedder,
+        &memory("public-src", "see [[james-private]]", &[]),
+    );
     store::merge(
         &conn,
         &store::Patch {
@@ -284,12 +289,6 @@ fn a_visible_row_linking_to_a_private_target_is_not_woven() {
     )
     .expect("private target");
     common::settle(&conn, &embedder);
-
-    add(
-        &conn,
-        &embedder,
-        &memory("public-src", "see [[james-private]]", &[]),
-    );
     add(
         &conn,
         &embedder,

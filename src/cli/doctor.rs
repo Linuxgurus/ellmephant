@@ -42,10 +42,44 @@ pub fn reparse(paths: &Paths, cfg: &Config) -> Result<()> {
     );
     if let Some(withheld) = &audit.withheld {
         println!(
-            "  withheld targets  {} (a public body naming a key that is not public)",
+            "  withheld targets  {} (a referrer naming a key with a narrower audience)",
             links::dangling_targets(withheld)
         );
     }
+    Ok(())
+}
+
+pub fn repair(paths: &Paths, cfg: &Config, apply: bool) -> Result<()> {
+    paths.ensure()?;
+    let conn = db::open_with(paths, cfg)?;
+    let reader = crate::store::audience::Reader::maintenance();
+    let audit = links::audit(&conn, &reader)?;
+    let withheld = audit.withheld.unwrap_or_default();
+    if withheld.is_empty() {
+        println!("no withheld links: every link obeys the allusion rule");
+        return Ok(());
+    }
+    for edge in &withheld {
+        println!(
+            "  withheld  {} -> {} ({})",
+            edge.from_key,
+            edge.to_key,
+            edge.to_type.as_str()
+        );
+    }
+    if !apply {
+        println!(
+            "{} withheld edge(s); dry run — rerun with `--apply` to remove the forbidden tokens \
+             from the referrer bodies",
+            withheld.len()
+        );
+        return Ok(());
+    }
+    let report = crate::store::allusion::repair_withheld(&conn)?;
+    println!(
+        "repaired {} body/bodies: removed {} withheld token(s); {} withheld edge(s) remain",
+        report.rows, report.tokens, report.remaining
+    );
     Ok(())
 }
 
@@ -163,8 +197,20 @@ fn print_index_health(conn: &Connection) -> Result<()> {
 
     let edges: i64 = conn.query_row("SELECT count(*) FROM memory_link", [], |r| r.get(0))?;
     let reader = crate::store::audience::Reader::maintenance();
-    let dangling = links::dangling(conn, &reader)?.len();
-    println!("  links          {edges} edge(s), {dangling} dangling");
+    let audit = links::audit(conn, &reader)?;
+    let dangling = links::dangling_targets(&audit.dangling);
+    let withheld = audit
+        .withheld
+        .as_ref()
+        .map(|edges| links::dangling_targets(edges))
+        .unwrap_or(0);
+    println!("  links          {edges} edge(s), {dangling} dangling, {withheld} withheld");
+    if withheld > 0 {
+        println!(
+            "  allusion       {withheld} withheld target(s): run `ellmephant repair` to list and \
+             `ellmephant repair --apply` to remove the forbidden tokens"
+        );
+    }
     let tag_count = tags::list(conn, &reader)?.len();
     println!("  tags           {tag_count} tag(s)");
     let projects = project::count(conn)?;

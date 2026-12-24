@@ -7,7 +7,7 @@ use super::{Memory, MergeOutcome, Patch};
 use crate::error::{Error, Result};
 use crate::index;
 use crate::names::{Audience, Key, Pen};
-use crate::store::{audience, encode, links, pen, rules, slug, tags, version};
+use crate::store::{allusion, audience, encode, links, pen, rules, slug, tags, version};
 
 fn taken_variants(conn: &Connection, base: &str) -> Result<HashSet<String>> {
     let mut stmt = conn.prepare("SELECT key FROM memory WHERE key LIKE ?1")?;
@@ -80,6 +80,15 @@ pub fn add(conn: &Connection, mem: &Memory) -> Result<(i64, Key)> {
     }
     may_write(conn, &key, None)?;
     rules::check_addressed_author(conn, &key, &mem, existing.as_ref())?;
+    allusion::guard_allusion(
+        conn,
+        &key,
+        &mem.audience,
+        &mem.body,
+        existing
+            .as_ref()
+            .map(|old| (&old.audience, old.body.as_str())),
+    )?;
     let (id, key, _, _) = add_impl(conn, &mem, None, None)?;
     Ok((id, key))
 }

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension as _};
@@ -131,6 +131,74 @@ pub fn for_write(private: bool, who: Option<&Pen>) -> crate::error::Result<Audie
 
 pub fn validated(conn: &rusqlite::Connection, spec: &str) -> crate::error::Result<Audience> {
     Audience::validated(conn, spec)
+}
+
+pub fn subset(
+    conn: &rusqlite::Connection,
+    inner: &Audience,
+    outer: &Audience,
+) -> crate::error::Result<bool> {
+    if outer.is_public() {
+        return Ok(true);
+    }
+    if inner.is_public() {
+        return Ok(false);
+    }
+    let (Some(inner_targets), Some(outer_targets)) = (parse(inner.as_str()), parse(outer.as_str()))
+    else {
+        return Ok(false);
+    };
+    let parents = pen_parents(conn)?;
+    Ok(inner_targets.iter().all(|it| {
+        outer_targets
+            .iter()
+            .any(|ot| target_covers(ot, it, &parents))
+    }))
+}
+
+fn pen_parents(
+    conn: &rusqlite::Connection,
+) -> crate::error::Result<HashMap<String, Option<String>>> {
+    let mut stmt = conn.prepare(
+        "SELECT lower(p.name), lower(parent.name)
+           FROM pen p LEFT JOIN pen parent ON parent.id = p.parent_id",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+    })?;
+    let mut out = HashMap::new();
+    for row in rows {
+        let (name, parent) = row?;
+        out.insert(name, parent);
+    }
+    Ok(out)
+}
+
+fn within(child: &str, ancestor: &str, parents: &HashMap<String, Option<String>>) -> bool {
+    let mut current = Some(child.to_string());
+    let mut seen = HashSet::new();
+    while let Some(name) = current {
+        if name == ancestor {
+            return true;
+        }
+        if !seen.insert(name.clone()) {
+            return false;
+        }
+        current = parents.get(&name).cloned().flatten();
+    }
+    false
+}
+
+fn target_covers(
+    outer: &Target,
+    inner: &Target,
+    parents: &HashMap<String, Option<String>>,
+) -> bool {
+    match (&outer.kind, &inner.kind) {
+        (Kind::Pen, Kind::Pen) => outer.name.key() == inner.name.key(),
+        (Kind::Subtree, _) => within(&inner.name.key(), &outer.name.key(), parents),
+        (Kind::Pen, Kind::Subtree) => false,
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

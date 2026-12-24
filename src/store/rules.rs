@@ -140,6 +140,15 @@ pub(crate) static RULES: &[Rule] = &[
         phase: Phase::Post,
         run: addressed_author_gate,
     },
+    Rule {
+        name: "allusion",
+        why: "★ A NOTE MAY NAME ONLY A NOTE AT LEAST AS VISIBLE TO ITS READERS: the referrer's \
+              audience must be contained in the target's, or the token discloses the target's \
+              existence to someone who cannot read it. Existing legacy violations stay writable \
+              until `ellmephant repair --apply` removes them; new violations are refused.",
+        phase: Phase::Post,
+        run: allusion_gate,
+    },
 ];
 
 /// Run the rules of one phase in the declared order. The order itself is
@@ -190,6 +199,19 @@ fn addressed_author_gate(ctx: &WriteCtx<'_>) -> Result<()> {
         .next
         .expect("the composed document is built before Post rules");
     check_addressed_author(ctx.conn, ctx.key, next, ctx.existing)
+}
+
+fn allusion_gate(ctx: &WriteCtx<'_>) -> Result<()> {
+    let next = ctx
+        .next
+        .expect("the composed document is built before Post rules");
+    super::allusion::guard_allusion(
+        ctx.conn,
+        ctx.key,
+        &next.audience,
+        &next.body,
+        ctx.existing.map(|old| (&old.audience, old.body.as_str())),
+    )
 }
 
 fn credit_gate(ctx: &WriteCtx<'_>) -> Result<()> {
@@ -522,7 +544,8 @@ mod tests {
                 "audience",
                 "field",
                 "credit",
-                "addressed-author"
+                "addressed-author",
+                "allusion"
             ]
         );
     }

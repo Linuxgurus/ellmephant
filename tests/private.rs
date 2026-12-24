@@ -26,12 +26,11 @@ fn seeded(dir: &std::path::Path) -> rusqlite::Connection {
         &conn,
         &store::Patch {
             keep_until: None,
-            key: Some(TryInto::<ellmephant::names::Key>::try_into("stets-note").unwrap()),
-            title: Some("stet's own".into()),
-            body: Some("private facts".into()),
-            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
-            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
-            private: Some(true),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("points-at-it").unwrap()),
+            title: Some("points".into()),
+            body: Some("see [[stets-note]]".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("james").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("james").unwrap()),
             ..Default::default()
         },
     )
@@ -40,11 +39,12 @@ fn seeded(dir: &std::path::Path) -> rusqlite::Connection {
         &conn,
         &store::Patch {
             keep_until: None,
-            key: Some(TryInto::<ellmephant::names::Key>::try_into("points-at-it").unwrap()),
-            title: Some("points".into()),
-            body: Some("see [[stets-note]]".into()),
-            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("james").unwrap()),
-            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("james").unwrap()),
+            key: Some(TryInto::<ellmephant::names::Key>::try_into("stets-note").unwrap()),
+            title: Some("stet's own".into()),
+            body: Some("private facts".into()),
+            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
+            private: Some(true),
             ..Default::default()
         },
     )

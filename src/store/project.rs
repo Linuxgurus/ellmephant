@@ -171,6 +171,17 @@ fn date_field(value: &str, field: &str) -> Result<String> {
 }
 
 pub fn upsert(conn: &Connection, p: &Project, preload: Option<&[String]>) -> Result<String> {
+    let tx = conn.unchecked_transaction()?;
+    let key = upsert_in_tx(&tx, p, preload)?;
+    tx.commit()?;
+    Ok(key)
+}
+
+pub(in crate::store) fn upsert_in_tx(
+    conn: &Connection,
+    p: &Project,
+    preload: Option<&[String]>,
+) -> Result<String> {
     let key = resolve_key(conn, p)?;
     let status = choice(&p.status, STATUSES, "todo", "status")?;
     let owner = encode_owners(&p.owner)?;
@@ -184,8 +195,7 @@ pub fn upsert(conn: &Connection, p: &Project, preload: Option<&[String]>) -> Res
             ENDED_STATUSES.join(" or ")
         )));
     }
-    let tx = conn.unchecked_transaction()?;
-    tx.execute(
+    conn.execute(
         "INSERT INTO project (key, title, goal, state, status, owner, tags, created, updated,
                               start_date, end_date)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
@@ -227,10 +237,9 @@ pub fn upsert(conn: &Connection, p: &Project, preload: Option<&[String]>) -> Res
         ],
     )?;
     if let Some(keys) = preload {
-        write_preload(&tx, &key, keys)?;
+        write_preload(conn, &key, keys)?;
     }
-    write_links(&tx, &key, &p.state)?;
-    tx.commit()?;
+    write_links(conn, &key, &p.state)?;
     Ok(key)
 }
 

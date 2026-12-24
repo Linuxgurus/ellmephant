@@ -290,10 +290,12 @@ pub fn repair_withheld(conn: &Connection) -> Result<Repair> {
         };
         let (next, removed) = remove_links(&project.state, &targets);
         if removed == 0 {
+            crate::store::project::write_links(&tx, &from_key, &project.state)?;
             continue;
         }
         project.state = next;
-        crate::store::project::upsert(&tx, &project, None)?;
+        project.updated.clear();
+        crate::store::project::upsert_in_tx(&tx, &project, None)?;
         rows += 1;
         tokens += removed;
     }

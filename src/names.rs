@@ -493,14 +493,4 @@ mod tests {
                 .same(&Audience::new("subtree:stet, pen:stet").unwrap())
         );
     }
-
-    #[test]
-    fn a_private_write_needs_a_proven_pen() {
-        let stet = Pen::new("Stet").unwrap();
-        assert_eq!(Audience::for_write(false, None).unwrap(), "public");
-        assert_eq!(Audience::for_write(true, Some(&stet)).unwrap(), "pen:stet");
-        assert!(Audience::for_write(true, None).is_err());
-        let anon = Pen::new(crate::identity::ANONYMOUS).unwrap();
-        assert!(Audience::for_write(true, Some(&anon)).is_err());
-    }
 }

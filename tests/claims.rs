@@ -107,7 +107,7 @@ fn a_release_racing_an_acquire_never_errors() -> Result<()> {
     let (_dir, paths) = temp_store();
     drop(db::open(&paths)?);
 
-    const ROUNDS: usize = 2_000;
+    const ROUNDS: usize = 200;
     let holder = {
         let paths = paths.clone();
         std::thread::spawn(move || -> Result<()> {

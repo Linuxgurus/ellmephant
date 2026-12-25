@@ -662,19 +662,32 @@ pub struct MissFacts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use std::sync::mpsc;
+    use std::time::Duration;
 
-    struct Slow;
+    struct Blocking {
+        entered: std::sync::Mutex<Option<mpsc::Sender<()>>>,
+        release: std::sync::Mutex<mpsc::Receiver<()>>,
+    }
 
-    impl Embedder for Slow {
+    impl Embedder for Blocking {
         fn dim(&self) -> usize {
             2
         }
         fn model_id(&self) -> &str {
-            "slow-test"
+            "blocking-test"
         }
         fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-            std::thread::sleep(Duration::from_millis(200));
+            if texts.iter().any(|t| t.contains("written")) {
+                if let Some(tx) = self.entered.lock().unwrap().take() {
+                    tx.send(()).expect("signal that the writer entered embed");
+                }
+                self.release
+                    .lock()
+                    .unwrap()
+                    .recv()
+                    .expect("writer released");
+            }
             Ok(vec![vec![0.0, 1.0]; texts.len()])
         }
     }
@@ -687,26 +700,44 @@ mod tests {
         let cfg = Config::default();
         let spec = crate::model::Spec::from_config(&cfg, &paths);
         let encoder = Encoder::new(spec, cfg);
-        encoder.inject(Box::new(Slow));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        encoder.inject(Box::new(Blocking {
+            entered: std::sync::Mutex::new(Some(entered_tx)),
+            release: std::sync::Mutex::new(release_rx),
+        }));
 
         let writer = Arc::clone(&encoder);
         let writing =
             std::thread::spawn(move || writer.with(|e| e.embed_one("a document being written")));
-        std::thread::sleep(Duration::from_millis(50));
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the writer entered its embed");
 
-        let started = Instant::now();
-        encoder
-            .with(|e| e.embed_one("a query being searched"))
-            .expect("the read's own embed");
-        let waited = started.elapsed();
+        let reader = Arc::clone(&encoder);
+        let (read_tx, read_rx) = mpsc::channel();
+        let reading = std::thread::spawn(move || {
+            let result = reader.with(|e| e.embed_one("a query being searched"));
+            let _ = read_tx.send(result);
+        });
 
+        let result = match read_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(result) => result,
+            Err(_) => {
+                let _ = release_tx.send(());
+                let _ = writing.join();
+                let _ = reading.join();
+                panic!(
+                    "the read waited for the write's embed: the encoder is serializing them again"
+                );
+            }
+        };
+        let _ = release_tx.send(());
+        result.expect("the read's own embed");
         writing
             .join()
             .expect("the writer's thread")
             .expect("its embed");
-        assert!(
-            waited < Duration::from_millis(350),
-            "the read waited {waited:?} for the write's embed: the encoder is serializing them again"
-        );
+        reading.join().expect("the reader's thread");
     }
 }

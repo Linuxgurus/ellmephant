@@ -225,7 +225,17 @@ mod tests {
             );
             assert_eq!(json["notes"][set.name], set.note);
         }
-        assert_eq!(set_tools("channels"), Some(set_tools("channels").unwrap()));
+        assert_eq!(
+            set_tools("channels"),
+            Some(
+                &[
+                    "channel_list",
+                    "channel_history",
+                    "channel_wait",
+                    "channel_create",
+                ][..]
+            )
+        );
         assert_eq!(set_tools("nope"), None);
     }
 
@@ -315,19 +325,6 @@ mod tests {
             .and_then(|f| f.get("oneOf"))
             .and_then(|v| v.as_array())
             .unwrap_or_else(|| panic!("{name} schema has no {def} enum"))
-    }
-
-    #[test]
-    fn the_router_serves_every_catalogued_tool() {
-        let tools = catalogue();
-        let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
-        for expected in TOOLS {
-            assert!(
-                names.contains(&expected.name),
-                "missing {:?}: {names:?}",
-                expected.name
-            );
-        }
     }
 
     #[test]

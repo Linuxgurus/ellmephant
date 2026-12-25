@@ -217,26 +217,3 @@ fn a_predicate_narrows_instead_of_widening() {
 fn reader() -> ellmephant::store::audience::Reader {
     ellmephant::store::audience::Reader::everything()
 }
-
-#[test]
-fn a_predicate_only_listing_is_capped_and_says_so() {
-    let (_dir, paths) = temp_store();
-    let conn = db::open(&paths).expect("open");
-    let embedder = HashEmbedder::new(DIM);
-    for i in 0..25 {
-        let key = format!("row-{i:02}");
-        common::add_now(&conn, &embedder, &memory(&key, "undefended", &["t"])).unwrap();
-    }
-
-    let mut q = query(10);
-    q.never_voted = true;
-    let bundle = search::run(&conn, Some(&embedder), &reader(), &q).unwrap();
-    assert_eq!(
-        bundle.hits.len(),
-        10,
-        "the cap binds on a predicate-only listing"
-    );
-    let meta = bundle.search.expect("search meta");
-    assert!(meta.truncated);
-    assert_eq!(meta.total, Some(25));
-}

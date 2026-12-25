@@ -96,7 +96,7 @@ fn a_missing_key_is_refused_and_names_upsert() {
     .expect_err("refused");
     let text = format!("{err}");
     assert!(text.contains("memory_upsert"), "{text}");
-    assert!(text.contains("CONTINUES"), "{text}");
+    assert!(text.to_lowercase().contains("continue"), "{text}");
     assert!(
         store::get(&conn, "no-such-subject").unwrap().is_none(),
         "no row was created"

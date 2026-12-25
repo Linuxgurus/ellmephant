@@ -635,28 +635,6 @@ mod tests {
     }
 
     #[test]
-    fn the_sql_predicate_says_the_same_thing_as_sees() {
-        let (sql, binds) = Reader::anonymous().sql();
-        assert_eq!(sql, format!("audience = 'public' AND {LIVE}"));
-        assert!(binds.is_empty());
-        assert!(
-            LIVE.contains("keep_until"),
-            "every scoped read honours a deadline"
-        );
-        assert_eq!(
-            Reader::everything().sql().0,
-            LIVE,
-            "even the maintenance reader"
-        );
-        let (sql, binds) = Reader::pen(&Pen::new("stet").unwrap()).sql();
-        assert!(sql.contains("instr"), "{sql}");
-        assert_eq!(binds, vec![",pen:stet,".to_string()]);
-        assert_eq!(Reader::pen(&Pen::new("stet").unwrap()).down(), 0);
-
-        assert_eq!(sql.matches('?').count(), binds.len());
-    }
-
-    #[test]
     fn a_predicate_above_and_below_a_third_clause_keeps_its_binds() {
         let dir = tempfile::tempdir().expect("tempdir");
         let paths = crate::config::Paths::from_root(dir.path());

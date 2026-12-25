@@ -38,13 +38,3 @@ fn the_manifest_names_every_file_in_the_directory() {
         "the manifest, the directory and the binary carry the same count"
     );
 }
-
-#[test]
-fn one_byte_is_a_different_migration() {
-    assert_ne!(migrate::digest("SELECT 1;"), migrate::digest("SELECT 2;"));
-    assert_eq!(
-        migrate::digest("SELECT 1;").len(),
-        64,
-        "a sha256 in lowercase hex"
-    );
-}

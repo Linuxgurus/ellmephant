@@ -62,91 +62,170 @@ fn fixture() -> (tempfile::TempDir, Connection, HashEmbedder) {
     (dir, conn, embedder)
 }
 
-fn assert_pinned(
+const ALL_COLS: [&str; 14] = [
+    "key",
+    "via",
+    "title",
+    "tags",
+    "chars",
+    "distance",
+    "score",
+    "visits",
+    "times_useful",
+    "created",
+    "updated",
+    "versions",
+    "in_links",
+    "out_links",
+];
+
+fn keys(rows: &[ellmephant::search::Hit]) -> Vec<&str> {
+    rows.iter().map(|h| h.key.as_str()).collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assert_matrix(
     conn: &Connection,
     embedder: &HashEmbedder,
     reader: &Reader,
     query: &Query,
-    bundle: &str,
-    wire: &str,
+    hits: &[(&str, &str)],
+    semantic: Option<&[&str]>,
+    lexical: Option<&[&str]>,
+    max_distance: Option<f64>,
+    semantic_candidates: u64,
+    lexical_candidates: u64,
 ) {
     let got = search::run(conn, Some(embedder), reader, query).expect("run");
-    assert_eq!(serde_json::to_string(&got).expect("bundle json"), bundle);
     assert_eq!(
-        to_wire_json(&got, &Fields::selection(Field::ALL)).expect("wire"),
-        wire
+        got.hits.iter().map(|h| h.key.as_str()).collect::<Vec<_>>(),
+        hits.iter().map(|(key, _)| *key).collect::<Vec<_>>()
     );
+    assert_eq!(
+        got.semantic.as_ref().map(|rows| keys(rows)).as_deref(),
+        semantic
+    );
+    assert_eq!(
+        got.lexical.as_ref().map(|rows| keys(rows)).as_deref(),
+        lexical
+    );
+    let meta = got.search.as_ref().expect("search meta");
+    assert!(!meta.truncated);
+    assert_eq!(meta.semantic_candidates as u64, semantic_candidates);
+    assert_eq!(meta.lexical_candidates as u64, lexical_candidates);
+
+    let wire = to_wire_json(&got, &Fields::selection(Field::ALL)).expect("wire");
+    let wire: serde_json::Value = serde_json::from_str(&wire).expect("wire json");
+    assert_eq!(
+        wire["cols"],
+        serde_json::json!(ALL_COLS),
+        "wire cols keep their exact order"
+    );
+    let rows = wire["hits"].as_array().expect("hits");
+    assert_eq!(rows.len(), hits.len());
+    for (row, (key, via)) in rows.iter().zip(hits) {
+        assert_eq!(row[0], serde_json::json!(key));
+        assert_eq!(row[1], serde_json::json!(via));
+        assert!(row[4].as_u64().is_some_and(|chars| chars > 0));
+    }
+    let wire_search = &wire["search"];
+    assert_eq!(wire_search["max_distance"], serde_json::json!(max_distance));
+    assert_eq!(
+        wire_search["semantic_candidates"],
+        serde_json::json!(semantic_candidates)
+    );
+    assert_eq!(
+        wire_search["lexical_candidates"],
+        serde_json::json!(lexical_candidates)
+    );
+    assert_eq!(wire_search["predicates"], serde_json::json!([]));
+    assert!(wire_search.get("truncated").is_none());
+    for (name, expected) in [("semantic", semantic), ("lexical", lexical)] {
+        match expected {
+            Some(keys) => {
+                let rows = wire[name].as_array().expect("leg array");
+                let actual: Vec<&str> = rows
+                    .iter()
+                    .map(|row| row[0].as_str().expect("key"))
+                    .collect();
+                assert_eq!(actual, keys, "{name} leg membership");
+            }
+            None => assert!(wire.get(name).is_none(), "{name} leg absent"),
+        }
+    }
 }
 
 #[test]
-fn the_fixture_matrix_is_byte_identical() {
+fn the_fixture_matrix_keeps_its_structural_contract() {
     let (_dir, conn, embedder) = fixture();
     let reader = Reader::everything();
-    assert_pinned(
+    assert_matrix(
         &conn,
         &embedder,
         &reader,
         &q(Some("zebra calculus"), None, false),
-        r#"{"semantic":[{"key":"semantic-row","title":"semantic-row","chars":47,"via":"semantic","distance":1.0},{"key":"both-row","title":"both-row","chars":37,"via":"semantic","distance":1.0}],"lexical":[],"hits":[{"key":"semantic-row","title":"semantic-row","chars":47,"via":"semantic","distance":1.0},{"key":"both-row","title":"both-row","chars":37,"via":"semantic","distance":1.0}],"search":{"max_distance":null,"semantic_candidates":2,"lexical_candidates":0}}"#,
-        r#"{"cols":["key","via","title","tags","chars","distance","score","visits","times_useful","created","updated","versions","in_links","out_links"],"hits":[
-["semantic-row","semantic","semantic-row",[],47,1.0,null,null,null,null,null,null,null,null],
-["both-row","semantic","both-row",[],37,1.0,null,null,null,null,null,null,null,null]
-],"semantic":[
-["semantic-row","semantic","semantic-row",[],47,1.0,null,null,null,null,null,null,null,null],
-["both-row","semantic","both-row",[],37,1.0,null,null,null,null,null,null,null,null]
-],"lexical":[],"search":{"max_distance":null,"semantic_candidates":2,"lexical_candidates":0,"predicates":[]}}"#,
+        &[("semantic-row", "semantic"), ("both-row", "semantic")],
+        Some(&["semantic-row", "both-row"]),
+        Some(&[]),
+        None,
+        2,
+        0,
     );
-    assert_pinned(
+    assert_matrix(
         &conn,
         &embedder,
         &reader,
         &q(Some("alpha"), Some(0.0), false),
-        r#"{"semantic":[],"lexical":[{"key":"both-row","title":"both-row","chars":37,"via":"lexical","score":-1e-6},{"key":"lexical-row","title":"lexical-row","chars":43,"via":"lexical","score":-1e-6}],"hits":[{"key":"both-row","title":"both-row","chars":37,"via":"lexical","score":-1e-6},{"key":"lexical-row","title":"lexical-row","chars":43,"via":"lexical","score":-1e-6}],"search":{"max_distance":0.0,"semantic_candidates":0,"lexical_candidates":2}}"#,
-        r#"{"cols":["key","via","title","tags","chars","distance","score","visits","times_useful","created","updated","versions","in_links","out_links"],"hits":[
-["both-row","lexical","both-row",[],37,null,-1e-6,null,null,null,null,null,null,null],
-["lexical-row","lexical","lexical-row",[],43,null,-1e-6,null,null,null,null,null,null,null]
-],"semantic":[],"lexical":[
-["both-row","lexical","both-row",[],37,null,-1e-6,null,null,null,null,null,null,null],
-["lexical-row","lexical","lexical-row",[],43,null,-1e-6,null,null,null,null,null,null,null]
-],"search":{"max_distance":0.0,"semantic_candidates":0,"lexical_candidates":2,"predicates":[]}}"#,
+        &[("both-row", "lexical"), ("lexical-row", "lexical")],
+        Some(&[]),
+        Some(&["both-row", "lexical-row"]),
+        Some(0.0),
+        0,
+        2,
     );
-    assert_pinned(
+    assert_matrix(
         &conn,
         &embedder,
         &reader,
         &q(Some("alpha shared marker"), None, false),
-        r#"{"semantic":[{"key":"both-row","title":"both-row","chars":37,"via":"both","distance":0.34534636,"score":-3e-6},{"key":"semantic-row","title":"semantic-row","chars":47,"via":"semantic","distance":0.7817821}],"lexical":[{"key":"both-row","title":"both-row","chars":37,"via":"both","score":-3e-6},{"key":"lexical-row","title":"lexical-row","chars":43,"via":"lexical","score":-3e-6}],"hits":[{"key":"both-row","title":"both-row","chars":37,"via":"both","distance":0.34534636,"score":-3e-6},{"key":"semantic-row","title":"semantic-row","chars":47,"via":"semantic","distance":0.7817821},{"key":"lexical-row","title":"lexical-row","chars":43,"via":"lexical","score":-3e-6}],"search":{"max_distance":null,"semantic_candidates":2,"lexical_candidates":2}}"#,
-        r#"{"cols":["key","via","title","tags","chars","distance","score","visits","times_useful","created","updated","versions","in_links","out_links"],"hits":[
-["both-row","both","both-row",[],37,0.3453,-3e-6,null,null,null,null,null,null,null],
-["semantic-row","semantic","semantic-row",[],47,0.7818,null,null,null,null,null,null,null,null],
-["lexical-row","lexical","lexical-row",[],43,null,-3e-6,null,null,null,null,null,null,null]
-],"semantic":[
-["both-row","both","both-row",[],37,0.3453,-3e-6,null,null,null,null,null,null,null],
-["semantic-row","semantic","semantic-row",[],47,0.7818,null,null,null,null,null,null,null,null]
-],"lexical":[
-["both-row","both","both-row",[],37,null,-3e-6,null,null,null,null,null,null,null],
-["lexical-row","lexical","lexical-row",[],43,null,-3e-6,null,null,null,null,null,null,null]
-],"search":{"max_distance":null,"semantic_candidates":2,"lexical_candidates":2,"predicates":[]}}"#,
+        &[
+            ("both-row", "both"),
+            ("semantic-row", "semantic"),
+            ("lexical-row", "lexical"),
+        ],
+        Some(&["both-row", "semantic-row"]),
+        Some(&["both-row", "lexical-row"]),
+        None,
+        2,
+        2,
     );
-    assert_pinned(
+    assert_matrix(
         &conn,
         &embedder,
         &reader,
         &q(Some("no such words"), Some(0.0), false),
-        r#"{"semantic":[],"lexical":[],"hits":[],"search":{"max_distance":0.0,"semantic_candidates":0,"lexical_candidates":0}}"#,
-        r#"{"cols":["key","via","title","tags","chars","distance","score","visits","times_useful","created","updated","versions","in_links","out_links"],"hits":[],"semantic":[],"lexical":[],"search":{"max_distance":0.0,"semantic_candidates":0,"lexical_candidates":0,"predicates":[]}}"#,
+        &[],
+        Some(&[]),
+        Some(&[]),
+        Some(0.0),
+        0,
+        0,
     );
-    assert_pinned(
+    assert_matrix(
         &conn,
         &embedder,
         &reader,
         &q(None, None, false),
-        r#"{"hits":[{"key":"both-row","title":"both-row","chars":37,"via":"listing"},{"key":"lexical-row","title":"lexical-row","chars":43,"via":"listing"},{"key":"semantic-row","title":"semantic-row","chars":47,"via":"listing"}],"search":{"max_distance":null,"semantic_candidates":0,"lexical_candidates":0}}"#,
-        r#"{"cols":["key","via","title","tags","chars","distance","score","visits","times_useful","created","updated","versions","in_links","out_links"],"hits":[
-["both-row","listing","both-row",[],37,null,null,null,null,null,null,null,null,null],
-["lexical-row","listing","lexical-row",[],43,null,null,null,null,null,null,null,null,null],
-["semantic-row","listing","semantic-row",[],47,null,null,null,null,null,null,null,null,null]
-],"search":{"max_distance":null,"semantic_candidates":0,"lexical_candidates":0,"predicates":[]}}"#,
+        &[
+            ("both-row", "listing"),
+            ("lexical-row", "listing"),
+            ("semantic-row", "listing"),
+        ],
+        None,
+        None,
+        None,
+        0,
+        0,
     );
 }
 

@@ -352,7 +352,7 @@ fn refusals_keep_their_text_reason_and_shelf_life_and_report_a_sample() {
     short_term::learn(
         &conn,
         "gateway facts",
-        &[long.clone()],
+        std::slice::from_ref(&long),
         &[],
         &pen("stet"),
         None,

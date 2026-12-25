@@ -106,10 +106,10 @@ fn lexical_targets(conn: &Connection, information: &str, pen: &Pen) -> Result<Ve
         if visible.as_ref().is_some_and(|set| !set.contains(&hit.id)) {
             continue;
         }
-        if let Some(mem) = crate::store::get_by_id(conn, hit.id)?
-            && crate::store::clock::live(mem.keep_until.as_deref(), &now)
-        {
-            keys.insert(mem.key.to_string());
+        if let Some(mem) = crate::store::get_by_id(conn, hit.id)? {
+            if crate::store::clock::live(mem.keep_until.as_deref(), &now) {
+                keys.insert(mem.key.to_string());
+            }
         }
     }
     Ok(keys.into_iter().collect())

@@ -76,23 +76,6 @@ fn digest_counts_spread_tags_and_links() {
 }
 
 #[test]
-fn the_digest_keeps_the_encode_queue_and_drops_short_term_metrics() {
-    let (_dir, paths) = temp_store();
-    let conn = db::open(&paths).expect("open");
-    let s = stats::compute(&conn, &Reader::everything()).expect("stats");
-    let wire = serde_json::to_value(&s).expect("stats json");
-    for present in ["encode_pending", "encode_failed", "encode_oldest_s"] {
-        assert!(wire.get(present).is_some(), "missing {present}: {wire}");
-    }
-    for retired in ["short_term_pending", "short_term_oldest_unencoded_age_s"] {
-        assert!(
-            wire.get(retired).is_none(),
-            "retired short-term metric {retired} still present: {wire}"
-        );
-    }
-}
-
-#[test]
 fn the_digest_carries_the_encode_queue() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");

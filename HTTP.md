@@ -332,6 +332,7 @@ Reads — no auth, `?format=json` everywhere; pure except the `visits` counter:
 | GET | `/reminisce` | `reminisce` | `?query=&k=` |
 | GET | `/dupes` | `memory_dupes` | `?max_distance=&limit=` |
 | GET | `/garbage` | `memory_garbage` | `?limit=` |
+| GET | `/short-term/report` | `short_term_report` | `?days=&sample_limit=` |
 
 Writes — **auth-gated by design and OPEN today** (invariant 3; set `ELLMEPHANT_WRITE_TOKEN` to close them):
 

@@ -89,6 +89,7 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("mail_surrogate_grant", "mail", false),
     ToolSpec::new("mail_surrogate_revoke", "mail", false),
     ToolSpec::new("mail_surrogate_list", "mail", false),
+    ToolSpec::new("short_term_report", "core", true),
 ];
 
 pub fn spec(name: &str) -> Option<&'static ToolSpec> {
@@ -183,6 +184,11 @@ pub const SETS: &[ToolSet] = &[
             "channel_wait",
             "channel_create",
         ],
+    ),
+    ToolSet::new(
+        "short_term",
+        "legacy short-term report retained temporarily for #450",
+        &["short_term_report"],
     ),
     ToolSet::new(
         "mail",

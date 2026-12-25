@@ -1343,6 +1343,20 @@ pub struct RecordPruneParams {
     pub apply: Option<bool>,
 }
 
+pub(super) const SHORT_TERM_REPORT_DESCRIPTION: &str = "\
+Legacy weekly read surface retained temporarily for #450. The short-term queue was retired in \
+#448, so this returns the report window with zero queue, discard, refusal and latency counts. \
+Read-only: no writes, no visits/audit.";
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShortTermReportParams {
+    #[schemars(description = "Window length in days (default 7, min 1, max 365).")]
+    pub days: Option<i64>,
+    #[schemars(description = "Discard sample rows to include (default 10, min 1, max 100).")]
+    pub sample_limit: Option<usize>,
+}
+
 pub(super) const FORGET_DESCRIPTION: &str = "\
 Forget ONE memory now: pass its memory key, or free text that resolves lexically to exactly one \
 visible live memory. The caller's delete authority (owner / audience / protected lease) is \

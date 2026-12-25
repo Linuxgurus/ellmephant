@@ -34,6 +34,9 @@ pub fn short_term(
     query: &str,
     limit: usize,
 ) -> Result<Vec<ShortTermItem>> {
+    let Some(expr) = crate::index::fts::match_expr(query) else {
+        return Ok(Vec::new());
+    };
     let now = clock::now(conn)?;
     let mut stmt = conn.prepare(
         "SELECT st.id, st.information, st.about, st.facts, st.tags, st.created, st.expiration, \
@@ -44,7 +47,7 @@ pub fn short_term(
             AND st.status IN ('pending', 'grouped')
           ORDER BY bm25(short_term_fts), st.id",
     )?;
-    let rows = stmt.query_map(rusqlite::params![query], |r| {
+    let rows = stmt.query_map(rusqlite::params![expr], |r| {
         Ok((
             r.get::<_, i64>(0)?,
             r.get::<_, String>(1)?,

@@ -335,7 +335,7 @@ impl MemoryServer {
             .into_iter()
             .map(|part| {
                 let key = crate::names::Key::new(&part.key).map_err(|e| e.to_string())?;
-                Ok(store::rewrite::SplitPart {
+                Ok(store::consolidator::SplitPart {
                     key,
                     title: part.title,
                     body: part.body,

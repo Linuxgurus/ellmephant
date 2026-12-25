@@ -4,7 +4,7 @@ use crate::db::meta;
 use crate::embed::{VecSpec, projection};
 use crate::error::Result;
 use crate::index;
-use crate::store::{encode, links};
+use crate::store::{encode, links, short_term_vec};
 
 pub const REBUILD: &str = "rebuild";
 
@@ -89,6 +89,8 @@ pub fn reindex(conn: &Connection, cfg: &crate::config::Config) -> Result<Rebuild
     let started = now_epoch(conn)?;
     let tx = conn.unchecked_transaction()?;
     index::vec::clear_all(&tx)?;
+    short_term_vec::clear(&tx)?;
+    short_term_vec::reset_encoded(&tx)?;
     meta::set(&tx, meta::PROJECTION, &projection::fingerprint())?;
     meta::set(
         &tx,
@@ -181,6 +183,7 @@ pub fn reembed(conn: &Connection, spec: &VecSpec, instruction: &str) -> Result<R
     let rebuilt = index::vec::stored_dim(conn)? != Some(dim);
     if rebuilt {
         index::vec::recreate(conn, dim)?;
+        short_term_vec::recreate(conn, dim)?;
     }
 
     let rows: Vec<(String, String, String)> = {
@@ -193,6 +196,10 @@ pub fn reembed(conn: &Connection, spec: &VecSpec, instruction: &str) -> Result<R
         mapped.collect::<rusqlite::Result<Vec<_>>>()?
     };
     let tx = conn.unchecked_transaction()?;
+    if !rebuilt {
+        short_term_vec::clear(&tx)?;
+    }
+    short_term_vec::reset_encoded(&tx)?;
     meta::set(&tx, meta::DIM, &dim.to_string())?;
     meta::set(&tx, meta::MODEL, &spec.model_id)?;
     meta::set(&tx, meta::INSTRUCTION, instruction)?;

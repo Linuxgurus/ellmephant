@@ -145,6 +145,8 @@ pub struct Stats {
     pub encode_pending: i64,
     pub encode_failed: i64,
     pub encode_oldest_s: Option<i64>,
+    pub short_term_pending: i64,
+    pub short_term_oldest_unencoded_age_s: Option<i64>,
     pub versions: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub versions_total: Option<i64>,
@@ -235,6 +237,7 @@ pub fn compute_with(conn: &Connection, reader: &Reader, with_tags: bool) -> Resu
     let citations = citation_summary(conn, &sides, &rows)?;
     let rankings = useful_rankings(conn, &sides)?;
     let queue = encode::counts(conn)?;
+    let short_queue = crate::store::short_term_vec::counts(conn)?;
     let versions = version_summary(conn, &sides)?;
     let db_bytes = conn.path().map(|p| disk_bytes(Path::new(p))).unwrap_or(0);
     let (expiring_7d, expiring_7d_total) = sides.count_pair(
@@ -335,6 +338,8 @@ pub fn compute_with(conn: &Connection, reader: &Reader, with_tags: bool) -> Resu
         encode_pending: queue.pending,
         encode_failed: queue.failed,
         encode_oldest_s: queue.oldest_s,
+        short_term_pending: short_queue.pending,
+        short_term_oldest_unencoded_age_s: short_queue.oldest_s,
         versions: versions.count,
         versions_total: diff(versions.count, versions.count_total),
         version_bytes: versions.bytes,
@@ -437,6 +442,8 @@ mod tests {
             encode_pending: 0,
             encode_failed: 0,
             encode_oldest_s: None,
+            short_term_pending: 0,
+            short_term_oldest_unencoded_age_s: None,
             versions: 0,
             versions_total: None,
             version_bytes: 0,

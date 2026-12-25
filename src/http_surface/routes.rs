@@ -341,8 +341,58 @@ pub const ROUTES: &[Route] = &[
         tool: "record_prune",
     },
     Route {
+        method: "GET",
+        path: "/short-term",
+        tool: "short_term_list",
+    },
+    Route {
+        method: "POST",
+        path: "/short-term/claim",
+        tool: "short_term_claim",
+    },
+    Route {
+        method: "POST",
+        path: "/short-term/group/pull",
+        tool: "short_term_group_pull",
+    },
+    Route {
+        method: "GET",
+        path: "/short-term/group/peek",
+        tool: "short_term_group_peek",
+    },
+    Route {
+        method: "GET",
+        path: "/short-term/group",
+        tool: "short_term_group",
+    },
+    Route {
+        method: "GET",
+        path: "/short-term/neighbours",
+        tool: "short_term_neighbours",
+    },
+    Route {
+        method: "POST",
+        path: "/short-term/receipt",
+        tool: "short_term_receipt",
+    },
+    Route {
+        method: "GET",
+        path: "/short-term/report",
+        tool: "short_term_report",
+    },
+    Route {
+        method: "POST",
+        path: "/learn",
+        tool: "learn",
+    },
+    Route {
         method: "POST",
         path: "/forget",
         tool: "forget",
+    },
+    Route {
+        method: "POST",
+        path: "/short-term/forget",
+        tool: "short_term_forget",
     },
 ];

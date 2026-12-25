@@ -126,14 +126,10 @@ async fn health_json_carries_the_fields() {
         "encode_pending",
         "encode_failed",
         "encode_oldest_s",
+        "short_term_pending",
+        "short_term_oldest_unencoded_age_s",
     ] {
         assert!(value.get(key).is_some(), "missing {key}: {body}");
-    }
-    for key in ["short_term_pending", "short_term_oldest_unencoded_age_s"] {
-        assert!(
-            value.get(key).is_none(),
-            "retired short-term health field {key} still present: {body}"
-        );
     }
     assert_eq!(value["ready"], serde_json::Value::Bool(true), "{body}");
 }
@@ -3041,7 +3037,7 @@ async fn tool_sets_is_served_over_http_and_core_carries_the_default_doors() {
         .iter()
         .map(|v| v.as_str().unwrap())
         .collect();
-    for name in ["memory_search", "memory_upsert", "record_append"] {
+    for name in ["memory_search", "learn", "record_append"] {
         assert!(core.contains(&name), "core omits {name}: {core:?}");
     }
     assert!(doc["sets"]["channels"].as_array().is_some(), "{doc}");

@@ -28,6 +28,10 @@ pub const DUP_PAIRS_DEFINITION: &str = "dup_pairs is what `memory_dupes` counts,
 
 pub const WOVEN_DEFINITION: &str = "woven is the percentage of VISIBLE rows with at least one `memory_link` edge in EITHER direction, where an edge counts only when both ends are visible; woven_inbound counts rows named as a memory target (`to_type = 'memory'`), woven_outbound counts rows that name a visible memory target (`to_type = 'memory'`). A row with both counts once in `woven`.";
 
+pub const SHAPE_DEFINITION: &str = "shape is computed over VISIBLE rows: `body_chars_mean`/`body_chars_median`/`body_chars_p90` describe body length in characters (median averages the two middle values; p90 is the nearest-rank 90th percentile), `rows_over_2k`/`rows_over_4k`/`rows_over_8k` count visible rows whose body reaches 2,000/4,000/8,000 chars, `versions_per_row_mean`/`versions_per_row_median` count `memory_version` rows per visible memory key (a row with no history is 0), and `outbound_link_pct` is the percentage of visible rows with at least one `memory_link` row from it (any target kind).";
+
+pub const WEEKLY_DEFINITION: &str = "versions_7d aggregates `record` rows written by consolidator decisions (`source = 'consolidator'`, `kind = 'run'`) in the last 7 days. `rewritten` counts rewrite/grow decisions, `grown` those whose after size exceeded before size, `split`/`merged`/`rebalanced`/`created`/`discarded` count their actions; `before_chars_median`/`after_chars_median` and p90 are over rows that carry before/after character counts. It is an aggregate only: no keys or item text are returned.";
+
 pub const WOVEN_PREDICATE: &str = "m.id IN (SELECT l.from_id FROM memory_link l WHERE l.to_type = 'memory' \
                     AND l.to_key IN (SELECT t.key FROM memory t WHERE {pred})) \
          OR m.key IN (SELECT l.to_key FROM memory_link l WHERE l.to_type = 'memory' \
@@ -55,6 +59,23 @@ fn cold30_reason(oldest_age_days: Option<f64>) -> String {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct WeeklyVersions {
+    pub days: i64,
+    pub total: i64,
+    pub rewritten: i64,
+    pub grown: i64,
+    pub split: i64,
+    pub merged: i64,
+    pub rebalanced: i64,
+    pub created: i64,
+    pub discarded: i64,
+    pub before_chars_median: Option<f64>,
+    pub before_chars_p90: Option<f64>,
+    pub after_chars_median: Option<f64>,
+    pub after_chars_p90: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Health {
     pub scope: &'static str,
@@ -80,8 +101,21 @@ pub struct Health {
     pub cold30_population: i64,
     pub cold30_definition: &'static str,
 
+    pub body_chars_mean: Option<f64>,
+    pub body_chars_median: Option<f64>,
+    pub body_chars_p90: Option<f64>,
+    pub rows_over_2k: i64,
+    pub rows_over_4k: i64,
+    pub rows_over_8k: i64,
+    pub versions_per_row_mean: Option<f64>,
+    pub versions_per_row_median: Option<f64>,
+    pub outbound_link_pct: Option<f64>,
+    pub shape_definition: &'static str,
     pub versions: i64,
     pub version_bytes: i64,
+    pub versions_7d: WeeklyVersions,
+    pub weekly_definition: &'static str,
+
     pub tag_distinct: i64,
     pub tag_singletons: i64,
     pub rows_untagged: i64,
@@ -107,6 +141,8 @@ fn percent(part: i64, whole: i64) -> Option<f64> {
 pub fn compute_seen(conn: &Connection, reader: &Reader) -> Result<Health> {
     let s = stats::compute(conn, reader)?;
     let measures = measure(conn, reader, s.oldest.as_deref())?;
+    let shape = shape(conn, reader)?;
+    let versions_7d = weekly_versions(conn)?;
     let rates = rates(&measures, &s);
     let dup_pairs: Option<i64> = None;
     let dup_pairs_min_distance: Option<f64> = None;
@@ -132,8 +168,20 @@ pub fn compute_seen(conn: &Connection, reader: &Reader) -> Result<Health> {
         cold30_population: measures.cold30_population,
         cold30_definition: COLD30_DEFINITION,
         tag_distinct: s.distinct_tags,
+        body_chars_mean: shape.body_mean,
+        body_chars_median: shape.body_median,
+        body_chars_p90: shape.body_p90,
+        rows_over_2k: shape.rows_over_2k,
+        rows_over_4k: shape.rows_over_4k,
+        rows_over_8k: shape.rows_over_8k,
+        versions_per_row_mean: shape.versions_mean,
+        versions_per_row_median: shape.versions_median,
+        outbound_link_pct: shape.outbound_link_pct,
         versions: s.versions,
         version_bytes: s.version_bytes,
+        shape_definition: SHAPE_DEFINITION,
+        versions_7d,
+        weekly_definition: WEEKLY_DEFINITION,
         tag_singletons: s.singleton_tags,
         rows_untagged: s.untagged,
         edges: s.edges,
@@ -142,6 +190,138 @@ pub fn compute_seen(conn: &Connection, reader: &Reader) -> Result<Health> {
         expired_unswept: s.expired_unswept,
         suppressed,
     })
+}
+
+struct Shape {
+    body_mean: Option<f64>,
+    body_median: Option<f64>,
+    body_p90: Option<f64>,
+    rows_over_2k: i64,
+    rows_over_4k: i64,
+    rows_over_8k: i64,
+    versions_mean: Option<f64>,
+    versions_median: Option<f64>,
+    outbound_link_pct: Option<f64>,
+}
+
+fn median_f64(values: &[f64]) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    let mut v = values.to_vec();
+    v.sort_by(|a, b| a.total_cmp(b));
+    let n = v.len();
+    if n % 2 == 1 {
+        Some(v[n / 2])
+    } else {
+        Some((v[n / 2 - 1] + v[n / 2]) / 2.0)
+    }
+}
+
+fn p90_f64(values: &[f64]) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    let mut v = values.to_vec();
+    v.sort_by(|a, b| a.total_cmp(b));
+    let rank = ((v.len() as f64) * 0.9).ceil() as usize;
+    Some(v[rank.saturating_sub(1).min(v.len() - 1)])
+}
+
+fn shape(conn: &Connection, reader: &Reader) -> Result<Shape> {
+    let scope = reader.scope();
+    let bodies: Vec<i64> =
+        scope.rows(conn, "SELECT length(body) FROM memory WHERE {pred}", |r| {
+            r.get(0)
+        })?;
+    let body_f: Vec<f64> = bodies.iter().map(|v| *v as f64).collect();
+    let versions: Vec<i64> = scope.rows(
+        conn,
+        "SELECT (SELECT count(*) FROM memory_version v WHERE v.type = 'memory' AND v.key = m.key) \
+           FROM memory m WHERE {pred}",
+        |r| r.get(0),
+    )?;
+    let version_f: Vec<f64> = versions.iter().map(|v| *v as f64).collect();
+    let linked: i64 = scope.query_row(
+        conn,
+        "SELECT coalesce(sum(CASE WHEN EXISTS (SELECT 1 FROM memory_link l WHERE l.from_id = m.id) THEN 1 ELSE 0 END), 0) \
+           FROM memory m WHERE {pred}",
+        &[],
+        |r| r.get(0),
+    )?;
+    let total = bodies.len() as i64;
+    Ok(Shape {
+        body_mean: (!bodies.is_empty()).then(|| bodies.iter().sum::<i64>() as f64 / total as f64),
+        body_median: median_f64(&body_f),
+        body_p90: p90_f64(&body_f),
+        rows_over_2k: bodies.iter().filter(|v| **v >= 2_000).count() as i64,
+        rows_over_4k: bodies.iter().filter(|v| **v >= 4_000).count() as i64,
+        rows_over_8k: bodies.iter().filter(|v| **v >= 8_000).count() as i64,
+        versions_mean: (!versions.is_empty())
+            .then(|| versions.iter().sum::<i64>() as f64 / versions.len() as f64),
+        versions_median: median_f64(&version_f),
+        outbound_link_pct: percent(linked, total),
+    })
+}
+
+fn weekly_versions(conn: &Connection) -> Result<WeeklyVersions> {
+    let rows: Vec<Option<String>> = {
+        let mut stmt = conn.prepare(
+            "SELECT detail FROM record
+              WHERE source = 'consolidator' AND kind = 'run'
+                AND at >= datetime('now', '-7 days')",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, Option<String>>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut out = WeeklyVersions {
+        days: 7,
+        ..Default::default()
+    };
+    let mut before = Vec::new();
+    let mut after = Vec::new();
+    for raw in rows.into_iter().flatten() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        out.total += 1;
+        let action = v
+            .get("action")
+            .and_then(|a| a.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let outcome = v
+            .get("outcome")
+            .and_then(|a| a.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let before_chars = v.get("before_chars").and_then(|n| n.as_i64());
+        let after_chars = v.get("after_chars").and_then(|n| n.as_i64());
+        if let (Some(b), Some(a)) = (before_chars, after_chars) {
+            before.push(b as f64);
+            after.push(a as f64);
+        }
+        match action.as_str() {
+            "rewrite" | "grow" => {
+                out.rewritten += 1;
+                if after_chars.zip(before_chars).is_some_and(|(a, b)| a > b) {
+                    out.grown += 1;
+                }
+            }
+            "split" => out.split += 1,
+            "merge" => out.merged += 1,
+            "rebalance" => out.rebalanced += 1,
+            "create" => out.created += 1,
+            "discard" => out.discarded += 1,
+            _ if outcome == "discarded" => out.discarded += 1,
+            _ => {}
+        }
+    }
+    out.before_chars_median = median_f64(&before);
+    out.before_chars_p90 = p90_f64(&before);
+    out.after_chars_median = median_f64(&after);
+    out.after_chars_p90 = p90_f64(&after);
+    Ok(out)
 }
 
 struct Measures {
@@ -251,6 +431,17 @@ mod tests {
         assert_eq!(percent(1, 0), None);
         assert_eq!(percent(0, 4), Some(0.0));
         assert_eq!(percent(1, 4), Some(25.0));
+    }
+
+    #[test]
+    fn percentiles_are_none_for_empty_and_nearest_rank_otherwise() {
+        assert_eq!(median_f64(&[]), None);
+        assert_eq!(p90_f64(&[]), None);
+        assert_eq!(median_f64(&[1.0, 3.0]), Some(2.0));
+        assert_eq!(
+            p90_f64(&(1..=10).map(|n| n as f64).collect::<Vec<_>>()),
+            Some(9.0)
+        );
     }
 
     #[test]

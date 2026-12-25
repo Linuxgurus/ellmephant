@@ -121,6 +121,7 @@ impl MemoryServer {
             Some(&log_k),
             0,
             &bundle,
+            None,
             json.len(),
             started.elapsed().as_millis() as u64,
         );
@@ -157,17 +158,22 @@ impl MemoryServer {
         let log_query = p.query.clone();
         let expand = p.expand.unwrap_or(0);
         let started = std::time::Instant::now();
-        let bundle = self
+        let (bundle, short_term) = self
             .with_read("memory_search", reader.clone(), move |s| {
                 let q = query_from(p, s.default_k(), s.default_max_distance(), wants_usage);
-                s.search(&q)
+                s.search_with_short_term(&q)
             })
             .await?;
-        let json = crate::wire::search::to_wire_json(&bundle, &fields)?;
+        let json = crate::wire::search::to_wire_json_with_short_term(
+            &bundle,
+            &fields,
+            short_term.as_ref(),
+        )?;
         log_search(
             log_query.as_deref(),
             expand,
             &bundle,
+            short_term.as_ref(),
             json.len(),
             started.elapsed().as_millis() as u64,
         );
@@ -178,7 +184,7 @@ impl MemoryServer {
         name = "reminisce",
         description = REMINISCE_DESCRIPTION,
         annotations(
-            title = "Reminisce (long-term search)",
+            title = "Reminisce (short-term first)",
             read_only_hint = true,
             destructive_hint = false,
             idempotent_hint = true,
@@ -209,9 +215,17 @@ impl MemoryServer {
                 "reminisce needs a `query`".into(),
             ));
         }
+        let limit = p.limit.unwrap_or(crate::store::reminisce::DEFAULT_LIMIT);
+        if limit == 0 {
+            return Err(crate::error::Error::Invalid(
+                "reminisce `limit` must be at least 1".into(),
+            ));
+        }
         let k = p.k;
-        self.with_read("reminisce", reader, move |s| Ok(s.reminisce(&query, k)))
-            .await
+        self.with_read("reminisce", reader, move |s| {
+            Ok(s.reminisce(&query, limit, k))
+        })
+        .await
     }
 
     #[tool(
@@ -447,7 +461,7 @@ impl MemoryServer {
 
     #[tool(
         name = "memory_health",
-        description = "One call, five numbers, each carrying its definition: `body_chars`, `log_share` (eight operational-log key prefixes), `dup_pairs` (what `memory_dupes` counts: class `duplicate` only, default cosine distance 0.05 — NOT computed in this call; it is `null` with a `suppressed` line naming `memory_dupes`, the exact finder that returns the pairs), `woven` (one link edge, any direction, with `woven_inbound`/`woven_outbound` beside it) and `cold30` (visible rows older than 30 days that were never read). ★ These numbers are VISIBLE-scoped: they are computed through the caller's own Reader and the response says `scope: \"visible\"`; no store total is reported (shape (a), decided 2026-11-14). `suppressed` names any number that could not be computed — `cold30` is `null`, never `0`, when no visible row is older than 30 days, because `0` would assert 'nothing is cold'; `dup_pairs` is `null`, never `0`, because the finder is budgeted out of this call. Also returns rows, log_chars, dup_pairs_min_distance, cold30_population, tag_distinct, tag_singletons, rows_untagged, edges, edges_per_row and dangling. `scope_info` states the scope in words (`over the N rows you can see`); these numbers describe that view, never the whole store. Read-only, no args, no writes.",
+        description = "One call, five numbers, each carrying its definition: `body_chars`, `log_share` (eight operational-log key prefixes), `dup_pairs` (what `memory_dupes` counts: class `duplicate` only, default cosine distance 0.05 — NOT computed in this call; it is `null` with a `suppressed` line naming `memory_dupes`, the exact finder that returns the pairs), `woven` (one link edge, any direction, with `woven_inbound`/`woven_outbound` beside it) and `cold30` (visible rows older than 30 days that were never read). ★ These numbers are VISIBLE-scoped: they are computed through the caller's own Reader and the response says `scope: \"visible\"`; no store total is reported (shape (a), decided 2026-11-14). `suppressed` names any number that could not be computed — `cold30` is `null`, never `0`, when no visible row is older than 30 days, because `0` would assert 'nothing is cold'; `dup_pairs` is `null`, never `0`, because the finder is budgeted out of this call. Also returns rows, log_chars, dup_pairs_min_distance, cold30_population, tag_distinct, tag_singletons, rows_untagged, edges, edges_per_row and dangling. The shape block reports visible row body distribution (`body_chars_mean`/`body_chars_median`/`body_chars_p90`, `rows_over_2k`/`rows_over_4k`/`rows_over_8k`), versions per row (`versions_per_row_mean`/`versions_per_row_median`), and `outbound_link_pct`; `versions_7d` aggregates consolidator decision records from the last seven days (`rewritten`, `grown`, `split`, `merged`, `rebalanced`, `created`, `discarded`, before/after size medians and p90) with no keys or text. `scope_info` states the scope in words (`over the N rows you can see`); these numbers describe that view, never the whole store. Read-only, no args, no writes.",
         annotations(
             title = "Memory health (five numbers)",
             read_only_hint = true,
@@ -478,7 +492,7 @@ impl MemoryServer {
 
     #[tool(
         name = "memory_stats",
-        description = "Read-only digest of the whole store — counts, size, tag/link shape, top tags, usage (`visits`/`times_useful`), top useful, **top cited** (`top_cited`: the top 10 visible keys by inbound `[[links]]` from visible referrers, with `cited_total` inbound count, `cited_tail` below the cut, `cited_unresolved` edges whose target is missing/expired/hidden, and `cited_distribution` buckets `zero`/`one`/`two_to_five`/`six_plus`; `top_cited` sums + `cited_tail` = `cited_total`, and `cited_total` + `cited_unresolved` = `edges`, and each `top_cited` count agrees with `memory_backlinks`), age, and the ENCODE QUEUE (`encode_pending` documents still owing a vector, `encode_failed` those the encoder gave up on, `encode_oldest_s` how long the oldest has waited). A non-empty `encode_pending` is normal — a write schedules its document and returns; a growing `encode_oldest_s` means the worker is not keeping up. ★ Reader-scoped counts are VISIBLE-scoped; `scope` carries `{reader, sees_all}` over the N rows you can see, and a paired `*_total` field appears only when the store-wide total differs (never hidden content). Store-wide fields (`db_bytes`, `schema`, `encode_pending`, `encode_failed`, `encode_oldest_s`) stay single-valued. ★ `dangling` is a count of DISTINCT MISSING TARGETS, not edges: `memory_dangling` is the finder that names each broken edge. ★ `linked`/`orphans` follow the edge table PLUS target visibility: an edge to a MISSING key still counts (the row is linked; the target is counted in `dangling`), an edge to a hidden or expired target does NOT (the row is an orphan). `memory_health.woven` is the narrower count (both ends visible, memory link kind only), so linked >= woven and `linked_not_woven` is the difference (its keys in `linked_not_woven_keys`; `linked_not_woven_total` when a total differs) — read `linked_definition`/`orphans_definition` in the reply (soma/ellmephant#372).",
+        description = "Read-only digest of the whole store — counts, size, tag/link shape, top tags, usage (`visits`/`times_useful`), top useful, **top cited** (`top_cited`: the top 10 visible keys by inbound `[[links]]` from visible referrers, with `cited_total` inbound count, `cited_tail` below the cut, `cited_unresolved` edges whose target is missing/expired/hidden, and `cited_distribution` buckets `zero`/`one`/`two_to_five`/`six_plus`; `top_cited` sums + `cited_tail` = `cited_total`, and `cited_total` + `cited_unresolved` = `edges`, and each `top_cited` count agrees with `memory_backlinks`), age, and the ENCODE QUEUE (`encode_pending` documents still owing a vector, `encode_failed` those the encoder gave up on, `encode_oldest_s` how long the oldest has waited; `short_term_pending` unencoded short-term rows that are not expired, `short_term_oldest_unencoded_age_s` how long the oldest such row has waited, `null` when none are pending). A non-empty `encode_pending` is normal — a write schedules its document and returns; a growing `encode_oldest_s` means the worker is not keeping up. ★ Reader-scoped counts are VISIBLE-scoped; `scope` carries `{reader, sees_all}` over the N rows you can see, and a paired `*_total` field appears only when the store-wide total differs (never hidden content). Store-wide fields (`db_bytes`, `schema`, `encode_pending`, `encode_failed`, `encode_oldest_s`, `short_term_pending`, `short_term_oldest_unencoded_age_s`) stay single-valued. ★ `dangling` is a count of DISTINCT MISSING TARGETS, not edges: `memory_dangling` is the finder that names each broken edge. ★ `linked`/`orphans` follow the edge table PLUS target visibility: an edge to a MISSING key still counts (the row is linked; the target is counted in `dangling`), an edge to a hidden or expired target does NOT (the row is an orphan). `memory_health.woven` is the narrower count (both ends visible, memory link kind only), so linked >= woven and `linked_not_woven` is the difference (its keys in `linked_not_woven_keys`; `linked_not_woven_total` when a total differs) — read `linked_definition`/`orphans_definition` in the reply (soma/ellmephant#372).",
         annotations(
             title = "Store stats",
             read_only_hint = true,

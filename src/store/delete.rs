@@ -5,16 +5,13 @@
 //! one that had already expired, and has to purge the vector index in one case and drop it in the
 //! other — enough of its own law to earn a file.
 
-use std::collections::BTreeSet;
-
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::pen_life::log_pen_event;
 use super::write::{guard_protected_lease, may_write};
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::index;
 use crate::names::{Audience, Key, Pen};
-use crate::store::audience::Reader;
 use crate::store::links::Kind;
 use crate::store::{encode, pen, version};
 
@@ -83,55 +80,4 @@ pub(in crate::store) fn delete_rows(
         }
     }
     Ok(existed)
-}
-
-pub const NO_SUCH_TARGET: &str = "no such target";
-
-fn exact_live_key(conn: &Connection, information: &str) -> Result<Option<String>> {
-    let now = crate::store::clock::now(conn)?;
-    let Some(mem) = crate::store::get(conn, information)? else {
-        return Ok(None);
-    };
-    Ok(crate::store::clock::live(mem.keep_until.as_deref(), &now).then(|| mem.key.to_string()))
-}
-
-fn lexical_targets(conn: &Connection, information: &str, pen: &Pen) -> Result<Vec<String>> {
-    // No borrowed reach: #452 removes it; the resolver sees what the caller can read itself.
-    let reader = Reader::pen(pen).in_tree(conn);
-    let visible = reader.visible_ids(conn)?;
-    let hits = crate::index::fts::search(conn, information, 200)?;
-    let now = crate::store::clock::now(conn)?;
-    let mut keys = BTreeSet::new();
-    for hit in hits {
-        if visible.as_ref().is_some_and(|set| !set.contains(&hit.id)) {
-            continue;
-        }
-        if let Some(mem) = crate::store::get_by_id(conn, hit.id)?
-            && crate::store::clock::live(mem.keep_until.as_deref(), &now)
-        {
-            keys.insert(mem.key.to_string());
-        }
-    }
-    Ok(keys.into_iter().collect())
-}
-
-pub fn resolve_forget(conn: &Connection, information: &str, pen: &Pen) -> Result<Key> {
-    let trimmed = information.trim();
-    if trimmed.is_empty() {
-        return Err(Error::Invalid(
-            "information is required: forget takes a memory key or words naming one".into(),
-        ));
-    }
-    if let Some(key) = exact_live_key(conn, trimmed)? {
-        return Key::new(&key);
-    }
-    let targets = lexical_targets(conn, trimmed, pen)?;
-    match targets.len() {
-        0 => Err(Error::NotFound(NO_SUCH_TARGET.to_string())),
-        1 => Key::new(&targets[0]),
-        _ => Err(Error::Invalid(format!(
-            "forget matched multiple memories: {} — name the memory key",
-            targets.join(", ")
-        ))),
-    }
 }

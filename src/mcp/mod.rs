@@ -75,6 +75,7 @@ impl MemoryServer {
         router.merge(Self::config_tool_router());
         router.merge(Self::read_tool_router());
         router.merge(Self::record_tool_router());
+        router.merge(Self::short_term_tool_router());
         router.merge(Self::write_tool_router());
         router
     }

@@ -190,13 +190,12 @@ fn fresh_store_is_at_latest_schema_with_every_object() {
         "short_term_discard",
         "short_term_fts",
         "short_term_discard_fts",
-        "short_term_vec",
         "short_term_refusal",
         "short_term_relearn",
     ] {
         assert!(
-            !object_exists(&conn, "table", name),
-            "{name} should have been dropped by 0071"
+            object_exists(&conn, "table", name),
+            "{name} should have been restored by 0078"
         );
     }
     assert!(paths.db().exists(), "memory.db was not created");
@@ -276,13 +275,20 @@ fn a_pre_0066_store_drops_config_granted_by_and_config_event_and_keeps_rows() {
 }
 
 #[test]
-fn migration_71_drops_existing_short_term_tables_fts_and_vec() {
+fn migration_71_drops_existing_short_term_rows_and_0078_restores_the_tables() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).unwrap();
     ensure_legacy_project(&conn);
     insert(&conn, "keep-me", "Kept", "survives queue drop");
     conn.execute_batch(
-        "CREATE TABLE short_term (id INTEGER PRIMARY KEY, information TEXT, encoded_at TEXT);
+        "DROP TABLE IF EXISTS short_term;
+         DROP TABLE IF EXISTS short_term_discard;
+         DROP TABLE IF EXISTS short_term_fts;
+         DROP TABLE IF EXISTS short_term_discard_fts;
+         DROP TABLE IF EXISTS short_term_refusal;
+         DROP TABLE IF EXISTS short_term_relearn;
+         DROP TABLE IF EXISTS short_term_vec;
+         CREATE TABLE short_term (id INTEGER PRIMARY KEY, information TEXT, encoded_at TEXT);
          CREATE TABLE short_term_discard (id INTEGER PRIMARY KEY, information TEXT);
          CREATE VIRTUAL TABLE short_term_fts USING fts5(information);
          CREATE VIRTUAL TABLE short_term_discard_fts USING fts5(information);
@@ -301,16 +307,18 @@ fn migration_71_drops_existing_short_term_tables_fts_and_vec() {
     conn.pragma_update(None, "user_version", 70).unwrap();
     drop(conn);
 
-    let conn = db::open(&paths).expect("reopen runs 0071");
+    let conn = db::open(&paths).expect("reopen runs 0071 through 0078");
     assert_eq!(db::migrate::version(&conn).unwrap(), db::migrate::latest());
-    let left: i64 = conn
-        .query_row(
-            "SELECT count(*) FROM sqlite_master WHERE name LIKE 'short_term%'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(left, 0, "short-term tables/indexes/triggers remain");
+    assert_eq!(
+        count(&conn, "SELECT count(*) FROM short_term"),
+        0,
+        "0071 dropped the pre-0078 queue rows"
+    );
+    assert_eq!(
+        count(&conn, "SELECT count(*) FROM short_term_discard"),
+        0,
+        "0071 dropped the pre-0078 discard rows"
+    );
     assert_eq!(
         count(&conn, "SELECT count(*) FROM memory WHERE key = 'keep-me'"),
         1,

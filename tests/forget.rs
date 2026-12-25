@@ -1,17 +1,21 @@
+use ellmephant::config::Paths;
+use ellmephant::db;
+use ellmephant::names::{Audience, Key, Pen};
+use ellmephant::store::audience::Reader;
+use ellmephant::store::consolidator;
+use ellmephant::store::short_term::{self, NO_SUCH_TARGET};
+use ellmephant::store::{self, Memory, Patch};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
-use ellmephant::config::{Config, Paths};
-use ellmephant::db;
+use ellmephant::config::Config;
 use ellmephant::embed::HashEmbedder;
 use ellmephant::http::{HttpState, LockWatch};
 use ellmephant::mcp::{MemoryServer, http_router};
 use ellmephant::model::Spec;
-use ellmephant::names::{Audience, Key, Pen};
 use ellmephant::store::session::Session;
-use ellmephant::store::{self, Memory, NO_SUCH_TARGET, resolve_forget};
 use rmcp::model::CallToolRequestParams;
 use rmcp::{Peer, RoleClient, ServiceExt};
 use rusqlite::Connection;
@@ -35,6 +39,10 @@ fn seed_pens(conn: &Connection) {
 
 fn pen(name: &str) -> Pen {
     Pen::new(name).expect("pen")
+}
+
+fn reader(conn: &Connection, name: &str) -> Reader {
+    Reader::pen(&pen(name)).in_tree(conn)
 }
 
 fn add_memory(conn: &Connection, key: &str, title: &str, body: &str, owner: &str, audience: &str) {
@@ -66,14 +74,13 @@ fn add_memory_tags(
     .expect("add memory");
 }
 
-fn delete_resolved(conn: &Connection, information: &str, who: &str) -> ellmephant::Result<Key> {
-    let key = resolve_forget(conn, information, &pen(who))?;
-    store::delete(conn, &key, Some(&pen(who)))?;
-    Ok(key)
+fn count(conn: &Connection, table: &str) -> i64 {
+    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+        .expect("count")
 }
 
 #[test]
-fn forget_by_key_deletes_synchronously_and_preserves_history() {
+fn forget_by_key_queues_a_pending_forget_with_target_hash() {
     let (_dir, conn) = store();
     add_memory(
         &conn,
@@ -83,17 +90,45 @@ fn forget_by_key_deletes_synchronously_and_preserves_history() {
         "stet",
         "public",
     );
-    let key = delete_resolved(&conn, "gateway-pod", "stet").expect("forget");
-    assert_eq!(key.as_str(), "gateway-pod");
-    assert!(store::get(&conn, "gateway-pod").unwrap().is_none());
-    let versions: i64 = conn
+    let hash = store::content_hash(&store::get(&conn, "gateway-pod").unwrap().unwrap());
+
+    let out = short_term::forget(&conn, "gateway-pod", &pen("stet")).expect("forget");
+    assert_eq!(out.status, "pending");
+    assert_eq!(out.target_key.as_deref(), Some("gateway-pod"));
+    assert_eq!(out.target_hash.as_deref(), Some(hash.as_str()));
+    assert_eq!(out.reason, None);
+
+    let (information, stored_pen, kind, status, target_key, target_hash): (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+    ) = conn
         .query_row(
-            "SELECT COUNT(*) FROM memory_version WHERE type = 'memory' AND key = 'gateway-pod'",
-            [],
-            |r| r.get(0),
+            "SELECT information, pen, kind, status, target_key, target_hash \
+             FROM short_term WHERE id = ?1",
+            [out.id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
-        .expect("versions");
-    assert!(versions >= 1, "delete preserves history");
+        .expect("row");
+    assert_eq!(information, "gateway-pod");
+    assert_eq!(stored_pen, "stet");
+    assert_eq!(kind, "forget");
+    assert_eq!(status, "pending");
+    assert_eq!(target_key, "gateway-pod");
+    assert_eq!(target_hash, hash);
+    assert_eq!(count(&conn, "memory"), 1, "enqueue does not delete");
 }
 
 #[test]
@@ -107,18 +142,30 @@ fn forget_free_text_resolves_one_visible_match() {
         "stet",
         "public",
     );
-    let key = delete_resolved(&conn, "zanzibar gate", "stet").expect("forget");
-    assert_eq!(key.as_str(), "quokka-note");
-    assert!(store::get(&conn, "quokka-note").unwrap().is_none());
+    let out = short_term::forget(&conn, "zanzibar gate", &pen("stet")).expect("forget");
+    assert_eq!(out.status, "pending");
+    assert_eq!(out.target_key.as_deref(), Some("quokka-note"));
 }
 
 #[test]
-fn forget_free_text_with_no_match_refuses_no_such_target() {
+fn forget_free_text_with_no_match_is_discarded_no_such_target() {
     let (_dir, conn) = store();
     add_memory(&conn, "other", "Other", "unrelated body", "stet", "public");
-    let err = delete_resolved(&conn, "nothingmatches this phrase", "stet").expect_err("no match");
-    assert!(format!("{err}").contains(NO_SUCH_TARGET), "{err}");
-    assert!(store::get(&conn, "other").unwrap().is_some());
+    let out =
+        short_term::forget(&conn, "nothingmatches this phrase", &pen("stet")).expect("forget");
+    assert_eq!(out.status, "discarded");
+    assert_eq!(out.reason.as_deref(), Some(NO_SUCH_TARGET));
+    assert_eq!(out.target_key, None);
+    assert_eq!(count(&conn, "short_term"), 0);
+    let (kind, reason): (String, String) = conn
+        .query_row(
+            "SELECT kind, reason FROM short_term_discard WHERE id = ?1",
+            [out.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("discard row");
+    assert_eq!(kind, "forget");
+    assert_eq!(reason, "no such target");
 }
 
 #[test]
@@ -140,14 +187,12 @@ fn forget_free_text_with_multiple_matches_refuses_naming_candidates() {
         "stet",
         "public",
     );
-    let err = resolve_forget(&conn, "capybara", &pen("stet")).expect_err("ambiguous");
+    let err = short_term::forget(&conn, "capybara", &pen("stet")).expect_err("ambiguous");
     let text = format!("{err}");
     assert!(text.contains("alpha-capybara"), "{text}");
     assert!(text.contains("beta-capybara"), "{text}");
-    let rows: i64 = conn
-        .query_row("SELECT count(*) FROM memory", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(rows, 2);
+    assert_eq!(count(&conn, "short_term"), 0);
+    assert_eq!(count(&conn, "short_term_discard"), 0);
 }
 
 #[test]
@@ -169,12 +214,12 @@ fn forget_refuses_authority_for_another_pens_owned_and_private_rows() {
         "stet",
         "pen:stet",
     );
-    let err = delete_resolved(&conn, "stet-public", "cline").expect_err("owned");
+
+    let err = short_term::forget(&conn, "stet-public", &pen("cline")).expect_err("owned");
     assert!(format!("{err}").contains("forbidden"), "{err}");
-    let err = delete_resolved(&conn, "stet-private", "cline").expect_err("private");
+    let err = short_term::forget(&conn, "stet-private", &pen("cline")).expect_err("private");
     assert!(format!("{err}").contains("forbidden"), "{err}");
-    assert!(store::get(&conn, "stet-public").unwrap().is_some());
-    assert!(store::get(&conn, "stet-private").unwrap().is_some());
+    assert_eq!(count(&conn, "short_term"), 0);
 }
 
 #[test]
@@ -189,16 +234,193 @@ fn forget_refuses_protected_without_a_live_lease_and_accepts_with_the_holders_le
         "public",
         &["protected"],
     );
-    let err = delete_resolved(&conn, "kept", "stet").expect_err("no lease");
+    let err = short_term::forget(&conn, "kept", &pen("stet")).expect_err("no lease");
     assert!(format!("{err}").contains("PROTECTED"), "{err}");
-    let err = delete_resolved(&conn, "kept", "cline").expect_err("other pen");
+    let err = short_term::forget(&conn, "kept", &pen("cline")).expect_err("other pen");
     assert!(format!("{err}").contains("PROTECTED"), "{err}");
-    assert!(store::get(&conn, "kept").unwrap().is_some());
+    assert_eq!(count(&conn, "short_term"), 0);
 
     store::claim::acquire(&conn, "kept", &pen("stet"), None).expect("lease");
-    let key = delete_resolved(&conn, "kept", "stet").expect("leased forget");
-    assert_eq!(key.as_str(), "kept");
-    assert!(store::get(&conn, "kept").unwrap().is_none());
+    let out = short_term::forget(&conn, "kept", &pen("stet")).expect("leased forget");
+    assert_eq!(out.status, "pending");
+}
+
+#[test]
+fn execute_forget_removes_the_target_and_records_the_receipt() {
+    let (_dir, conn) = store();
+    add_memory(
+        &conn,
+        "obsolete",
+        "Obsolete",
+        "older note that should go",
+        "stet",
+        "public",
+    );
+    let queued = short_term::forget(&conn, "obsolete", &pen("stet")).expect("forget");
+    let out = consolidator::execute_forget(&conn, &pen("stet"), queued.id, Some("stale fact"))
+        .expect("execute");
+    assert_eq!(out.item_id, queued.id);
+    assert_eq!(out.status, "removed");
+    assert_eq!(out.removed_key.as_deref(), Some("obsolete"));
+    assert_eq!(out.reason, None);
+    assert!(store::get(&conn, "obsolete").unwrap().is_none());
+
+    let (status, filed_key, receipt, resolved_at): (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = conn
+        .query_row(
+            "SELECT status, filed_key, receipt, resolved_at FROM short_term WHERE id = ?1",
+            [queued.id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .expect("item row");
+    assert_eq!(status, "filed");
+    assert_eq!(filed_key.as_deref(), Some("obsolete"));
+    assert_eq!(receipt.as_deref(), Some("stale fact"));
+    assert!(resolved_at.is_some());
+    let versions: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM memory_version WHERE type = 'memory' AND key = 'obsolete'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("versions");
+    assert!(versions >= 1, "delete preserves history");
+}
+
+#[test]
+fn execute_forget_discards_when_target_is_missing() {
+    let (_dir, conn) = store();
+    add_memory(&conn, "gone", "Gone", "soon removed", "stet", "public");
+    let queued = short_term::forget(&conn, "gone", &pen("stet")).expect("forget");
+    store::delete(&conn, &Key::new("gone").unwrap(), Some(&pen("stet"))).expect("delete");
+    let out = consolidator::execute_forget(&conn, &pen("stet"), queued.id, None).expect("execute");
+    assert_eq!(out.status, "discarded");
+    assert_eq!(out.reason.as_deref(), Some(NO_SUCH_TARGET));
+    assert_eq!(count(&conn, "short_term"), 0);
+    let reason: String = conn
+        .query_row(
+            "SELECT reason FROM short_term_discard WHERE id = ?1",
+            [out.discard_id.unwrap()],
+            |r| r.get(0),
+        )
+        .expect("discard");
+    assert_eq!(reason, "no such target");
+}
+
+#[test]
+fn execute_forget_refuses_when_the_target_hash_changed_and_keeps_new_text() {
+    let (_dir, conn) = store();
+    add_memory(&conn, "moving", "Moving", "original text", "stet", "public");
+    let queued = short_term::forget(&conn, "moving", &pen("stet")).expect("forget");
+    store::merge(
+        &conn,
+        &Patch {
+            key: Some(Key::new("moving").unwrap()),
+            body: Some("edited text".to_string()),
+            acted_by: Some(pen("stet")),
+            ..Default::default()
+        },
+    )
+    .expect("edit");
+
+    let out = consolidator::execute_forget(&conn, &pen("stet"), queued.id, None).expect("execute");
+    assert_eq!(out.status, "refused");
+    let reason = out.reason.expect("reason");
+    assert!(reason.contains("changed"), "{reason}");
+    assert!(reason.contains("hash"), "{reason}");
+    let kept = store::get(&conn, "moving").unwrap().expect("new text kept");
+    assert_eq!(kept.body, "edited text");
+    assert_eq!(count(&conn, "short_term"), 0);
+    let discard_reason: String = conn
+        .query_row(
+            "SELECT reason FROM short_term_discard WHERE id = ?1",
+            [out.discard_id.unwrap()],
+            |r| r.get(0),
+        )
+        .expect("discard");
+    assert_eq!(discard_reason, reason);
+}
+
+#[test]
+fn execute_forget_refuses_when_the_protected_lease_lapsed() {
+    let (_dir, conn) = store();
+    add_memory_tags(
+        &conn,
+        "kept",
+        "Kept",
+        "protected row",
+        "stet",
+        "public",
+        &["protected"],
+    );
+    store::claim::acquire(&conn, "kept", &pen("stet"), None).expect("lease");
+    let queued = short_term::forget(&conn, "kept", &pen("stet")).expect("forget");
+    store::claim::release(&conn, "kept", &pen("stet")).expect("release");
+    let out = consolidator::execute_forget(&conn, &pen("stet"), queued.id, None).expect("execute");
+    assert_eq!(out.status, "refused");
+    let reason = out.reason.expect("reason");
+    assert!(reason.contains("PROTECTED"), "{reason}");
+    assert!(store::get(&conn, "kept").unwrap().is_some());
+    assert_eq!(count(&conn, "short_term_discard"), 1);
+}
+
+#[test]
+fn forget_rows_are_excluded_from_claim_and_group_pull() {
+    let (_dir, conn) = store();
+    add_memory(
+        &conn,
+        "target",
+        "Target",
+        "zanzibar target note",
+        "stet",
+        "public",
+    );
+    let forget = short_term::forget(&conn, "target", &pen("stet")).expect("forget");
+    conn.execute(
+        "UPDATE short_term SET created = datetime('now', '-20 minutes') WHERE id = ?1",
+        [forget.id],
+    )
+    .expect("age");
+    assert!(
+        consolidator::claim(&conn, &pen("stet"))
+            .expect("claim")
+            .is_none()
+    );
+    let out = consolidator::group_pull(&conn, None, &reader(&conn, "stet"), &pen("stet"), 8, None)
+        .expect("group pull");
+    assert!(out.group_id.is_none());
+    assert!(out.items.is_empty());
+    let (status, group_id): (String, Option<String>) = conn
+        .query_row(
+            "SELECT status, group_id FROM short_term WHERE id = ?1",
+            [forget.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("forget row");
+    assert_eq!(status, "pending");
+    assert!(group_id.is_none());
+
+    conn.execute(
+        "INSERT INTO short_term (information, pen, kind, status) \
+         VALUES ('zanzibar remember seed', 'stet', 'remember', 'pending')",
+        [],
+    )
+    .expect("remember");
+    let remember_id = conn.last_insert_rowid();
+    conn.execute(
+        "UPDATE short_term SET created = datetime('now', '-20 minutes') WHERE id = ?1",
+        [remember_id],
+    )
+    .expect("age remember");
+    let out = consolidator::group_pull(&conn, None, &reader(&conn, "stet"), &pen("stet"), 8, None)
+        .expect("group pull");
+    let ids: Vec<i64> = out.items.iter().map(|item| item.id).collect();
+    assert_eq!(ids, vec![remember_id]);
+    assert!(!ids.contains(&forget.id));
 }
 
 fn session(dir: &std::path::Path) -> Session {
@@ -240,7 +462,7 @@ fn text(result: &rmcp::model::CallToolResult) -> String {
 }
 
 #[tokio::test]
-async fn forget_round_trips_over_mcp_and_short_term_forget_is_gone() {
+async fn forget_and_short_term_forget_round_trip_over_mcp() {
     let dir = tempfile::tempdir().unwrap();
     {
         let conn = db::open(&Paths::from_root(dir.path())).expect("open");
@@ -249,7 +471,7 @@ async fn forget_round_trips_over_mcp_and_short_term_forget_is_gone() {
             &conn,
             "mcp-target",
             "MCP target",
-            "removed over mcp",
+            "queued over mcp",
             "stet",
             "public",
         );
@@ -275,23 +497,27 @@ async fn forget_round_trips_over_mcp_and_short_term_forget_is_gone() {
     .await;
     assert!(!out.is_error.unwrap_or(false), "{}", text(&out));
     let doc: serde_json::Value = serde_json::from_str(&text(&out)).expect("json");
+    assert_eq!(doc["status"], "pending");
+    assert_eq!(doc["target_key"], "mcp-target");
+    let id = doc["id"].as_i64().expect("id");
+
+    let out = call(
+        &client,
+        "short_term_forget",
+        serde_json::json!({ "id": id, "receipt": "mcp removed" }),
+    )
+    .await;
+    assert!(!out.is_error.unwrap_or(false), "{}", text(&out));
+    let doc: serde_json::Value = serde_json::from_str(&text(&out)).expect("json");
     assert_eq!(doc["status"], "removed");
-    assert_eq!(doc["key"], "mcp-target");
+    assert_eq!(doc["removed_key"], "mcp-target");
     let conn = db::open(&Paths::from_root(dir.path())).expect("open");
     assert!(store::get(&conn, "mcp-target").unwrap().is_none());
-
-    let gone = client
-        .call_tool(
-            CallToolRequestParams::new("short_term_forget")
-                .with_arguments(serde_json::json!({ "id": 1 }).as_object().unwrap().clone()),
-        )
-        .await;
-    assert!(gone.is_err(), "short_term_forget is still on the router");
     handle.abort();
 }
 
 #[tokio::test]
-async fn forget_round_trips_over_http_and_short_term_forget_is_gone() {
+async fn forget_and_short_term_forget_round_trip_over_http() {
     let dir = tempfile::tempdir().unwrap();
     {
         let conn = db::open(&Paths::from_root(dir.path())).expect("open");
@@ -300,7 +526,7 @@ async fn forget_round_trips_over_http_and_short_term_forget_is_gone() {
             &conn,
             "http-target",
             "HTTP target",
-            "removed over http",
+            "queued over http",
             "stet",
             "public",
         );
@@ -335,10 +561,8 @@ async fn forget_round_trips_over_http_and_short_term_forget_is_gone() {
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let doc: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
-    assert_eq!(doc["status"], "removed");
-    assert_eq!(doc["key"], "http-target");
-    let conn = db::open(&Paths::from_root(dir.path())).expect("open");
-    assert!(store::get(&conn, "http-target").unwrap().is_none());
+    assert_eq!(doc["status"], "pending");
+    let id = doc["id"].as_i64().expect("id");
 
     let request = Request::builder()
         .method(Method::POST)
@@ -347,8 +571,15 @@ async fn forget_round_trips_over_http_and_short_term_forget_is_gone() {
         .header("X-Stet-From", "stet")
         .header("X-Stet-Auth", "secret")
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(r#"{"id":1}"#))
+        .body(Body::from(
+            serde_json::json!({ "id": id, "receipt": "http removed" }).to_string(),
+        ))
         .unwrap();
     let response = app.oneshot(request).await.expect("response");
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(doc["status"], "removed");
+    let conn = db::open(&Paths::from_root(dir.path())).expect("open");
+    assert!(store::get(&conn, "http-target").unwrap().is_none());
 }

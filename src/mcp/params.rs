@@ -93,8 +93,12 @@ substring, the default) or `regex`. Both legs and the filters intersect (all mus
 filter the whole store. `created_after`/`created_before` and `updated_after`/`updated_before` are ISO \
 windows over the timestamps (`updated_after` is the \"what changed since I last woke\" filter). Hits \
 carry `key` and `via` (which leg — `semantic`/`lexical`/`both`/`listing` — found the row) by \
-default; `fields` adds more, body never. `memory_get` the hit(s) you'll use; a known `key` goes \
-straight there. Nothing fits? Widen — raise `k`, loosen `max_distance`.";
+default; `fields` adds more, body never. When a `query` matches unfiled short-term items, a \
+`short_term` section returns them each marked `provisional: true` (up to `k`, capped at 10): an \
+unfiled item is not a claim and may be merged or discarded; when there are none the section is \
+absent. `memory_get` \
+the hit(s) you'll use; a known `key` goes straight there. Nothing fits? Widen — raise `k`, loosen \
+`max_distance`.";
 
 pub(super) const MERGE_DESCRIPTION: &str = "\
 Integrate one redundant memory about the SAME tightly scoped subject into another and delete it — \
@@ -304,15 +308,22 @@ pub struct SemanticSearchParams {
 }
 
 pub(super) const REMINISCE_DESCRIPTION: &str = "\
-Search the long-term memory archive through the existing search path, returning the `long_term` \
-section with its own `error` so a failed lookup is never an empty list. Read-only: counts no \
-visits and writes no audit.";
+Return unfiled short-term items FIRST, each marked `provisional: true`: an unfiled item is not a \
+claim, it may be merged or discarded by the consolidator. Short-term matches come from the lexical \
+(FTS5) and, once encoded, semantic legs. Then closely matching long-term memories from the \
+existing search path. Each section reports its own `error`, so a failed lookup is never an empty \
+list. Read-only: counts no visits and writes no audit.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReminisceParams {
-    #[schemars(description = "Words to search for in the memory archive.")]
+    #[schemars(
+        description = "Words to search for. Matched over the short-term queue by FTS5 and, for encoded rows, semantic similarity, then by the memory search."
+    )]
     pub query: String,
+    #[serde(default)]
+    #[schemars(description = "Most short-term items to return (default 10).")]
+    pub limit: Option<usize>,
     #[serde(default)]
     #[schemars(description = "Most long-term memory hits (default = configured k).")]
     pub k: Option<usize>,
@@ -1343,10 +1354,105 @@ pub struct RecordPruneParams {
     pub apply: Option<bool>,
 }
 
+pub(super) const SHORT_TERM_CLAIM_DESCRIPTION: &str = "\
+Claim ONE pending short-term item for consolidation. Store verb ONLY: no model, no key, no prompt, \
+no schedule — the brain owns the worker and calls this order: `short_term_claim` (or \
+`short_term_group_pull` for a group) → `short_term_neighbours` → write the memory row via \
+`memory_upsert`/`memory_fold` → `short_term_receipt`. A row CREATED from an item MUST carry \
+`origin = \"short_term:<id>\"` (#390 §4). \
+Claim is atomic and oldest-first (`id ASC`), sets `status = grouped`, `claimed_at`, and \
+`claimed_by = <proven pen>`; the calling reader's visibility applies (NULL audience = private to its \
+author `pen:<pen>`). Only `kind = remember` is eligible; `forget` rows are executed with `short_term_forget`. Expired pending \
+items are moved to `short_term_discard` with reason `expired`, never silently skipped. A grouped claim \
+with no `filed_key` older than the hold returns to `pending` (crash recovery). Returns `{item}` (or \
+`{item: null}` when nothing is claimable).";
+
+pub(super) const SHORT_TERM_NEIGHBOURS_DESCRIPTION: &str = "\
+Advisory long-term context for one short-term item id: the nearest LONG-TERM memories by semantic + \
+lexical search over the item's information (reuses `memory_search`'s path and Reader visibility; no \
+visits/audit bump, no writes). Returns `{item, neighbours}` with each neighbour's `key`, `title`, \
+`snippet`, `via` (semantic/lexical/both), `distance`/`score` — enough to decide create/rewrite/discard, \
+not a verdict. Expired rows are refused by id. Queue neighbours (other short_term rows) are pulled \
+by `short_term_group_pull`. Order: claim → neighbours or group_pull → write the memory row via \
+`memory_upsert`/`memory_fold` (a created row sets `origin = \"short_term:<id>\"`) → receipt. Store \
+verb only: no model/key/prompt.";
+
+pub(super) const SHORT_TERM_GROUP_PULL_DESCRIPTION: &str = "\
+Pull ONE consolidation group: pick the oldest visible pending `kind = remember` seed past the hold \
+(`short_term_hold_secs` config item, default 900s since `created`; an item inside the hold is not a \
+seed), pull its pending queue neighbours via lexical `short_term_fts` terms and, when the \
+`short_term_vec` table and an embedder are available, semantic cosine (each neighbour states \
+`via` = lexical | semantic | both plus score/distance). Then mark the seed and every neighbour \
+`status = grouped`, `group_id = stg-<seed id>-<UTC YYYYMMDDHHMMSS>`, `claimed_at = now`, \
+`claimed_by = <proven pen>` in ONE IMMEDIATE transaction. Already claimed/grouped, expired, hidden \
+and `kind = forget` rows are never pulled; the seed always joins alone if no neighbour matches. \
+Returns `{group_id, items, stale_claims, expired, lexical_error, semantic_error}` (counts are 0 after \
+the pull's recovery/sweep); `lexical_error` and `semantic_error` are separate fields so \"no neighbours\" and \"lookup failed\" are distinguishable. An empty group \
+(no eligible seed) is not an error. Order: `short_term_group_pull` → write memory via \
+`memory_upsert`/`memory_fold` with `origin = \"short_term:<id>\"` → `short_term_receipt` per item. \
+Store verb only: no model/key/prompt/schedule.";
+
+pub(super) const SHORT_TERM_GROUP_PEEK_DESCRIPTION: &str = "\
+READ-ONLY gate for the consolidator script: look for ONE due consolidation group exactly as \
+`short_term_group_pull` would pick it (oldest visible pending `kind = remember` seed past the hold, \
+plus same-`about` / lexical / close-semantic pending neighbours; max_distance is the session \
+default) WITHOUT claiming, recovering, sweeping or changing any row. Returns `{group_id: null, \
+items, stale_claims, expired, lexical_error, semantic_error}`: `items` is empty when no seed is due, \
+while `stale_claims` counts grouped un-filed claims older than the claim hold and `expired` counts \
+expired pending/grouped items — a pull would recover/sweep them. Used by a cheap every-minute gate \
+to decide whether an LLM worker should be woken (items non-empty OR stale_claims>0 OR expired>0); \
+the worker then calls `short_term_group_pull` to recover/sweep, claim and process the group(s).";
+
+pub(super) const SHORT_TERM_GROUP_DESCRIPTION: &str = "\
+Read one short-term consolidation group by `group_id`, visible-scoped and oldest first (`id ASC`), \
+with the full queue row fields. Read-only: no writes, no visits/audit. Use after \
+`short_term_group_pull`, then write memory via `memory_upsert`/`memory_fold` with \
+`origin = \"short_term:<id>\"`, then `short_term_receipt` per item.";
+
+pub(super) const SHORT_TERM_RECEIPT_DESCRIPTION: &str = "\
+Record what ONE claimed short-term item became: `outcome` is `create` | `rewrite` | `discard`. Write the \
+memory row FIRST through the existing store path (`memory_upsert`/`memory_fold`), and set \
+`origin = \"short_term:<id>\"` on a row created from the item (#390 §4); this verb never writes memory \
+rows. `create`/`rewrite` require `filed_key` naming an existing memory row the caller can read (a \
+receipt for a missing row is refused) and set `status = filed`, `filed_key`, `receipt`, `resolved_at`. \
+`discard` requires `reason` and MOVES the item to `short_term_discard` (kept searchable by its words \
+via FTS). A claimed item past its expiration is moved to `short_term_discard` with reason `expired`. \
+Guard: only the proven pen holding the claim (`claimed_by`) or an ancestor may receipt; an \
+unclaimed, already-filed, or stale claim (older than the hold) is refused with a named reason. Non-visible \
+callers get a uniform not-found. One item at a time. Order: claim/group_pull → neighbours → write → receipt.";
+
+pub(super) const SHORT_TERM_LIST_DESCRIPTION: &str = "\
+List short-term queue rows visible to the caller, oldest first (`id ASC`), with id, about, facts, tags, \
+information (derived searchable text), pen, kind, audience, expiration, created, status, claimed_at, \
+claimed_by, encoded_at and age_s. Filter \
+`status` = `pending` (default) | `grouped` | `filed`, and `limit` (default 50, max 500). Expired rows \
+are omitted; this read is READ-ONLY (no writes, no visits/audit) — claim runs the expired/stale sweep. \
+Other pens' private rows are not returned (NULL audience = private to author `pen:<pen>`). Worker order: \
+claim/group_pull → neighbours → write memory via `memory_upsert`/`memory_fold` with \
+`origin = \"short_term:<id>\"` on a created row → receipt.";
+
 pub(super) const SHORT_TERM_REPORT_DESCRIPTION: &str = "\
-Legacy weekly read surface retained temporarily for #450. The short-term queue was retired in \
-#448, so this returns the report window with zero queue, discard, refusal and latency counts. \
-Read-only: no writes, no visits/audit.";
+The weekly OUT-OF-BAND read of the short-term queue for the last `days` (default 7, max 365): a \
+read-only report the brain's weekly schedule calls; the store exposes the data, the brain writes \
+the report. Reader-scoped with the same audience rule as `short_term_list` (NULL audience = \
+private to author `pen:<pen>`). Returns `window {days, since, until}`; `discard {count, by_reason, \
+sample, total_relearned, relearned_rows}` where count/by_reason/total_relearned cover visible \
+discard rows discarded in the window, sample has up to `sample_limit` (default 10, max 100) newest \
+rows with id/about/facts/tags/information/pen/kind/reason/discarded_at/relearn_count/last_relearned_at/receipt, \
+total_relearned counts relearning matches in the window (later `learn` calls matching a \
+discarded item's visible content words; a hit increments and flags the discard row, never \
+re-enqueues) and relearned_rows counts distinct discard rows matched in the window; `refusals \
+{count, over_cap_count, accepted_count, rate, over_cap_rate, by_size_bucket, sample}` covers remember \
+refusals in the window, with accepted_count counting visible short-term learn items created in the window \
+(queue + discard), rate = count / (count + accepted_count) and over_cap_rate = over_cap_count / \
+(count + accepted_count) (null when there were no attempts), fixed char buckets `0`, `1-50`, \
+`51-100`, `101-150`, `151-200`, `201-250`, `251+`, and sample has up to `sample_limit` newest rows \
+with id/about/facts/pen/size_chars/reason/at (refusals keep their text and a 30-day shelf life); `latency {filed_count, p50_seconds, \
+p90_seconds}` for visible learn rows filed in the window (created to resolved_at, nearest-rank \
+percentiles, null when none); `queue {pending, oldest_pending_age_s, grouped, discarded, \
+groups_of_one}` is the current visible snapshot: live pending/grouped learn rows excluding \
+expired, age of oldest pending, all-time visible discarded learn rows, and currently grouped \
+groups holding exactly one visible item. No writes, no visits/audit.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1357,12 +1463,117 @@ pub struct ShortTermReportParams {
     pub sample_limit: Option<usize>,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShortTermClaimsParams {}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShortTermGroupPullParams {
+    #[schemars(
+        description = "Maximum queue neighbours to pull beside the seed (default 8, max 50)."
+    )]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShortTermGroupParams {
+    #[schemars(description = "The group_id returned by short_term_group_pull.")]
+    pub group_id: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShortTermNeighboursParams {
+    #[schemars(description = "The short-term item id (the `id` short_term_claim returned).")]
+    pub id: i64,
+    #[schemars(description = "How many long-term neighbours to bring back (default 8, max 50).")]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShortTermReceiptParams {
+    #[schemars(description = "The claimed short-term item id.")]
+    pub id: i64,
+    #[schemars(description = "create | rewrite | discard")]
+    pub outcome: String,
+    #[schemars(
+        description = "Required for create/rewrite: the existing memory key this item became; must be a row the caller can read."
+    )]
+    pub filed_key: Option<String>,
+    #[schemars(description = "Required for discard: why the item was dropped.")]
+    pub reason: Option<String>,
+    #[schemars(description = "Optional receipt text recorded on the row.")]
+    pub receipt: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShortTermListParams {
+    #[schemars(description = "pending (default) | grouped | filed")]
+    pub status: Option<String>,
+    #[schemars(description = "Rows to return (default 50, max 500).")]
+    pub limit: Option<usize>,
+}
+
+pub(super) const LEARN_DESCRIPTION: &str = "\
+Learn one or more facts about ONE thing: `about` is required and names the entity, place, \
+location or thing the facts are about; `facts` is one or more facts (a list, or a \
+newline-separated string), each up to 250 characters; optional `tags` (max 8) and optional UTC \
+`expiration` (YYYY-MM-DD HH:MM:SS). Enqueues a pending short-term item for later filing; creates \
+no memory row. Over the cap it refuses instead of truncating: split the long fact.";
+
+fn deserialize_facts<'de, D>(deserializer: D) -> std::result::Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Facts {
+        One(String),
+        Many(Vec<String>),
+    }
+    match Facts::deserialize(deserializer)? {
+        Facts::One(raw) => Ok(raw
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect()),
+        Facts::Many(list) => Ok(list),
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LearnParams {
+    #[schemars(
+        description = "Required. What the facts are about — the entity, place, location or thing (a short phrase, not a page)."
+    )]
+    pub about: String,
+    #[schemars(
+        description = "One or more facts about `about`: one fact per list item (a newline-separated string is also accepted), each up to 250 characters."
+    )]
+    #[serde(deserialize_with = "deserialize_facts")]
+    pub facts: Vec<String>,
+    #[schemars(description = "Optional UTC expiry for the short-term item (YYYY-MM-DD HH:MM:SS).")]
+    pub expiration: Option<String>,
+    #[schemars(
+        description = "Optional tags for the subject/facts (max 8); the store normalises them."
+    )]
+    pub tags: Option<Vec<String>>,
+}
+
 pub(super) const FORGET_DESCRIPTION: &str = "\
-Forget ONE memory now: pass its memory key, or free text that resolves lexically to exactly one \
-visible live memory. The caller's delete authority (owner / audience / protected lease) is \
-checked synchronously, and the memory is deleted through the existing delete path, preserving \
-history/versions. Zero matches refuse with `no such target`; multiple matches are refused naming \
-the candidate keys. Returns `{status: \"removed\", key}`.";
+Forget ONE memory: pass its memory key, or free text that resolves lexically to exactly one \
+visible live memory. The target is resolved and the caller's delete authority (owner / audience / \
+protected lease) is checked at enqueue; a queued intent is not authority and is re-checked at \
+execution. The forget item stores the target key and the expected title+body content hash. Zero \
+matches are discarded immediately with reason `no such target`; multiple matches are refused \
+naming the candidate keys. Returns `{id, status: \"pending\", target_key}` or a discarded outcome \
+`{id, status: \"discarded\", reason: \"no such target\"}`.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1371,6 +1582,26 @@ pub struct ForgetParams {
         description = "A memory key, or free text naming one live memory visible to the caller."
     )]
     pub information: String,
+}
+
+pub(super) const SHORT_TERM_FORGET_DESCRIPTION: &str = "\
+Execute ONE pending `kind = forget` short-term item by id. Re-checks the requesting pen's delete \
+authority over the target (owner / audience / protected live lease), then the target's current \
+title+body hash against the hash recorded at enqueue. Missing target: the item moves to \
+`short_term_discard` with reason `no such target` (status `discarded`). Authority lost or target \
+changed: refused with a named reason, the item moves to `short_term_discard` with that reason, and \
+the current memory text is NOT deleted (status `refused`). Otherwise the memory is deleted through \
+the existing delete path (history/versions preserved) and the short-term item is marked `filed` with \
+`filed_key` = removed key and the receipt in the same transaction (status `removed`, `removed_key`). \
+Forget items are never grouped by `short_term_group_pull` and never claimed by `short_term_claim`.";
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShortTermForgetParams {
+    #[schemars(description = "The pending forget short-term item id.")]
+    pub id: i64,
+    #[schemars(description = "Optional receipt text recorded on the item.")]
+    pub receipt: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

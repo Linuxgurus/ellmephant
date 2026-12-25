@@ -29,16 +29,6 @@ pub fn memory_delete(session: &Session, caller: &Pen, key: &Key) -> Result<Optio
     Ok(Some(session.version_count(key)?))
 }
 
-pub fn memory_forget(session: &Session, caller: &Pen, information: &str) -> Result<Key> {
-    let key = session.resolve_forget(information, caller)?;
-    if !session.rm(&key, Some(caller))? {
-        return Err(crate::error::Error::NotFound(
-            crate::store::NO_SUCH_TARGET.to_string(),
-        ));
-    }
-    Ok(key)
-}
-
 pub fn memory_append(
     session: &Session,
     caller: &Pen,
@@ -71,8 +61,8 @@ pub fn memory_split(
     session: &Session,
     caller: &Pen,
     source: &Key,
-    parts: Vec<crate::store::rewrite::SplitPart>,
-) -> Result<crate::store::rewrite::SplitOutcome> {
+    parts: Vec<crate::store::consolidator::SplitPart>,
+) -> Result<crate::store::consolidator::SplitOutcome> {
     session.split_memory(source, parts, Some(caller))
 }
 
@@ -82,7 +72,7 @@ pub fn memory_rebalance(
     from: &Key,
     to: &Key,
     fact: &str,
-) -> Result<crate::store::rewrite::RebalanceOutcome> {
+) -> Result<crate::store::consolidator::RebalanceOutcome> {
     session.rebalance_memory(from, to, fact, Some(caller))
 }
 

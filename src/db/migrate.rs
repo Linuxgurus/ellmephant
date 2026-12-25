@@ -388,6 +388,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0077_drop_project_type.sql"),
         "drop the project and project_link tables and the project link trigger/index (#467)",
     ),
+    (
+        78,
+        include_str!("../../migrations/0078_restore_short_term.sql"),
+        "restore the short-term memory queue, discard, refusal and relearn tables and their word indexes (#390)",
+    ),
 ];
 
 pub const COMMONS_REPORT: &str = "migration.0065.commons_state";

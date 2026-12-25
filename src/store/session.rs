@@ -14,11 +14,12 @@ use crate::store::{self, Memory, claim, encode, links, maintain};
 mod channel;
 mod config;
 mod consistency;
+mod consolidator;
 mod encode_batch;
 mod history;
 mod mail;
 mod record;
-mod rewrite;
+mod short_term;
 
 pub struct Encoder {
     spec: model::Spec,
@@ -297,10 +298,6 @@ impl Session {
         store::delete(&self.conn, key, acted_by)
     }
 
-    pub fn resolve_forget(&self, information: &str, pen: &Pen) -> Result<Key> {
-        store::resolve_forget(&self.conn, information, pen)
-    }
-
     pub fn adopt(&self, key: &Key, pen: &Pen, force: bool) -> Result<()> {
         store::adopt(&self.conn, key, pen, force)
     }
@@ -448,7 +445,19 @@ impl Session {
         Ok(bundle)
     }
 
-    pub fn reminisce(&self, query: &str, k: Option<usize>) -> store::reminisce::Reply {
+    pub fn reminisce(
+        &self,
+        query: &str,
+        limit: usize,
+        k: Option<usize>,
+    ) -> store::reminisce::Reply {
+        let short_term = match self.reminisce_short_term(query, limit) {
+            Ok(items) => store::reminisce::ShortTermLeg { items, error: None },
+            Err(error) => store::reminisce::ShortTermLeg {
+                items: Vec::new(),
+                error: Some(format!("short-term lookup failed: {error}")),
+            },
+        };
         let long_term = match self.reminisce_long_term(query, k) {
             Ok(hits) => store::reminisce::LongTermLeg { hits, error: None },
             Err(error) => store::reminisce::LongTermLeg {
@@ -456,7 +465,10 @@ impl Session {
                 error: Some(format!("long-term lookup failed: {error}")),
             },
         };
-        store::reminisce::Reply { long_term }
+        store::reminisce::Reply {
+            short_term,
+            long_term,
+        }
     }
 
     fn reminisce_long_term(&self, query: &str, k: Option<usize>) -> Result<Vec<search::Hit>> {

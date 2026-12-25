@@ -237,6 +237,7 @@ pub fn compute_with(conn: &Connection, reader: &Reader, with_tags: bool) -> Resu
     let citations = citation_summary(conn, &sides, &rows)?;
     let rankings = useful_rankings(conn, &sides)?;
     let queue = encode::counts(conn)?;
+    let short_queue = crate::store::short_term_vec::counts(conn)?;
     let versions = version_summary(conn, &sides)?;
     let db_bytes = conn.path().map(|p| disk_bytes(Path::new(p))).unwrap_or(0);
     let (expiring_7d, expiring_7d_total) = sides.count_pair(
@@ -337,8 +338,8 @@ pub fn compute_with(conn: &Connection, reader: &Reader, with_tags: bool) -> Resu
         encode_pending: queue.pending,
         encode_failed: queue.failed,
         encode_oldest_s: queue.oldest_s,
-        short_term_pending: 0,
-        short_term_oldest_unencoded_age_s: None,
+        short_term_pending: short_queue.pending,
+        short_term_oldest_unencoded_age_s: short_queue.oldest_s,
         versions: versions.count,
         versions_total: diff(versions.count, versions.count_total),
         version_bytes: versions.bytes,

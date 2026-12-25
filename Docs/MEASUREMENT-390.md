@@ -1,5 +1,3 @@
-> **Retired (#448).** The short-term `learn()` queue, consolidator verbs and measurement tables were removed; this document is kept as the historical #401 measurement record. #450 owns remaining report/health pointers.
-
 # Measuring `learn()` — the week after learn() ships (#401)
 
 This is the baseline and the pass/fail thresholds for the one-week measurement of the
@@ -86,9 +84,10 @@ write its own grade):
 
 ## Decision after seven days
 
-1. **Tune the cap** from the refusal histogram: if >20% refusals cluster just above 250 chars,
-   tune the cap or coach writers; if there are no refusals, the cap is not constraining anything
-   and stays as a guard.
+1. **Tune the cap** from the refusal histogram and the readable refusal sample: if >20% refusals
+   cluster just above 250 chars, read `refusals.sample` (each row keeps its `about`, `facts`,
+   `reason` for 30 days) and tune the cap or coach writers; if there are no refusals, the cap is
+   not constraining anything and stays as a guard.
 2. **Keep, fix, or stop** by the gates above. A failed shape gate means the consolidator is
    filing too much per row or rewriting without a new claim; a failed latency gate means the
    worker or hold is wrong; a failed relearning gate means the discard judgement or cap is wrong.

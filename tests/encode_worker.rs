@@ -518,6 +518,77 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
 }
 
 #[test]
+fn the_worker_drains_pending_short_term_items_beside_memory() {
+    let (_dir, paths) = common::temp_store();
+    let conn = db::open(&paths).expect("open store");
+    conn.execute(
+        "INSERT INTO short_term (information, pen) VALUES ('gateway is a pod', 'stet')",
+        [],
+    )
+    .expect("insert short_term");
+    conn.execute(
+        "INSERT INTO short_term (information, pen, expiration) \
+         VALUES ('expired fact', 'stet', datetime('now', '-1 hour'))",
+        [],
+    )
+    .expect("insert expired short_term");
+    drop(conn);
+
+    let cfg = Config {
+        model: MODEL.to_string(),
+        dim: DIM,
+        ..Config::default()
+    };
+    let spec = Spec::from_config(&cfg, &paths);
+    let session = Session::open(paths.clone(), cfg, spec)
+        .expect("open store")
+        .with_embedder(Box::new(ellmephant::embed::HashEmbedder::new(DIM)));
+    let shared = Arc::new(Mutex::new(session));
+    let server = MemoryServer::with_watch(Arc::clone(&shared), Arc::new(LockWatch::new()));
+    let mut worker = server.spawn_encode_worker(Duration::from_millis(5));
+
+    shared
+        .lock()
+        .unwrap()
+        .memory_merge(&patch("a", "alpha"))
+        .expect("write memory");
+
+    let idle = db::open_read_only(&paths).expect("read the store");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ellmephant::store::short_term_vec::count(&idle).expect("short vectors") < 1
+        || ellmephant::index::vec::count(&idle).expect("memory vectors") < 1
+    {
+        assert!(
+            Instant::now() < deadline,
+            "worker did not encode both the memory and the short-term row"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    worker.stop();
+
+    let (info, encoded): (String, Option<String>) = idle
+        .query_row(
+            "SELECT information, encoded_at FROM short_term ORDER BY id LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("short row");
+    assert_eq!(info, "gateway is a pod");
+    assert!(encoded.is_some(), "pending short-term row was encoded");
+    let expired_encoded: Option<String> = idle
+        .query_row(
+            "SELECT encoded_at FROM short_term WHERE information = 'expired fact'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("expired row");
+    assert!(expired_encoded.is_none(), "expired rows are not encoded");
+    assert_eq!(ellmephant::store::encode::pending(&idle).unwrap(), 0);
+    assert_eq!(ellmephant::store::short_term_vec::count(&idle).unwrap(), 1);
+    assert_eq!(ellmephant::index::vec::count(&idle).unwrap(), 1);
+}
+
+#[test]
 fn stop_joins_the_worker_and_no_further_work_is_picked_up() {
     let (_dir, paths) = common::temp_store();
     let cfg = Config {

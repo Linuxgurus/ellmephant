@@ -141,19 +141,25 @@ impl MemoryServer {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn log_search(
     query: Option<&str>,
     expand: u8,
     bundle: &Bundle,
+    short_term: Option<&crate::store::reminisce::ShortTermLeg>,
     response_bytes: usize,
     elapsed_ms: u64,
 ) {
     let semantic_candidates = bundle.search.as_ref().map(|m| m.semantic_candidates);
     let lexical_candidates = bundle.search.as_ref().map(|m| m.lexical_candidates);
+    let short_term_hits = short_term.map_or(0, |leg| leg.items.len());
+    let short_term_error = short_term.and_then(|leg| leg.error.as_deref());
     tracing::info!(
         query = query.unwrap_or("-"),
         expand,
         hits = bundle.hits.len(),
+        short_term_hits,
+        ?short_term_error,
         neighbors = bundle.neighbors.len(),
         ?semantic_candidates,
         ?lexical_candidates,
@@ -168,6 +174,17 @@ pub(crate) fn log_search(
             via = hit.via.name(),
             distance = ?hit.distance,
             "  hit"
+        );
+    }
+    for item in short_term
+        .map(|leg| leg.items.as_slice())
+        .unwrap_or_default()
+    {
+        tracing::info!(
+            short_term_id = item.id,
+            pen = %item.pen,
+            about = %item.about,
+            "  provisional"
         );
     }
 }
@@ -189,8 +206,10 @@ fn pass(
     encoder: &super::store::session::Encoder,
     idle: &rusqlite::Connection,
     skipped: &mut std::collections::HashMap<String, std::time::Instant>,
+    skipped_short: &mut std::collections::HashMap<i64, std::time::Instant>,
 ) -> crate::error::Result<bool> {
     skipped.retain(|_, at| at.elapsed().as_secs() < SKIP_SECS);
+    skipped_short.retain(|_, at| at.elapsed().as_secs() < SKIP_SECS);
     let skip_now: std::collections::HashSet<String> = skipped.keys().cloned().collect();
     if crate::store::encode::next(idle, &skip_now)?.is_none() {
         let skip: std::collections::HashSet<String> = skipped.keys().cloned().collect();
@@ -265,7 +284,86 @@ fn pass(
         return Ok(true);
     }
 
-    Ok(false)
+    let skip_short: std::collections::HashSet<i64> = skipped_short.keys().copied().collect();
+    let mut seen_short = skip_short;
+    let mut short_ids = Vec::with_capacity(ENCODE_BATCH);
+    while short_ids.len() < ENCODE_BATCH {
+        let Some(candidate) = crate::store::short_term_vec::next_pending(idle, &seen_short)? else {
+            break;
+        };
+        seen_short.insert(candidate.id);
+        short_ids.push(candidate.id);
+    }
+    if short_ids.is_empty() {
+        return Ok(false);
+    }
+    let pending = {
+        let _held = watch.held("short_term_encode");
+        let session = lock(session)?;
+        let mut pending = Vec::new();
+        for id in short_ids {
+            if let Some(item) = session.claim_short_term(id)? {
+                pending.push(item);
+            }
+        }
+        pending
+    };
+    if pending.is_empty() {
+        return Ok(false);
+    }
+    let started = std::time::Instant::now();
+    let information: Vec<String> = pending.iter().map(|p| p.information.clone()).collect();
+    let mut embedded: Vec<Option<Vec<f32>>> = Vec::with_capacity(pending.len());
+    match encoder.with(|e| e.embed(&information)) {
+        Ok(vectors) if vectors.len() == information.len() => {
+            embedded.extend(vectors.into_iter().map(Some));
+        }
+        _ => {
+            for (item, info) in pending.iter().zip(&information) {
+                match encoder.with(|e| e.embed_one(info)) {
+                    Ok(vector) => embedded.push(Some(vector)),
+                    Err(err) => {
+                        skipped_short.insert(item.id, std::time::Instant::now());
+                        tracing::warn!(
+                            short_term_id = item.id,
+                            error = %err,
+                            skip_secs = SKIP_SECS,
+                            "encode worker: short-term embed failed — row left unencoded, retried after the skip window"
+                        );
+                        embedded.push(None);
+                    }
+                }
+            }
+        }
+    }
+    let ready: Vec<(&crate::store::short_term_vec::Pending, Vec<f32>)> = pending
+        .iter()
+        .zip(embedded)
+        .filter_map(|(item, vector)| vector.map(|vector| (item, vector)))
+        .collect();
+    if !ready.is_empty() {
+        let settled = {
+            let _held = watch.held("short_term_encode_write");
+            let session = lock(session)?;
+            let mut settled = Vec::new();
+            for (item, vector) in &ready {
+                if session.settle_short_term(item, vector)? {
+                    settled.push(item.id);
+                }
+            }
+            settled
+        };
+        for id in settled {
+            skipped_short.remove(&id);
+            tracing::info!(
+                short_term_id = id,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                batch = ready.len(),
+                "encode worker: encoded short-term"
+            );
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(feature = "encoder")]
@@ -320,6 +418,8 @@ impl MemoryServer {
                 );
                 let mut skipped: std::collections::HashMap<String, std::time::Instant> =
                     std::collections::HashMap::new();
+                let mut skipped_short: std::collections::HashMap<i64, std::time::Instant> =
+                    std::collections::HashMap::new();
                 let mut held_stale = false;
                 while !flag.load(Ordering::SeqCst) {
                     let stale = crate::index::vec::projection_stale(&idle).unwrap_or(false);
@@ -335,7 +435,14 @@ impl MemoryServer {
                         continue;
                     }
                     held_stale = false;
-                    match pass(&session, &watch, &encoder, &idle, &mut skipped) {
+                    match pass(
+                        &session,
+                        &watch,
+                        &encoder,
+                        &idle,
+                        &mut skipped,
+                        &mut skipped_short,
+                    ) {
                         Ok(true) => {
                             if crate::store::encode::pending(&idle).unwrap_or(0) == 0 {
                                 let outcome = {

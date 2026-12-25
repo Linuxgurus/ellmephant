@@ -30,7 +30,7 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("pen_mint", "identity", false),
     ToolSpec::new("pen_rotate", "identity", false),
     ToolSpec::new("pen_confirm", "identity", false),
-    ToolSpec::new("memory_upsert", "core", true),
+    ToolSpec::new("memory_upsert", "hygiene", false),
     ToolSpec::new("memory_append", "hygiene", false),
     ToolSpec::new("memory_delete", "core", true),
     ToolSpec::new("memory_history_erase", "hygiene", false),
@@ -146,7 +146,6 @@ pub const CORE_SET: ToolSet = ToolSet::new(
         "memory_get",
         "memory_search",
         "memory_append",
-        "memory_upsert",
         "memory_upvote",
         "memory_health",
         "memory_dangling",
@@ -162,8 +161,9 @@ pub const CORE_SET: ToolSet = ToolSet::new(
 pub const SETS: &[ToolSet] = &[
     ToolSet::new(
         "memory_admin",
-        "maintenance and repair of existing memories: history, merge, split, hygiene finders",
+        "maintenance and repair of existing memories: history, merge, split, hygiene finders, direct memory_upsert",
         &[
+            "memory_upsert",
             "memory_unowned",
             "memory_delete",
             "memory_history_erase",

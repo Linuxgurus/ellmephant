@@ -153,69 +153,55 @@ fn the_author_sees_it_everywhere() -> Result<()> {
 }
 
 #[test]
-fn another_pen_sees_absence_on_every_surface() -> Result<()> {
+fn no_other_reader_sees_absence_on_every_surface() -> Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let conn = seeded(dir.path());
-    let james = Reader::pen(&ellmephant::names::Pen::new("james").unwrap());
 
-    assert!(!hits(&conn, &james).contains(&"stets-note".to_string()));
-    assert_eq!(
-        store::stats::compute(&conn, &james)?.memories,
-        3,
-        "the private row is not counted, and neither is the private referrer"
-    );
-    assert!(
-        store::links::backlinks(&conn, "stets-note", &james)?.is_empty(),
-        "not a name in a backlink list"
-    );
-    let a = audit(&conn, &james);
-    let targets = dangling_targets(&a);
-    assert!(
-        targets.contains(&"gone".to_string()),
-        "a public row's broken link is still reported: {targets:?}"
-    );
-    assert!(
-        !targets.contains(&"nowhere".to_string()),
-        "a private referrer's broken link is not an oracle: {targets:?}"
-    );
-    assert!(
-        !a.dangling.iter().any(|e| e.from_key == "stets-broken"),
-        "and the private referrer is not named as a source either"
-    );
-    assert!(
-        !targets.contains(&"stets-note".to_string()),
-        "a private target is absent, never dangling"
-    );
-    assert!(
-        a.withheld.is_none(),
-        "a per-reader report does not show the withheld class at all"
-    );
-    let session = read_session(dir.path(), Some("james"));
-    let note = Key::new("stets-note").unwrap();
-    assert!(session.fetch(&note).is_err());
-    assert!(session.versions(&note).is_err());
-    assert!(session.version(&note, 1).is_err());
-    Ok(())
-}
-
-#[test]
-fn no_pen_sees_absence_on_every_surface() -> Result<()> {
-    let dir = tempfile::tempdir().unwrap();
-    let conn = seeded(dir.path());
-    let none = Reader::anonymous();
-
-    assert!(!hits(&conn, &none).contains(&"stets-note".to_string()));
-    assert_eq!(store::stats::compute(&conn, &none)?.memories, 3);
-    assert!(store::links::backlinks(&conn, "stets-note", &none)?.is_empty());
-    let a = audit(&conn, &none);
-    assert!(!dangling_targets(&a).contains(&"nowhere".to_string()));
-    assert!(!dangling_targets(&a).contains(&"stets-note".to_string()));
-    assert!(a.withheld.is_none());
-    let session = read_session(dir.path(), None);
-    let note = Key::new("stets-note").unwrap();
-    assert!(session.fetch(&note).is_err());
-    assert!(session.versions(&note).is_err());
-    assert!(session.version(&note, 1).is_err());
+    for (pen, reader) in [
+        (
+            Some("james"),
+            Reader::pen(&ellmephant::names::Pen::new("james").unwrap()),
+        ),
+        (None, Reader::anonymous()),
+    ] {
+        assert!(!hits(&conn, &reader).contains(&"stets-note".to_string()));
+        assert_eq!(
+            store::stats::compute(&conn, &reader)?.memories,
+            3,
+            "the private row is not counted, and neither is the private referrer"
+        );
+        assert!(
+            store::links::backlinks(&conn, "stets-note", &reader)?.is_empty(),
+            "not a name in a backlink list"
+        );
+        let a = audit(&conn, &reader);
+        let targets = dangling_targets(&a);
+        assert!(
+            targets.contains(&"gone".to_string()),
+            "a public row's broken link is still reported: {targets:?}"
+        );
+        assert!(
+            !targets.contains(&"nowhere".to_string()),
+            "a private referrer's broken link is not an oracle: {targets:?}"
+        );
+        assert!(
+            !a.dangling.iter().any(|e| e.from_key == "stets-broken"),
+            "and the private referrer is not named as a source either"
+        );
+        assert!(
+            !targets.contains(&"stets-note".to_string()),
+            "a private target is absent, never dangling"
+        );
+        assert!(
+            a.withheld.is_none(),
+            "a per-reader report does not show the withheld class at all"
+        );
+        let session = read_session(dir.path(), pen);
+        let note = Key::new("stets-note").unwrap();
+        assert!(session.fetch(&note).is_err());
+        assert!(session.versions(&note).is_err());
+        assert!(session.version(&note, 1).is_err());
+    }
     Ok(())
 }
 

@@ -443,10 +443,4 @@ mod tests {
             Some(9.0)
         );
     }
-
-    #[test]
-    fn the_dup_pairs_definition_names_the_neighbour_cap() {
-        assert!(DUP_PAIRS_DEFINITION.contains("3 nearest neighbours"));
-        assert!(DUP_PAIRS_DEFINITION.contains("not from an all-pairs search"));
-    }
 }

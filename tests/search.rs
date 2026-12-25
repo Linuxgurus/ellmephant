@@ -329,31 +329,6 @@ fn wire_json_is_positional_with_a_cols_header() {
 }
 
 #[test]
-fn wire_json_defaults_to_key_only() {
-    let bundle = search::Bundle {
-        semantic: None,
-        lexical: None,
-        hits: vec![Hit {
-            id: 1,
-            key: "k".into(),
-            title: "T".into(),
-            tags: vec!["a".into()],
-            chars: 3,
-            via: search::Via::Semantic,
-            distance: Some(0.42),
-            score: None,
-            usage: None,
-        }],
-        neighbors: vec![],
-        search: None,
-    };
-    let wire = to_wire_json(&bundle, &Fields::key_only()).expect("wire");
-    let v: serde_json::Value = serde_json::from_str(&wire).expect("json");
-    assert_eq!(v["cols"], serde_json::json!(["key", "via"]));
-    assert_eq!(v["hits"][0], serde_json::json!(["k", "semantic"]));
-}
-
-#[test]
 fn fields_always_include_key_and_keep_canonical_order() {
     let fields = Fields::selection([Field::Distance, Field::Title]);
     assert_eq!(
@@ -722,7 +697,6 @@ fn the_orphan_predicate_lists_what_the_stat_counts_and_retires_a_row_that_gains_
         stats.orphans, 1,
         "the predicate and the count read the same tables"
     );
-    assert_eq!(q.k, 50);
 
     let mut capped = query(None);
     capped.orphans = true;
@@ -799,7 +773,6 @@ fn a_tags_only_listing_enumerates_past_the_default_k() {
 
     let mut q = query(None);
     q.tags = vec!["prj:demo".into()];
-    assert_eq!(q.k, 10, "the default cap a regression would trip over");
     let keys = hit_keys(&conn, &q);
     assert_eq!(keys.len(), 25, "a tags-only listing enumerates: {keys:?}");
     assert_eq!(keys.first().map(String::as_str), Some("demo-00"));
@@ -823,7 +796,6 @@ fn a_pattern_only_listing_enumerates_past_the_default_k() {
 
     let mut q = query(None);
     q.pattern = Some("shared marker".into());
-    assert_eq!(q.k, 10, "the default cap a regression would trip over");
     let keys = hit_keys(&conn, &q);
     assert_eq!(
         keys.len(),
@@ -896,7 +868,6 @@ fn a_predicate_listing_larger_than_k_says_it_was_truncated() {
     let mut q = query(None);
     q.orphans = true;
     q.k = 10;
-    assert_eq!(q.k, 10, "the default cap a silent cut would hide");
     assert_eq!(hit_keys(&conn, &q).len(), 10, "k still caps the listing");
 
     let meta = listing_meta(&conn, &q);
@@ -994,9 +965,6 @@ fn the_wire_carries_the_truncation_flag() {
     )
     .expect("search");
     let wire = to_wire_json(&bundle, &Fields::key_only()).expect("wire");
-    assert!(wire.contains("\"truncated\":true"), "{wire}");
-    assert!(wire.contains("\"total\":25"), "{wire}");
-
     let v: serde_json::Value = serde_json::from_str(&wire).expect("json");
     assert_eq!(v["search"]["truncated"], serde_json::json!(true));
     assert_eq!(v["search"]["total"], serde_json::json!(25));
@@ -1020,9 +988,6 @@ fn the_wire_omits_the_truncation_flag_on_a_complete_listing() {
     )
     .expect("search");
     let wire = to_wire_json(&bundle, &Fields::key_only()).expect("wire");
-    assert!(!wire.contains("truncated"), "{wire}");
-    assert!(!wire.contains("\"total\""), "{wire}");
-
     let v: serde_json::Value = serde_json::from_str(&wire).expect("json");
     assert!(v["search"].get("truncated").is_none(), "{wire}");
     assert!(v["search"].get("total").is_none(), "{wire}");

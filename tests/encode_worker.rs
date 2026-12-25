@@ -629,7 +629,6 @@ fn stop_joins_the_worker_and_no_further_work_is_picked_up() {
         .unwrap()
         .memory_merge(&patch("b", "beta"))
         .expect("write");
-    std::thread::sleep(Duration::from_millis(200));
     assert_eq!(
         ellmephant::store::encode::pending(&idle).expect("queue"),
         1,

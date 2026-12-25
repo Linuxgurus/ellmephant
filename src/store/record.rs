@@ -535,18 +535,16 @@ pub fn is_terminal(status: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn conn() -> Connection {
+    fn conn() -> (tempfile::TempDir, Connection) {
         let dir = tempfile::tempdir().expect("tempdir");
         let paths = crate::config::Paths::from_root(dir.path());
         let conn = crate::db::open(&paths).expect("store");
-        // Keep the tempdir alive for the test's lifetime by leaking it (test process only).
-        std::mem::forget(dir);
-        conn
+        (dir, conn)
     }
 
     #[test]
     fn a_summary_is_one_line_and_bounded() {
-        let c = conn();
+        let (_dir, c) = conn();
         let now = "2026-12-15 12:00:00";
         for bad in ["", "a\nb", &"x".repeat(501)] {
             let err = append(
@@ -575,7 +573,7 @@ mod tests {
 
     #[test]
     fn dedupe_is_idempotent() {
-        let c = conn();
+        let (_dir, c) = conn();
         let now = "2026-12-15 12:00:00";
         let rec = |dedupe| NewRecord {
             source: "pr-watch",
@@ -598,22 +596,8 @@ mod tests {
     }
 
     #[test]
-    fn observation_is_latest_and_expires() {
-        let c = conn();
-        observe(
-            &c,
-            &Observation {
-                source: "deploy",
-                subject: "brain/image",
-                value: "dev.199",
-                detail: None,
-                keep_until: Some("2026-12-16 00:00:00"),
-                dedupe_key: None,
-                actor: Some("cline"),
-            },
-            "2026-12-15 12:00:00",
-        )
-        .unwrap();
+    fn prune_dry_run_counts_expired_observations_without_deleting() {
+        let (_dir, c) = conn();
         observe(
             &c,
             &Observation {
@@ -628,19 +612,15 @@ mod tests {
             "2026-12-15 13:00:00",
         )
         .unwrap();
-        let now = "2026-12-15 14:00:00";
-        let got = latest(&c, None, Some("brain/image"), 10, now).unwrap();
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0].summary, "dev.200");
         let later = "2026-12-16 00:00:01";
-        assert!(
-            latest(&c, None, None, 10, later).unwrap().is_empty(),
-            "expired observations fade from latest"
-        );
         let (n, _) = prune(&c, false, later).unwrap();
-        assert_eq!(n, 2, "dry run counts expired observations");
+        assert_eq!(n, 1, "dry run counts expired observations");
+        let left: i64 = c
+            .query_row("SELECT COUNT(*) FROM record", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 1, "dry run deletes nothing");
         let (n, _) = prune(&c, true, later).unwrap();
-        assert_eq!(n, 2);
+        assert_eq!(n, 1);
         let left: i64 = c
             .query_row("SELECT COUNT(*) FROM record", [], |r| r.get(0))
             .unwrap();
@@ -649,7 +629,7 @@ mod tests {
 
     #[test]
     fn digest_drains_closed_and_stale_traces_and_holds_live_ones() {
-        let c = conn();
+        let (_dir, c) = conn();
         let now = "2026-12-15 12:00:00";
         let append_trace = |trace: &str, status: &str, at: &str, summary: &str| {
             append(

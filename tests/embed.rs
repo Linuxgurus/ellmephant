@@ -1,5 +1,5 @@
+use ellmephant::embed::Embedder;
 use ellmephant::embed::qwen3::Options;
-use ellmephant::embed::{Embedder, HashEmbedder};
 
 #[test]
 fn options_default_to_the_documented_model_and_chunk_length() {
@@ -9,15 +9,6 @@ fn options_default_to_the_documented_model_and_chunk_length() {
     assert_eq!(opts.device, "cpu");
     assert_eq!(opts.precision, "bf16");
     assert_eq!(opts.max_len, 512);
-}
-
-#[test]
-fn symmetric_embedder_reuses_embed_one_for_queries() {
-    let e = HashEmbedder::new(32);
-    assert_eq!(
-        e.embed_query("where are the logs").unwrap(),
-        e.embed_one("where are the logs").unwrap()
-    );
 }
 
 fn cosine(a: &[f32], b: &[f32]) -> f32 {

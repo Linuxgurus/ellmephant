@@ -109,20 +109,6 @@ fn aux_column_survives_update_and_delete() {
 }
 
 #[test]
-fn keyslug_is_derivable_in_sql() {
-    let conn = partition_table();
-    let slug: String = conn
-        .query_row(
-            "SELECT type || ':' || key FROM v WHERE vector_id = 3",
-            [],
-            |r| r.get(0),
-        )
-        .expect("derive keyslug");
-    println!("DERIVED KEYSLUG: {slug}");
-    assert_eq!(slug, "project:prj-a");
-}
-
-#[test]
 fn an_unfiltered_k_is_global_not_per_partition() {
     let conn = partition_table();
     let hits = knn(
@@ -156,23 +142,20 @@ fn vectors_can_be_copied_between_vec0_tables() {
     )
     .expect("seed old table");
 
-    let copied = conn.execute(
+    conn.execute(
         "INSERT INTO new_vec(vector_id, embedding, type, key)
          SELECT memory_id, embedding, 'memory', 'k' || memory_id FROM old_vec",
         [],
-    );
-    println!("COPY RESULT: {copied:?}");
+    )
+    .expect("copy vectors between vec0 tables");
 
-    if copied.is_ok() {
-        let hits = knn(
-            &conn,
-            "SELECT type, key, distance FROM new_vec WHERE embedding MATCH ? AND k = ? AND type = 'memory' ORDER BY distance",
-            4,
-        );
-        println!("KNN ON COPIED VECTOR: {hits:?}");
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].2, 0.0, "identical vector, distance 0");
-    }
+    let hits = knn(
+        &conn,
+        "SELECT type, key, distance FROM new_vec WHERE embedding MATCH ? AND k = ? AND type = 'memory' ORDER BY distance",
+        4,
+    );
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].2, 0.0, "identical vector, distance 0");
 }
 
 #[test]
@@ -235,7 +218,7 @@ fn a_deleted_document_moves_to_the_tombstone_index() {
 fn probes_two_partition_keys() {
     register();
     let conn = Connection::open_in_memory().expect("open");
-    let created = conn.execute_batch(
+    conn.execute_batch(
         "CREATE VIRTUAL TABLE v USING vec0(
            vector_id INTEGER PRIMARY KEY,
            embedding float[4] distance_metric=cosine,
@@ -243,11 +226,8 @@ fn probes_two_partition_keys() {
            pen  text PARTITION KEY,
            +key TEXT
          );",
-    );
-    println!("TWO PARTITION KEYS: {created:?}");
-    if created.is_err() {
-        return;
-    }
+    )
+    .expect("create with two partition keys");
     for (id, e, ty, pen, key) in [
         (1, [1.0, 0.0, 0.0, 0.0], "memory", "stet", "mine"),
         (2, [0.9, 0.1, 0.0, 0.0], "memory", "stet", "mine2"),

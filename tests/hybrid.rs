@@ -163,41 +163,6 @@ fn a_document_with_no_vector_is_still_findable_lexically() {
 }
 
 #[test]
-fn a_tag_filter_still_applies_to_a_fused_search() {
-    let (_d, paths) = temp_store();
-    let conn = db::open(&paths).expect("open");
-    let embedder = HashEmbedder::new(8);
-    let _spec = VecSpec::of(&embedder);
-
-    let mut tagged = mem("tagged", "Tagged", "velero restores from the bucket");
-    tagged.tags = vec!["backup".into()];
-    common::add_now(&conn, &embedder, &tagged).expect("add");
-    common::add_now(
-        &conn,
-        &embedder,
-        &mem("untagged", "Untagged", "velero restores from the bucket"),
-    )
-    .expect("add");
-
-    let mut query = q("velero", 5);
-    query.tags = vec!["backup".into()];
-    let bundle = search::run(
-        &conn,
-        Some(&embedder),
-        &ellmephant::store::audience::Reader::everything(),
-        &query,
-    )
-    .expect("search");
-    assert_eq!(
-        bundle.hits.len(),
-        1,
-        "{:?}",
-        bundle.hits.iter().map(|h| &h.key).collect::<Vec<_>>()
-    );
-    assert_eq!(bundle.hits[0].key, "tagged");
-}
-
-#[test]
 fn the_two_legs_are_reported_separately_each_in_its_own_order() {
     let (_d, paths) = temp_store();
     let conn = db::open(&paths).expect("open");

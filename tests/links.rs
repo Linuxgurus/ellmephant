@@ -98,24 +98,6 @@ fn rename_refuses_missing_and_colliding_keys() {
 }
 
 #[test]
-fn rename_to_the_same_key_is_a_noop() {
-    let (_dir, paths) = temp_store();
-    let conn = db::open(&paths).expect("open");
-    let embedder = HashEmbedder::new(DIM);
-    let _spec = VecSpec::of(&embedder);
-    seed(&conn, &embedder, "one", "body");
-
-    let outcome = links::rename(
-        &conn,
-        &ellmephant::names::Key::new("one").unwrap(),
-        &ellmephant::names::Key::new("one").unwrap(),
-    )
-    .expect("rename");
-    assert_eq!((outcome.bodies, outcome.edges), (0, 0));
-    assert!(store::get(&conn, "one").unwrap().is_some());
-}
-
-#[test]
 fn rename_queues_a_new_vector_for_the_row_it_moves() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");
@@ -268,7 +250,7 @@ fn merge_into_repoints_every_reference_and_deletes_the_source() {
 }
 
 #[test]
-fn merge_snapshots_only_the_bodies_it_rewrites() {
+fn rename_and_merge_snapshot_only_the_bodies_they_rewrite() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");
     let embedder = HashEmbedder::new(DIM);
@@ -308,6 +290,59 @@ fn merge_snapshots_only_the_bodies_it_rewrites() {
         store::version::history(&conn, ellmephant::store::links::Kind::Memory, "code-only")
             .unwrap()
             .is_empty(),
+        "an untouched row gains no version"
+    );
+
+    let (_rename_dir, rename_paths) = temp_store();
+    let rename_conn = db::open(&rename_paths).expect("open");
+    let _rename_spec = VecSpec::of(&embedder);
+    seed(&rename_conn, &embedder, "old", "the old body");
+    seed(&rename_conn, &embedder, "referrer", "see [[old]] first");
+    seed(&rename_conn, &embedder, "code-only", "code `[[old]]` only");
+    let before = store::version::history(
+        &rename_conn,
+        ellmephant::store::links::Kind::Memory,
+        "referrer",
+    )
+    .unwrap()
+    .len();
+
+    let outcome = links::rename(
+        &rename_conn,
+        &ellmephant::names::Key::new("old").unwrap(),
+        &ellmephant::names::Key::new("new").unwrap(),
+    )
+    .expect("rename");
+    assert_eq!(outcome.bodies, 1);
+
+    let hist = store::version::history(
+        &rename_conn,
+        ellmephant::store::links::Kind::Memory,
+        "referrer",
+    )
+    .unwrap();
+    assert_eq!(hist.len(), before + 1, "the rewritten row gained a version");
+    let snapshot = store::version::read(
+        &rename_conn,
+        ellmephant::store::links::Kind::Memory,
+        "referrer",
+        hist.last().unwrap().n,
+    )
+    .unwrap()
+    .expect("snapshot content");
+    assert_eq!(snapshot["body"], "see [[old]] first", "the pre-rename body");
+    assert_eq!(
+        hist.last().unwrap().note.as_deref(),
+        Some("rename old -> new")
+    );
+    assert!(
+        store::version::history(
+            &rename_conn,
+            ellmephant::store::links::Kind::Memory,
+            "code-only"
+        )
+        .unwrap()
+        .is_empty(),
         "an untouched row gains no version"
     );
 }
@@ -359,83 +394,6 @@ fn merge_rewrites_prose_but_not_a_token_inside_a_code_span() {
             .unwrap()
             .is_empty()
     );
-}
-
-#[test]
-fn rename_snapshots_only_the_bodies_it_rewrites() {
-    let (_dir, paths) = temp_store();
-    let conn = db::open(&paths).expect("open");
-    let embedder = HashEmbedder::new(DIM);
-    let _spec = VecSpec::of(&embedder);
-
-    seed(&conn, &embedder, "old", "the old body");
-    seed(&conn, &embedder, "referrer", "see [[old]] first");
-    seed(&conn, &embedder, "code-only", "code `[[old]]` only");
-    let before = store::version::history(&conn, ellmephant::store::links::Kind::Memory, "referrer")
-        .unwrap()
-        .len();
-
-    let outcome = links::rename(
-        &conn,
-        &ellmephant::names::Key::new("old").unwrap(),
-        &ellmephant::names::Key::new("new").unwrap(),
-    )
-    .expect("rename");
-    assert_eq!(outcome.bodies, 1);
-
-    let hist =
-        store::version::history(&conn, ellmephant::store::links::Kind::Memory, "referrer").unwrap();
-    assert_eq!(hist.len(), before + 1, "the rewritten row gained a version");
-    let snapshot = store::version::read(
-        &conn,
-        ellmephant::store::links::Kind::Memory,
-        "referrer",
-        hist.last().unwrap().n,
-    )
-    .unwrap()
-    .expect("snapshot content");
-    assert_eq!(snapshot["body"], "see [[old]] first", "the pre-rename body");
-    assert_eq!(
-        hist.last().unwrap().note.as_deref(),
-        Some("rename old -> new")
-    );
-    assert!(
-        store::version::history(&conn, ellmephant::store::links::Kind::Memory, "code-only")
-            .unwrap()
-            .is_empty(),
-        "an untouched row gains no version"
-    );
-}
-
-#[test]
-fn rename_rewrites_prose_but_not_a_token_inside_a_code_span() {
-    let (_dir, paths) = temp_store();
-    let conn = db::open(&paths).expect("open");
-    let embedder = HashEmbedder::new(DIM);
-    let _spec = VecSpec::of(&embedder);
-
-    seed(&conn, &embedder, "old", "the body");
-    seed(
-        &conn,
-        &embedder,
-        "mixed",
-        "prose [[old]] and code `[[old]]`",
-    );
-    seed(&conn, &embedder, "code-only", "code `[[old]]` only");
-
-    let outcome = links::rename(
-        &conn,
-        &ellmephant::names::Key::new("old").unwrap(),
-        &ellmephant::names::Key::new("new").unwrap(),
-    )
-    .expect("rename");
-    assert_eq!(outcome.bodies, 1, "only the prose token was rewritten");
-
-    let mixed = store::get(&conn, "mixed").unwrap().unwrap().body;
-    assert_eq!(mixed, "prose [[new]] and code `[[old]]`");
-    let code_only = store::get(&conn, "code-only").unwrap().unwrap().body;
-    assert_eq!(code_only, "code `[[old]]` only");
-    assert_eq!(outcome.edges, 1);
 }
 
 #[test]

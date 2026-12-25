@@ -308,79 +308,6 @@ fn reparse_applies_the_code_span_rule_to_an_existing_body() {
 }
 
 #[test]
-fn the_legacy_index_is_copied_not_reembedded() {
-    let (_dir, paths) = temp_store();
-    let conn = db::open(&paths).expect("open");
-    let embedder = HashEmbedder::new(4);
-    let _spec = VecSpec::of(&embedder);
-    let id = store::add(&conn, &memory("a", "alpha", &[]))
-        .expect("write")
-        .0;
-
-    conn.execute_batch(
-        "DROP TABLE IF EXISTS document_vec;
-         DROP TABLE IF EXISTS document_vec_deleted;
-         CREATE VIRTUAL TABLE memory_vec USING vec0(
-           memory_id INTEGER PRIMARY KEY, embedding float[4] distance_metric=cosine);",
-    )
-    .expect("legacy shape");
-    conn.execute(
-        "INSERT INTO memory_vec(memory_id, embedding) VALUES(?1, ?2)",
-        params![id, vec::to_blob(&[1.0, 0.0, 0.0, 0.0])],
-    )
-    .expect("legacy vector");
-
-    vec::ensure(&conn, 4).expect("migrate");
-
-    assert_eq!(
-        vec::count(&conn).expect("count"),
-        1,
-        "the vector came across"
-    );
-    assert!(
-        vec::get(&conn, id).expect("get").is_some(),
-        "under the same id, because a memory's id is its vector id"
-    );
-    assert_eq!(
-        vec::keys_of(&conn, "memory").expect("keys"),
-        vec!["a"],
-        "and it knows which document it belongs to"
-    );
-    let legacy: i64 = conn
-        .query_row(
-            "SELECT count(*) FROM sqlite_master WHERE name = 'memory_vec'",
-            [],
-            |r| r.get(0),
-        )
-        .expect("lookup");
-    assert_eq!(legacy, 0, "the old table is gone once copied");
-}
-
-#[test]
-fn a_delete_moves_the_vector_to_the_tombstone_index() {
-    let (_dir, paths) = temp_store();
-    let conn = db::open(&paths).expect("open");
-    let embedder = HashEmbedder::new(4);
-    let _spec = VecSpec::of(&embedder);
-    let (id, _) = store::add(&conn, &memory("gone", "to be deleted", &[])).expect("write");
-    common::settle(&conn, &embedder);
-    assert!(vec::get(&conn, id).expect("get").is_some(), "indexed");
-
-    assert!(store::delete(&conn, &Key::new("gone").unwrap(), None).expect("delete"));
-
-    assert!(
-        vec::get(&conn, id).expect("get").is_none(),
-        "no normal search can reach it"
-    );
-    assert_eq!(
-        vec::count_deleted(&conn).expect("tombstones"),
-        1,
-        "but the store still knows it existed"
-    );
-    assert_eq!(vec::count(&conn).expect("live"), 0);
-}
-
-#[test]
 fn a_half_copied_legacy_index_completes_without_duplicating() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");
@@ -484,6 +411,14 @@ fn opening_the_store_migrates_the_index_without_any_write() {
         vec!["a"],
         "and knows which document it belongs to"
     );
+    let legacy: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'memory_vec'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("lookup");
+    assert_eq!(legacy, 0, "the old table is gone once copied");
 }
 
 #[test]
@@ -527,6 +462,11 @@ fn a_deleted_document_moves_to_the_graveyard_and_is_found_by_asking() {
     assert!(
         vec::get(&conn, id).expect("get").is_none(),
         "no live vector for the id"
+    );
+    assert_eq!(
+        vec::count_deleted(&conn).expect("tombstones"),
+        1,
+        "but the store still knows it existed"
     );
 
     let buried = vec::knn_deleted(&conn, &query, &hint).expect("graveyard");

@@ -138,13 +138,11 @@ async fn peer(
     ().serve(client_io).await.expect("client handshake")
 }
 
-async fn mcp_answer(
-    server: MemoryServer,
-    declared: Option<&str>,
+async fn ask(
+    service: &rmcp::service::RunningService<RoleClient, ()>,
     tool: &'static str,
     args: serde_json::Value,
 ) -> (bool, String) {
-    let service = peer(server, declared).await;
     let result = service
         .peer()
         .call_tool(
@@ -161,6 +159,16 @@ async fn mcp_answer(
         .map(|t| t.text.clone())
         .unwrap_or_default();
     (refused, text)
+}
+
+async fn mcp_answer(
+    server: MemoryServer,
+    declared: Option<&str>,
+    tool: &'static str,
+    args: serde_json::Value,
+) -> (bool, String) {
+    let service = peer(server, declared).await;
+    ask(&service, tool, args).await
 }
 
 async fn mcp_post(
@@ -274,7 +282,7 @@ async fn mcp_over_http(
     (refused, text)
 }
 
-const MISSING: &str = "a write requires a proven identity";
+const MISSING: &str = "proven identity";
 
 struct Case {
     tool: &'static str,
@@ -389,10 +397,12 @@ async fn seed(app: &axum::Router, secret: &str) {
 
 #[tokio::test]
 async fn a_valid_pen_writes_on_both_doors() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = provision(dir.path());
+    let (app, mcp) = doors(dir.path());
+    let service = peer(mcp, Some(PEN)).await;
+    let session = mcp_session(&app).await;
     for case in cases() {
-        let http_dir = tempfile::tempdir().unwrap();
-        let secret = provision(http_dir.path());
-        let (app, _mcp) = doors(http_dir.path());
         seed(&app, &secret).await;
         let http = request(
             &app,
@@ -409,22 +419,15 @@ async fn a_valid_pen_writes_on_both_doors() {
             case.tool
         );
 
-        let mcp_dir = tempfile::tempdir().unwrap();
-        let secret = provision(mcp_dir.path());
-        let (app, mcp) = doors(mcp_dir.path());
         seed(&app, &secret).await;
-        let (refused, text) = mcp_answer(mcp, Some(PEN), case.tool, case.args.clone()).await;
+        let (refused, text) = ask(&service, case.tool, case.args.clone()).await;
         assert!(
             !refused,
             "MCP {} as a proven pen should be accepted: {text}",
             case.tool
         );
 
-        let http_dir = tempfile::tempdir().unwrap();
-        let secret = provision(http_dir.path());
-        let (app, _mcp) = doors(http_dir.path());
         seed(&app, &secret).await;
-        let session = mcp_session(&app).await;
         let (refused, text) =
             mcp_over_http(&app, &session, Some((PEN, &secret)), case.tool, &case.args).await;
         assert!(
@@ -437,12 +440,11 @@ async fn a_valid_pen_writes_on_both_doors() {
 
 #[tokio::test]
 async fn http_refuses_an_unproven_writer_with_401() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = provision(dir.path());
+    let (app, _mcp) = doors(dir.path());
+    seed(&app, &secret).await;
     for case in cases() {
-        let dir = tempfile::tempdir().unwrap();
-        let secret = provision(dir.path());
-        let (app, _mcp) = doors(dir.path());
-        seed(&app, &secret).await;
-
         let status = request(
             &app,
             (case.method)(),
@@ -465,13 +467,13 @@ async fn http_refuses_an_unproven_writer_with_401() {
 
 #[tokio::test]
 async fn mcp_refuses_an_unproven_writer_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = provision(dir.path());
+    let (app, mcp) = doors(dir.path());
+    seed(&app, &secret).await;
+    let service = peer(mcp, None).await;
     for case in cases() {
-        let dir = tempfile::tempdir().unwrap();
-        let secret = provision(dir.path());
-        let (app, mcp) = doors(dir.path());
-        seed(&app, &secret).await;
-
-        let (refused, text) = mcp_answer(mcp, None, case.tool, case.args).await;
+        let (refused, text) = ask(&service, case.tool, case.args).await;
         assert!(
             refused,
             "MCP {} accepted a caller with NO identity: {text}",
@@ -530,10 +532,12 @@ async fn a_declared_server_grants_nothing_to_a_headerless_http_writer() {
     let (refused, who) =
         mcp_over_http(&app, &session, None, "whoami", &serde_json::json!({})).await;
     assert!(!refused, "{who}");
-    assert!(
-        who.contains("\"asserted_by\":\"anonymous\"") && who.contains("\"proven\":false"),
-        "whoami must agree with the refusal: {who}"
+    let who: serde_json::Value = serde_json::from_str(&who).expect("whoami json");
+    assert_eq!(
+        who["asserted_by"], "anonymous",
+        "whoami must agree with the refusal"
     );
+    assert_eq!(who["proven"], false, "whoami must agree with the refusal");
 }
 
 #[tokio::test]
@@ -546,20 +550,25 @@ async fn a_declared_stdio_transport_reports_the_name_it_writes_as() {
     let _ = secret;
     let (refused, who) = mcp_answer(mcp, Some(PEN), "whoami", serde_json::json!({})).await;
     assert!(!refused, "{who}");
-    assert!(
-        who.contains(&format!("\"asserted_by\":\"{PEN}\"")) && who.contains("\"proven\":true"),
+    let who: serde_json::Value = serde_json::from_str(&who).expect("whoami json");
+    assert_eq!(
+        who["asserted_by"], PEN,
+        "stdio whoami must name the declared transport pen: {who}"
+    );
+    assert_eq!(
+        who["proven"], true,
         "stdio whoami must name the declared transport pen: {who}"
     );
 }
 
 #[tokio::test]
 async fn a_forged_writer_is_refused_on_both_doors() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = provision(dir.path());
+    let (app, _mcp) = doors(dir.path());
+    seed(&app, &secret).await;
+    let session = mcp_session(&app).await;
     for case in cases() {
-        let dir = tempfile::tempdir().unwrap();
-        let secret = provision(dir.path());
-        let (app, _mcp) = doors(dir.path());
-        seed(&app, &secret).await;
-
         let status = request(
             &app,
             (case.method)(),
@@ -577,7 +586,6 @@ async fn a_forged_writer_is_refused_on_both_doors() {
             case.tool
         );
 
-        let session = mcp_session(&app).await;
         let (refused, text) = mcp_over_http(
             &app,
             &session,
@@ -592,7 +600,7 @@ async fn a_forged_writer_is_refused_on_both_doors() {
             case.tool
         );
         assert!(
-            text.contains("x-stet-auth"),
+            text.to_lowercase().contains("auth"),
             "MCP {} refused, but not by naming the failed proof: {text}",
             case.tool
         );

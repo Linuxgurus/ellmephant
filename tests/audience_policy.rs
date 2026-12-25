@@ -3,7 +3,7 @@
 //! A row-scoped read takes the caller's `Reader` — there is no non-reader convenience wrapper
 //! left to forget. The version-snapshot fallback applies to links and project preload too, not
 //! only to `memory_get`/history.
-use ellmephant::names::{Key, Pen};
+use ellmephant::names::{Audience, Key, Pen};
 
 use ellmephant::Result;
 use ellmephant::config::{Config, Paths};
@@ -99,4 +99,60 @@ fn the_writer_session_defaults_to_public_only() -> Result<()> {
         "a writer session must not carry an unscoped reader: a missed with_read would leak"
     );
     Ok(())
+}
+
+#[test]
+fn the_scoped_query_predicate_agrees_with_sees() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = Paths::from_root(dir.path());
+    let conn = db::open(&paths).expect("store");
+    for name in ["stet", "james"] {
+        conn.execute(
+            "INSERT INTO pen (name, kind, parent_id) \
+             VALUES (?1, 'self', (SELECT id FROM pen WHERE name = 'estate'))",
+            [name],
+        )
+        .expect("pen");
+    }
+    for (key, audience, keep_until, author) in [
+        ("mine", "pen:stet", None, "stet"),
+        ("pub", "public", None, "stet"),
+        ("theirs", "pen:james", None, "james"),
+        ("stale", "public", Some("2000-01-01 00:00:00"), "stet"),
+    ] {
+        store::add(
+            &conn,
+            &store::Memory {
+                key: Key::new(key).unwrap(),
+                title: key.into(),
+                body: format!("body of {key}"),
+                audience: Audience::new(audience).unwrap(),
+                keep_until: keep_until.map(str::to_string),
+                asserted_by: Some(Pen::new(author).unwrap()),
+                ..Default::default()
+            },
+        )
+        .expect("add");
+    }
+
+    let keys = |reader: &Reader| {
+        reader
+            .scope()
+            .query(
+                &conn,
+                "SELECT key FROM memory WHERE {pred} ORDER BY key",
+                &[],
+                |r| r.get::<_, String>(0),
+            )
+            .expect("scoped query")
+    };
+    assert_eq!(keys(&Reader::anonymous()), vec!["pub".to_string()]);
+    assert_eq!(
+        keys(&Reader::pen(&Pen::new("stet").unwrap())),
+        vec!["mine".to_string(), "pub".to_string()]
+    );
+    assert_eq!(
+        keys(&Reader::everything()),
+        vec!["mine".to_string(), "pub".to_string(), "theirs".to_string()]
+    );
 }

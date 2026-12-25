@@ -4,12 +4,11 @@ use ellmephant::store::record::{self, Filter, NewRecord};
 
 const NOW: &str = "2026-12-15 12:00:00";
 
-fn store() -> rusqlite::Connection {
+fn store() -> (tempfile::TempDir, rusqlite::Connection) {
     let dir = tempfile::tempdir().expect("tempdir");
     let paths = Paths::from_root(dir.path());
     let conn = db::open(&paths).expect("open store");
-    std::mem::forget(dir);
-    conn
+    (dir, conn)
 }
 
 fn append(
@@ -44,7 +43,7 @@ fn append(
 
 #[test]
 fn a_record_never_enters_memory_search_or_the_graph() {
-    let conn = store();
+    let (_dir, conn) = store();
     append(
         &conn,
         "pr-watch",
@@ -77,7 +76,7 @@ fn a_record_never_enters_memory_search_or_the_graph() {
 
 #[test]
 fn close_refuses_an_unknown_trace_and_closes_a_real_one() {
-    let conn = store();
+    let (_dir, conn) = store();
     let err = record::close(&conn, "no-such-trace", "resolved", Some("tester"), NOW).unwrap_err();
     assert!(format!("{err}").contains("no records on trace"), "{err}");
 
@@ -103,7 +102,7 @@ fn close_refuses_an_unknown_trace_and_closes_a_real_one() {
 
 #[test]
 fn digest_reports_the_hold_when_it_returns_zero() {
-    let conn = store();
+    let (_dir, conn) = store();
     append(
         &conn,
         "recess",
@@ -140,7 +139,7 @@ fn digest_reports_the_hold_when_it_returns_zero() {
 
 #[test]
 fn observations_are_latest_wins_and_expire() {
-    let conn = store();
+    let (_dir, conn) = store();
     let observe = |value: &str, at: &str, keep: Option<&str>| {
         record::observe(
             &conn,
@@ -213,7 +212,7 @@ fn observations_are_latest_wins_and_expire() {
 
 #[test]
 fn an_observation_value_error_names_value() {
-    let conn = store();
+    let (_dir, conn) = store();
     let err = record::observe(
         &conn,
         &record::Observation {
@@ -235,7 +234,7 @@ fn an_observation_value_error_names_value() {
 
 #[test]
 fn observation_defaults_to_a_seven_day_ttl() {
-    let conn = store();
+    let (_dir, conn) = store();
     record::observe(
         &conn,
         &record::Observation {

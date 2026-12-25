@@ -286,3 +286,27 @@ async fn http_memory_search_includes_short_term_items() {
         "gateway public pending"
     );
 }
+
+#[tokio::test]
+async fn mcp_memory_search_accepts_hyphenated_and_colon_queries() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = Paths::from_root(dir.path());
+    paths.ensure().expect("paths");
+    let conn = db::open(&paths).expect("open");
+    let id = enqueue(
+        &conn,
+        "short-term lookup failed: gateway pending",
+        "stet",
+        Some("public"),
+        "pending",
+        None,
+    );
+
+    for query in ["short-term", "failed:gateway"] {
+        let value = mcp_search(&paths, "stet", serde_json::json!({ "query": query })).await;
+        assert!(value["short_term"]["error"].is_null(), "{query}: {value}");
+        let items = value["short_term"]["items"].as_array().expect("items");
+        assert_eq!(items.len(), 1, "{query}: {value}");
+        assert_eq!(items[0]["id"], id, "{query}: {value}");
+    }
+}

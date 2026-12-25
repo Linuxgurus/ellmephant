@@ -7,7 +7,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use ellmephant::config::{Config, Paths};
 use ellmephant::db;
-use ellmephant::embed::HashEmbedder;
+use ellmephant::embed::{Embedder as _, HashEmbedder};
 use ellmephant::http::{HttpState, LockWatch};
 use ellmephant::mcp::{MemoryServer, http_router};
 use ellmephant::model::Spec;
@@ -161,21 +161,26 @@ fn short_term_semantic_hits_arrive_through_reminisce() {
     let conn = db::open(&paths).expect("open");
     let lexical = enqueue(
         &conn,
-        "gateway zanzibar dispatch",
-        "stet",
-        Some("public"),
-        "pending",
-        None,
-    );
-    let semantic_only = enqueue(
-        &conn,
-        "gateway is a pod",
+        "gateway dispatch",
         "stet",
         Some("public"),
         "pending",
         None,
     );
     let embedder = HashEmbedder::new(DIM);
+    let query_vector = embedder.embed_one("gateway").expect("embed query");
+    let semantic_word = (0..10_000)
+        .map(|i| format!("semantic{i}"))
+        .find(|candidate| embedder.embed_one(candidate).expect("embed candidate") == query_vector)
+        .expect("hash collision in 64 dimensions");
+    let semantic_only = enqueue(
+        &conn,
+        &semantic_word,
+        "stet",
+        Some("public"),
+        "pending",
+        None,
+    );
     assert!(
         ellmephant::store::short_term_vec::encode_one(&conn, &embedder, lexical)
             .expect("encode lexical row")
@@ -185,7 +190,7 @@ fn short_term_semantic_hits_arrive_through_reminisce() {
             .expect("encode semantic row")
     );
 
-    let query = "gateway zanzibar";
+    let query = "gateway";
     let stet = Reader::pen(&Pen::new("stet").expect("pen"));
     let lexical_items =
         ellmephant::store::reminisce::short_term(&conn, &stet, query, DEFAULT_LIMIT)
@@ -406,7 +411,7 @@ fn hidden_long_term_hits_are_omitted() {
 }
 
 #[test]
-fn invalid_fts_query_is_an_explicit_error_not_an_empty_list() {
+fn hyphen_and_colon_queries_match_short_term_items() {
     let dir = tempfile::tempdir().expect("tempdir");
     let paths = Paths::from_root(dir.path());
     seed_memory(
@@ -416,20 +421,32 @@ fn invalid_fts_query_is_an_explicit_error_not_an_empty_list() {
         "widget facts live here",
     );
     let conn = db::open(&paths).expect("open");
-    enqueue(&conn, "widget pending item", "stet", None, "pending", None);
+    let id = enqueue(
+        &conn,
+        "short-term lookup failed: widget pending item",
+        "stet",
+        None,
+        "pending",
+        None,
+    );
 
-    let reply = read_session(&paths, Some("stet")).reminisce("\"widget", DEFAULT_LIMIT, None);
-    let error = reply.short_term.error.expect("explicit short-term error");
-    assert!(
-        error.contains("short-term lookup failed"),
-        "unexpected error: {error}"
-    );
-    assert!(reply.short_term.items.is_empty());
-    assert!(reply.long_term.error.is_none());
-    assert!(
-        reply.long_term.hits.iter().any(|h| h.key == "widget-note"),
-        "the long-term leg still reports independently"
-    );
+    for query in ["short-term", "failed:widget", "\"widget", "** ::: ---"] {
+        let reply = read_session(&paths, Some("stet")).reminisce(query, DEFAULT_LIMIT, None);
+        assert!(
+            reply.short_term.error.is_none(),
+            "query {query:?} errored: {:?}",
+            reply.short_term.error
+        );
+        assert!(reply.long_term.error.is_none());
+    }
+    for query in ["short-term", "failed:widget", "\"widget"] {
+        let reply = read_session(&paths, Some("stet")).reminisce(query, DEFAULT_LIMIT, None);
+        let ids: Vec<i64> = reply.short_term.items.iter().map(|i| i.id).collect();
+        assert_eq!(ids, vec![id], "query {query:?}");
+    }
+    let punctuation_only =
+        read_session(&paths, Some("stet")).reminisce("** ::: ---", DEFAULT_LIMIT, None);
+    assert!(punctuation_only.short_term.items.is_empty());
 }
 
 #[test]

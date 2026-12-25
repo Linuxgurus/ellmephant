@@ -62,7 +62,7 @@ pre-registered gates:
 | shape: versions | `versions_per_row_median` does not rise | rows accumulate versions without new claims |
 | links | `outbound_link_pct` does not fall; `dangling` stays 0 | link share falls or dangling appears |
 | refusals | refusal rate (`refusals.rate` = `refusals.count` / (`refusals.count` + `refusals.accepted_count`), i.e. refusals / all `learn()` attempts) ≤ 20%; histogram shows a tunable cap boundary | > 20% refused, or 0% refused with cases just under the cap (cap is a no-op or too tight) |
-| latency | p50 `learn()` → retrievable ≤ `short_term_hold_secs` + one worker cycle (default hold 900s; 60s cycle → 960s); `oldest_pending_age_s` never exceeds hold + two cycles (1020s); `short_term_oldest_unencoded_age_s` stays within one worker cycle | p50 above 960s, `short_term_oldest_unencoded_age_s` above one cycle, or oldest pending grows for hours (worker not running) |
+| latency | p50 `learn()` → retrievable ≤ `short_term_hold_secs` + one worker cycle (default hold 3600s; 60s cycle → 3660s); `oldest_pending_age_s` never exceeds hold + two cycles (3720s); `short_term_oldest_unencoded_age_s` stays within one worker cycle | p50 above 3660s, `short_term_oldest_unencoded_age_s` above one cycle, or oldest pending grows for hours (worker not running) |
 | relearning | 0 repeated relearns of the same discarded fact in the window; `discard.total_relearned` small relative to `discard.count` | same fact discarded and remembered again twice or more (wrong discard or cap too tight) |
 | discard sanity | weekly discard sample has a stated reason per item; decisions look like duplicates/noise/expired, not lost knowledge | discards look like facts the store should have kept |
 

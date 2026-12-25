@@ -18,7 +18,7 @@ use super::{
 
 pub const DEFAULT_GROUP_LIMIT: usize = 8;
 pub const MAX_GROUP_LIMIT: usize = 50;
-pub const DEFAULT_HOLD_SECS: i64 = 900;
+pub const DEFAULT_HOLD_SECS: i64 = 3600;
 pub const HOLD_CONFIG_KEY: &str = "short_term_hold_secs";
 
 /// sqlite-vec 0.1.9 caps `k` on vec0 KNN queries at `SQLITE_VEC_VEC0_K_MAX`.

@@ -144,7 +144,7 @@ fn add_memory(
 fn seed_with_no_neighbours_files_alone_and_marks_the_group() {
     let (_dir, conn) = store();
     let seed = enqueue(&conn, "lonesome quokka note", "stet", None);
-    age(&conn, seed, "-20 minutes");
+    age(&conn, seed, "-2 hours");
     let embedder = HashEmbedder::new(64);
 
     let out = pull(&conn, Some(&embedder), "stet", 8);
@@ -184,7 +184,7 @@ fn seed_with_no_neighbours_files_alone_and_marks_the_group() {
 fn lexical_neighbours_are_consumed_once_as_one_group() {
     let (_dir, conn) = store();
     let seed = enqueue(&conn, "zanzibar gateway note", "stet", None);
-    age(&conn, seed, "-20 minutes");
+    age(&conn, seed, "-2 hours");
     let neighbour = enqueue(&conn, "another zanzibar memory", "stet", None);
     let other = enqueue(&conn, "unrelated penguin fact", "stet", None);
 
@@ -227,7 +227,7 @@ fn lexical_neighbours_are_consumed_once_as_one_group() {
 fn semantic_leg_marks_both_and_semantic_neighbours() {
     let (_dir, conn) = store();
     let seed = enqueue(&conn, "alphaone seed", "stet", None);
-    age(&conn, seed, "-20 minutes");
+    age(&conn, seed, "-2 hours");
     let both = enqueue(&conn, "alphaone bravo", "stet", None);
     let sem = enqueue(&conn, "gamma delta", "stet", None);
     create_vec_table(&conn);
@@ -255,7 +255,7 @@ fn semantic_leg_marks_both_and_semantic_neighbours() {
 fn semantic_candidates_rank_by_distance_and_truncate_by_limit() {
     let (_dir, conn) = store();
     let seed = enqueue(&conn, "seedalpha", "stet", None);
-    age(&conn, seed, "-20 minutes");
+    age(&conn, seed, "-2 hours");
     let far = enqueue(&conn, "farbeta", "stet", None);
     let near = enqueue(&conn, "neargamma", "stet", None);
     let middle = enqueue(&conn, "middledelta", "stet", None);
@@ -284,7 +284,7 @@ fn semantic_candidates_rank_by_distance_and_truncate_by_limit() {
 fn semantic_max_distance_filters_candidates() {
     let (_dir, conn) = store();
     let seed = enqueue(&conn, "alphaseed", "stet", None);
-    age(&conn, seed, "-20 minutes");
+    age(&conn, seed, "-2 hours");
     let far = enqueue(&conn, "omegafar", "stet", None);
     let near = enqueue(&conn, "betanear", "stet", None);
     create_vec_table(&conn);
@@ -313,7 +313,7 @@ fn semantic_max_distance_filters_candidates() {
 fn semantic_knn_batches_above_the_sqlite_vec_k_cap() {
     let (_dir, conn) = store();
     let seed = enqueue(&conn, "seedepsilon", "stet", None);
-    age(&conn, seed, "-20 minutes");
+    age(&conn, seed, "-2 hours");
     let near = enqueue(&conn, "nearzeta", "stet", None);
     let far = enqueue(&conn, "fareta", "stet", None);
     create_vec_table(&conn);
@@ -356,7 +356,7 @@ fn semantic_knn_batches_above_the_sqlite_vec_k_cap() {
 fn no_neighbours_and_lookup_failed_are_distinguishable() {
     let (_dir, conn) = store();
     let seed = enqueue(&conn, "quiet meadow fact", "stet", None);
-    age(&conn, seed, "-20 minutes");
+    age(&conn, seed, "-2 hours");
     let embedder = HashEmbedder::new(64);
 
     let failed = pull(&conn, Some(&embedder), "stet", 8);
@@ -373,7 +373,7 @@ fn no_neighbours_and_lookup_failed_are_distinguishable() {
 
     create_vec_table(&conn);
     let seed2 = enqueue(&conn, "silent glacier fact", "stet", None);
-    age(&conn, seed2, "-20 minutes");
+    age(&conn, seed2, "-2 hours");
     conn.execute(
         "UPDATE short_term SET status = 'filed' WHERE id = ?1",
         [seed],
@@ -390,13 +390,13 @@ fn no_neighbours_and_lookup_failed_are_distinguishable() {
 fn forget_items_are_never_grouped_or_seeded() {
     let (_dir, conn) = store();
     let forget_only = enqueue_kind(&conn, "zanzibar forget only", "stet", None, "forget");
-    age(&conn, forget_only, "-20 minutes");
+    age(&conn, forget_only, "-2 hours");
     let empty = pull(&conn, None, "stet", 8);
     assert!(empty.group_id.is_none());
     assert!(empty.items.is_empty());
 
     let seed = enqueue(&conn, "zanzibar remember seed", "stet", None);
-    age(&conn, seed, "-20 minutes");
+    age(&conn, seed, "-2 hours");
     let forget = enqueue_kind(&conn, "zanzibar forget neighbour", "stet", None, "forget");
     let remember = enqueue(&conn, "zanzibar remember neighbour", "stet", None);
     let out = pull(&conn, None, "stet", 8);
@@ -419,14 +419,14 @@ fn forget_items_are_never_grouped_or_seeded() {
 fn expired_items_are_excluded() {
     let (_dir, conn) = store();
     let expired_seed = enqueue(&conn, "ancient zanzibar seed", "stet", None);
-    age(&conn, expired_seed, "-30 minutes");
+    age(&conn, expired_seed, "-3 hours");
     conn.execute(
         "UPDATE short_term SET expiration = datetime('now', '-1 hour') WHERE id = ?1",
         [expired_seed],
     )
     .expect("expire seed");
     let seed = enqueue(&conn, "fresh zanzibar seed", "stet", None);
-    age(&conn, seed, "-20 minutes");
+    age(&conn, seed, "-2 hours");
     let expired_neighbour = enqueue(&conn, "expired zanzibar neighbour", "stet", None);
     conn.execute(
         "UPDATE short_term SET expiration = datetime('now', '-1 hour') WHERE id = ?1",
@@ -483,7 +483,7 @@ fn same_about_items_are_pulled_first() {
         &["is a pod"],
         &["network"],
     );
-    age(&conn, seed, "-20 minutes");
+    age(&conn, seed, "-2 hours");
     let same_about = enqueue_about(
         &conn,
         " Gateway ",
@@ -530,7 +530,7 @@ fn group_peek_reports_the_due_group_without_claiming_anything() {
         &["is a pod"],
         &["network"],
     );
-    age(&conn, seed, "-20 minutes");
+    age(&conn, seed, "-2 hours");
     let neighbour = enqueue_about(
         &conn,
         "gateway",
@@ -577,7 +577,7 @@ fn group_peek_reports_the_due_group_without_claiming_anything() {
 fn group_peek_reports_stale_claims_and_expired_without_sweeping() {
     let (_dir, conn) = store();
     let stale = enqueue_about(&conn, "gateway", "gateway\nis a pod", &["is a pod"], &[]);
-    age(&conn, stale, "-20 minutes");
+    age(&conn, stale, "-2 hours");
     conn.execute(
         "UPDATE short_term SET status = 'grouped', claimed_at = datetime('now', '-2 hours'), claimed_by = 'stet' WHERE id = ?1",
         [stale],
@@ -641,7 +641,7 @@ fn group_peek_reports_stale_claims_and_expired_without_sweeping() {
 fn private_items_are_visible_only_to_their_pen() {
     let (_dir, conn) = store();
     let seed = enqueue(&conn, "zanzibar stet private", "stet", None);
-    age(&conn, seed, "-20 minutes");
+    age(&conn, seed, "-2 hours");
     let stet_only = enqueue(&conn, "zanzibar stet hidden", "stet", None);
     let james_only = enqueue(&conn, "zanzibar james hidden", "james", None);
     let public = enqueue(&conn, "zanzibar public fact", "james", Some("public"));
@@ -669,7 +669,7 @@ fn hold_blocks_seed_until_past_and_config_overrides_it() {
     assert!(inside.group_id.is_none());
     assert!(inside.items.is_empty());
 
-    age(&conn, item, "-16 minutes");
+    age(&conn, item, "-61 minutes");
     let out = pull(&conn, Some(&embedder), "stet", 8);
     assert_eq!(out.group_id.as_deref().map(|_| ()), Some(()));
     assert_eq!(out.items.len(), 1);
@@ -692,7 +692,7 @@ fn hold_blocks_seed_until_past_and_config_overrides_it() {
 fn already_claimed_candidates_are_excluded_not_stolen() {
     let (_dir, conn) = store();
     let seed = enqueue(&conn, "zanzibar seed for pooling", "stet", None);
-    age(&conn, seed, "-20 minutes");
+    age(&conn, seed, "-2 hours");
     let claimed = enqueue(&conn, "zanzibar claimed elsewhere", "stet", None);
     conn.execute(
         "UPDATE short_term SET status = 'grouped', claimed_at = datetime('now'), claimed_by = 'james', group_id = 'old-group' WHERE id = ?1",
@@ -722,7 +722,7 @@ fn already_claimed_candidates_are_excluded_not_stolen() {
 fn failure_rolls_back_the_whole_group() {
     let (_dir, conn) = store();
     let seed = enqueue(&conn, "zanzibar rollback seed", "stet", None);
-    age(&conn, seed, "-20 minutes");
+    age(&conn, seed, "-2 hours");
     let neighbour = enqueue(&conn, "zanzibar rollback neighbour", "stet", None);
     conn.execute(
         &format!(
@@ -839,7 +839,7 @@ mod doors {
     async fn mcp_group_pull_and_group_round_trip() {
         let (_dir, conn) = store();
         let seed = enqueue(&conn, "mcp zanzibar seed", "stet", Some("public"));
-        age(&conn, seed, "-20 minutes");
+        age(&conn, seed, "-2 hours");
         let neighbour = enqueue(&conn, "mcp zanzibar neighbour", "stet", Some("public"));
         let paths = Paths::from_root(conn_path(&conn));
         drop(conn);
@@ -921,7 +921,7 @@ mod doors {
         )
         .expect("credential");
         let seed = enqueue(&conn, "http zanzibar seed", "stet", Some("public"));
-        age(&conn, seed, "-20 minutes");
+        age(&conn, seed, "-2 hours");
         let neighbour = enqueue(&conn, "http zanzibar neighbour", "stet", Some("public"));
         let embedder = HashEmbedder::new(64);
         add_memory(

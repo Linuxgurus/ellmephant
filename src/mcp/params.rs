@@ -1379,7 +1379,7 @@ verb only: no model/key/prompt.";
 
 pub(super) const SHORT_TERM_GROUP_PULL_DESCRIPTION: &str = "\
 Pull ONE consolidation group: pick the oldest visible pending `kind = remember` seed past the hold \
-(`short_term_hold_secs` config item, default 900s since `created`; an item inside the hold is not a \
+(`short_term_hold_secs` config item, default 3600s since `created`; an item inside the hold is not a \
 seed), pull its pending queue neighbours via lexical `short_term_fts` terms and, when the \
 `short_term_vec` table and an embedder are available, semantic cosine (each neighbour states \
 `via` = lexical | semantic | both plus score/distance). Then mark the seed and every neighbour \

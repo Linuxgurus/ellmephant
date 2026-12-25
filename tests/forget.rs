@@ -381,7 +381,7 @@ fn forget_rows_are_excluded_from_claim_and_group_pull() {
     );
     let forget = short_term::forget(&conn, "target", &pen("stet")).expect("forget");
     conn.execute(
-        "UPDATE short_term SET created = datetime('now', '-20 minutes') WHERE id = ?1",
+        "UPDATE short_term SET created = datetime('now', '-2 hours') WHERE id = ?1",
         [forget.id],
     )
     .expect("age");
@@ -412,7 +412,7 @@ fn forget_rows_are_excluded_from_claim_and_group_pull() {
     .expect("remember");
     let remember_id = conn.last_insert_rowid();
     conn.execute(
-        "UPDATE short_term SET created = datetime('now', '-20 minutes') WHERE id = ?1",
+        "UPDATE short_term SET created = datetime('now', '-2 hours') WHERE id = ?1",
         [remember_id],
     )
     .expect("age remember");

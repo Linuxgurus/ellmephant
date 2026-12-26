@@ -529,6 +529,121 @@ fn migrations_are_idempotent_across_reopen() {
 }
 
 #[test]
+fn a_v79_store_drops_ownership_and_visibility_on_open_keeping_its_rows() {
+    let (_dir, paths) = temp_store();
+    {
+        let conn = db::open(&paths).unwrap();
+        insert(&conn, "kept", "Kept", "survives 0080");
+        conn.execute(
+            "INSERT INTO pen (name, kind, parent_id)
+             VALUES ('commons', 'sentinel', (SELECT id FROM pen WHERE lower(name) = 'estate'))",
+            [],
+        )
+        .unwrap();
+        let commons: i64 = conn
+            .query_row("SELECT id FROM pen WHERE name = 'commons'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        // Rebuild the pre-0080 shape a v79 store carries.
+        conn.execute_batch(
+            "ALTER TABLE memory ADD COLUMN owner INTEGER REFERENCES pen(id);
+             ALTER TABLE memory ADD COLUMN audience INTEGER REFERENCES pen(id);
+             CREATE INDEX memory_owner ON memory(owner);
+             CREATE INDEX memory_audience ON memory(audience);
+             ALTER TABLE short_term ADD COLUMN audience INTEGER REFERENCES pen(id);
+             ALTER TABLE short_term_discard ADD COLUMN audience INTEGER REFERENCES pen(id);
+             ALTER TABLE config ADD COLUMN set_audience INTEGER;
+             ALTER TABLE config ADD COLUMN read_audience INTEGER;
+             ALTER TABLE config ADD COLUMN owner INTEGER;
+             CREATE INDEX config_set_audience ON config(set_audience);
+             CREATE INDEX config_read_audience ON config(read_audience);
+             CREATE TABLE pen_event (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 at TEXT NOT NULL DEFAULT (datetime('now')),
+                 key TEXT NOT NULL,
+                 action TEXT NOT NULL,
+                 pen_id INTEGER REFERENCES pen(id),
+                 from_pen INTEGER REFERENCES pen(id),
+                 to_pen INTEGER REFERENCES pen(id),
+                 detail TEXT
+             );
+             CREATE TABLE private_read (
+                 key TEXT NOT NULL,
+                 pen_id INTEGER NOT NULL REFERENCES pen(id),
+                 PRIMARY KEY (key, pen_id)
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE memory SET owner = ?1, audience = ?1 WHERE key = 'kept'",
+            params![commons],
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 79).unwrap();
+    }
+
+    let conn = db::open(&paths).expect("reopen runs 0080");
+    assert_eq!(db::migrate::version(&conn).unwrap(), db::migrate::latest());
+    assert_eq!(
+        count(&conn, "SELECT count(*) FROM memory WHERE key = 'kept'"),
+        1,
+        "rows survive 0080"
+    );
+    for (table, column) in [
+        ("memory", "owner"),
+        ("memory", "audience"),
+        ("short_term", "audience"),
+        ("short_term_discard", "audience"),
+        ("config", "set_audience"),
+        ("config", "read_audience"),
+        ("config", "owner"),
+    ] {
+        assert!(
+            !column_exists(&conn, table, column),
+            "{table}.{column} should be dropped by 0080"
+        );
+    }
+    for index in [
+        "memory_owner",
+        "memory_audience",
+        "config_set_audience",
+        "config_read_audience",
+    ] {
+        assert!(
+            !object_exists(&conn, "index", index),
+            "{index} should be gone"
+        );
+    }
+    for table in ["pen_event", "private_read"] {
+        assert!(
+            !object_exists(&conn, "table", table),
+            "{table} should be gone"
+        );
+    }
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT count(*) FROM pen WHERE lower(name) = 'commons'"
+        ),
+        0,
+        "the commons sentinel is removed"
+    );
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT count(*) FROM pen WHERE lower(name) = 'estate'"
+        ),
+        1,
+        "other pens are untouched"
+    );
+    drop(conn);
+
+    let conn = db::open(&paths).expect("reopen is idempotent");
+    assert_eq!(count(&conn, "SELECT count(*) FROM memory"), 1);
+}
+
+#[test]
 fn a_v65_store_loses_the_consistency_schema_on_open() {
     let (_dir, paths) = temp_store();
     {

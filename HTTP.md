@@ -385,7 +385,7 @@ Writes — **auth-gated by design and OPEN today** (invariant 3; set `ELLMEPHANT
 
 **Body formats, by Content-Type.** A memory body is *prose*, so `text/plain` front-matter wins there —
 that is the format that removes JSON-escaping of multi-line bodies, which is where a hand-written call
-actually fails. A project patch is *structured* (owner list, preload list, tags), where JSON is the
+actually fails. A project patch is *structured* (owner list, tags), where JSON is the
 honest shape. So both are accepted, and the caller picks by `Content-Type`. `?format=` governs the
 *response* only.
 

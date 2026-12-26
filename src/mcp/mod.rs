@@ -61,7 +61,7 @@ small words out; drop filler, articles, glue. List-shaped reads return a positio
 `cols` header names the fields, rows are bare arrays. Curation is part of the job, not an extra: \
 when a memory shapes your task, `memory_upvote` it — the store's own rankings ride on your votes. \
 A project is an ordinary memory carrying the `project` tag and `status:<todo|active|paused|done|aborted>`; \
-its body is `## Goal`, `## State`, `## Fields` with `owner:`, `start_date:`, `end_date:`, `preload:` lines; \
+its body is `## Goal`, `## State`, `## Fields` with `owner:`, `start_date:`, `end_date:` lines; \
 members carry the `prj:<key>` tag, and links are ordinary `[[key]]` memory links. \
 Tool descriptions are the spec.";
 

@@ -43,7 +43,7 @@ must name an existing record at write time, is stored in the `from_record` colum
 reply, and survives later pruning of the record. On merge/fold the keeper keeps its OWN \
 `from_record` (two stamps are never merged). PROJECT MEMORIES: a project is an ordinary memory \
 tagged `project` plus `status:<todo|active|paused|done|aborted>`; its body is `## Goal`, `## State`, \
-`## Fields` with `owner:`, `start_date:`, `end_date:`, `preload:` lines; members carry `prj:<key>`.";
+`## Fields` with `owner:`, `start_date:`, `end_date:` lines; members carry `prj:<key>`.";
 
 pub(super) const UPVOTE_DESCRIPTION: &str = "Upvote the memories that shaped this task — one that changed a \
 decision, dodged a bug, or you followed its law. A bare fetch is a visit, not this. Pass every key \

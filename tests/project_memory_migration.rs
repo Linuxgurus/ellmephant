@@ -121,7 +121,7 @@ fn projects_migrate_to_tagged_memories_and_their_links_follow() {
     assert!(row.1.contains("## Goal\nship it"));
     assert!(row.1.contains("line one\nline two [[ghost]]"));
     assert!(row.1.contains("owner: Cline, James"));
-    assert!(row.1.contains("preload: p1, p2"));
+    assert!(!row.1.contains("preload:"));
     assert!(row.2.split(',').any(|t| t == "project"));
     assert!(row.2.split(',').any(|t| t == "status:active"));
     assert!(row.2.split(',').any(|t| t == "team"));
@@ -138,7 +138,6 @@ fn projects_migrate_to_tagged_memories_and_their_links_follow() {
     assert_eq!(doc.state, "line one\nline two [[ghost]]");
     assert_eq!(doc.owner, vec!["Cline", "James"]);
     assert_eq!(doc.start_date, "2026-01-03");
-    assert_eq!(doc.preload, vec!["p1", "p2"]);
 
     let member: (String, String) = conn
         .query_row("SELECT body, tags FROM memory WHERE key = 'm1'", [], |r| {

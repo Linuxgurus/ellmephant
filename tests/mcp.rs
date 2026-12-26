@@ -634,6 +634,63 @@ async fn search_filters_round_trip() {
 }
 
 #[tokio::test]
+async fn memory_search_honours_k() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = MemoryServer::new(session(dir.path())).with_identity("tester");
+    let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+    let handle = tokio::spawn(async move {
+        server
+            .serve(server_io)
+            .await
+            .expect("serve")
+            .waiting()
+            .await
+            .expect("wait");
+    });
+    let client = ().serve(client_io).await.expect("client handshake");
+
+    for n in 0..25 {
+        let key = format!("k-note-{n}");
+        let added = call(
+            &client,
+            "memory_upsert",
+            serde_json::json!({
+                "key": key,
+                "title": key,
+                "body": "shared needle appears in every note"
+            }),
+        )
+        .await;
+        assert!(!added.is_error.unwrap_or(false), "{}", text(&added));
+    }
+
+    settle(dir.path());
+
+    let default_page = call(
+        &client,
+        "memory_search",
+        serde_json::json!({ "query": "shared needle appears in every note" }),
+    )
+    .await;
+    let default_page: serde_json::Value =
+        serde_json::from_str(&text(&default_page)).expect("search json");
+    assert_eq!(default_page["hits"].as_array().unwrap().len(), 5);
+
+    let wide = call(
+        &client,
+        "memory_search",
+        serde_json::json!({ "query": "shared needle appears in every note", "k": 20 }),
+    )
+    .await;
+    assert!(!wide.is_error.unwrap_or(false), "{}", text(&wide));
+    let wide: serde_json::Value = serde_json::from_str(&text(&wide)).expect("search json");
+    assert_eq!(wide["hits"].as_array().unwrap().len(), 20);
+
+    client.cancel().await.expect("cancel");
+    handle.await.expect("join");
+}
+
+#[tokio::test]
 async fn upsert_patches_one_field_over_the_transport() {
     let dir = tempfile::tempdir().unwrap();
     let server = MemoryServer::new(session(dir.path())).with_identity("tester");

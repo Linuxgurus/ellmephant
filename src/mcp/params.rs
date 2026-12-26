@@ -1501,7 +1501,9 @@ pub struct ShortTermGroupParams {
 pub struct ShortTermNeighboursParams {
     #[schemars(description = "The short-term item id (the `id` short_term_claim returned).")]
     pub id: i64,
-    #[schemars(description = "How many long-term neighbours to bring back (default 8, max 50).")]
+    #[schemars(
+        description = "How many long-term retrieval hits to bring back (default 8, max 50); `affects` hints are appended in addition (at most 16)."
+    )]
     pub limit: Option<usize>,
 }
 

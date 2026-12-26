@@ -39,6 +39,8 @@ fn legacy_project_tables(conn: &Connection) {
 }
 
 fn downgrade(conn: &Connection) {
+    let _ = conn.execute("ALTER TABLE short_term DROP COLUMN affects", []);
+    let _ = conn.execute("ALTER TABLE short_term_discard DROP COLUMN affects", []);
     conn.pragma_update(None, "user_version", 75).unwrap();
 }
 

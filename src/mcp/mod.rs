@@ -61,7 +61,7 @@ small words out; drop filler, articles, glue. List-shaped reads return a positio
 `cols` header names the fields, rows are bare arrays. Curation is part of the job, not an extra: \
 when a memory shapes your task, `memory_upvote` it — the store's own rankings ride on your votes. \
 A project is an ordinary memory carrying the `project` tag and `status:<todo|active|paused|done|aborted>`; \
-its body is `## Goal`, `## State`, `## Fields` with `owner:`, `start_date:`, `end_date:` lines; \
+its body is `## Goal`, `## State`, `## Fields` with `start_date:` and `end_date:` lines; \
 members carry the `prj:<key>` tag, and links are ordinary `[[key]]` memory links. \
 Tool descriptions are the spec.";
 
@@ -577,43 +577,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-mod miss_answer_tests {
-    use super::{MemoryServer, OwnRowMiss};
-
-    #[test]
-    fn an_owner_hidden_by_its_own_audience_is_told_so() {
-        match MemoryServer::own_row_miss("trap", "cline", "cline", "pen:james", false) {
-            OwnRowMiss::ExcludedByItsAudience(msg) => {
-                assert!(msg.contains("it is YOURS"), "{msg}");
-                assert!(msg.contains("pen:james"), "and quotes the audience: {msg}");
-                assert!(msg.contains("pen:cline"), "and names what to add: {msg}");
-                assert!(
-                    msg.contains("PROTECTED"),
-                    "and names the OTHER gate on that write, so the advice is not a loop: {msg}"
-                );
-            }
-            _ => panic!("expected the audience explanation"),
-        }
-    }
-
-    #[test]
-    fn an_owner_who_could_see_it_gets_a_divergence_not_an_audience_excuse() {
-        match MemoryServer::own_row_miss("k", "cline", "cline", "pen:cline", true) {
-            OwnRowMiss::Divergence(msg) => assert!(msg.contains("divergence"), "{msg}"),
-            _ => panic!("the audience includes them; the cause must be the divergence"),
-        }
-    }
-
-    #[test]
-    fn someone_elses_row_is_never_explained_to_a_stranger() {
-        assert!(matches!(
-            MemoryServer::own_row_miss("k", "cline", "james", "pen:james", false),
-            OwnRowMiss::NotYours
-        ));
-    }
-}
-
 pub mod catalog;
 mod context;
 mod params;
@@ -633,7 +596,6 @@ pub(crate) fn json_ok(value: serde_json::Value) -> String {
 }
 pub(crate) async fn upvote_sweep(
     server: &MemoryServer,
-    reader: crate::store::audience::Reader,
     keys: Vec<crate::names::Key>,
 ) -> crate::error::Result<String> {
     if keys.is_empty() {
@@ -641,30 +603,10 @@ pub(crate) async fn upvote_sweep(
             "memory_upvote needs at least one key".into(),
         ));
     }
-    let probe = keys.clone();
-    let visible: Vec<crate::names::Key> = server
-        .with_read("memory_upvote", reader, move |s| {
-            Ok(probe
-                .into_iter()
-                .filter(|k| s.show(k).is_ok())
-                .collect::<Vec<_>>())
-        })
-        .await?;
-    let hidden: Vec<crate::names::Key> = keys
-        .iter()
-        .filter(|k| !visible.iter().any(|v| v == *k))
-        .cloned()
-        .collect();
-    let keys = visible;
     let sweep = keys.clone();
-    let (upvoted, mut missing) = server
+    let (upvoted, missing) = server
         .with_store("memory_upvote", move |s| s.record_useful_many(&sweep))
         .await?;
-    for key in hidden {
-        if !missing.contains(&key) {
-            missing.push(key);
-        }
-    }
     if upvoted.is_empty() {
         return Err(Error::NotFound(keys.join(", ")));
     }
@@ -687,4 +629,4 @@ pub(crate) async fn upvote_sweep(
 
 mod server;
 pub use server::MemoryServer;
-pub(crate) use server::{OwnRowMiss, log_search};
+pub(crate) use server::log_search;

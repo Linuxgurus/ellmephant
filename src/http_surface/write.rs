@@ -188,14 +188,13 @@ pub async fn history_search(
         .clamp(1, 200);
     let scope = authorize(&state, &headers, true)?;
     proven_pen(&caller, true)?;
-    let reader = reader_from(&caller);
     match server
-        .with_read("memory_history_search", reader, move |s| {
-            Ok((s.history_search(&phrase, limit)?, s.scope_info()?))
+        .with_read("memory_history_search", move |s| {
+            s.history_search(&phrase, limit)
         })
         .await
     {
-        Ok((hits, scope_info)) => {
+        Ok(hits) => {
             let rows: Vec<serde_json::Value> = hits
                 .iter()
                 .map(|h| {
@@ -218,20 +217,9 @@ pub async fn history_search(
                 StatusCode::OK,
                 true,
                 &report(
-                    (rows, scope_info),
-                    |(rows, scope_info)| {
-                        json_ok(serde_json::json!({
-                            "scope_info": scope_info,
-                            "hits": rows,
-                        }))
-                    },
-                    |(rows, scope_info)| {
-                        format!(
-                            "scope — {}\n{} past state(s) matched",
-                            scope_info.statement,
-                            rows.len()
-                        )
-                    },
+                    rows,
+                    |rows| json_ok(serde_json::json!({ "hits": rows })),
+                    |rows| format!("{} past state(s) matched", rows.len()),
                 ),
             )
         }
@@ -404,7 +392,7 @@ pub async fn upvote(
         .map(|k| crate::names::Key::new(&k))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| ApiError::bad(json, e.to_string()))?;
-    match crate::mcp::upvote_sweep(&server, reader_from(&caller), keys).await {
+    match crate::mcp::upvote_sweep(&server, keys).await {
         Ok(payload) => {
             tracing::info!(area = scope.area, keys = %named, "upvoted over http");
             present(
@@ -827,62 +815,6 @@ pub async fn rebalance(
             },
         ),
     )
-}
-
-pub async fn adopt(
-    State(state): State<HttpState>,
-    server: Server,
-    caller: crate::identity::Caller,
-    Path(key): Path<String>,
-    RawQuery(raw): RawQuery,
-    headers: HeaderMap,
-    body: Body,
-) -> ApiResult<Response> {
-    let params = Params::parse(raw.as_deref());
-    let json = params.json();
-    let scope = authorize(&state, &headers, json)?;
-    let body = match json_body(&headers, body).await {
-        Ok(b) => b,
-        Err(e) => return Err(ApiError::bad(json, e)),
-    };
-    let force = body
-        .as_ref()
-        .and_then(|b| b.get("force"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or_else(|| matches!(params.get("force"), Some("true") | Some("1")));
-    let pen = match caller.pen_or("adopt needs a proven identity (X-Stet-From + X-Stet-Auth)") {
-        Ok(pen) => pen.clone(),
-        Err(r) => return Err(refusal_response(json, r, StatusCode::UNAUTHORIZED)),
-    };
-    let adopting = crate::names::Key::new(&key).map_err(|e| ApiError::store(json, e))?;
-    let actor = pen.clone();
-    match server
-        .with_store("memory_adopt", move |s| {
-            crate::ops::memory_adopt(s, &actor, &adopting, None, force)
-        })
-        .await
-    {
-        Ok(()) => {
-            tracing::info!(area = scope.area, key = %key, owner = %pen, "adopted over http");
-            present(
-                StatusCode::OK,
-                json,
-                &report(
-                    (key, pen),
-                    |(key, pen)| {
-                        serde_json::json!({
-                            "status": "adopted",
-                            "key": key,
-                            "owner": pen.as_str(),
-                        })
-                        .to_string()
-                    },
-                    |(key, pen)| format!("adopted {key} as {pen}"),
-                ),
-            )
-        }
-        Err(e) => Err(ApiError::store(json, e)),
-    }
 }
 
 pub async fn reparse(

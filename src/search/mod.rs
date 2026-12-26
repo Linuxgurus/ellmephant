@@ -21,7 +21,6 @@ use serde::{Deserialize, Serialize};
 use crate::embed::{Embedder, projection};
 use crate::error::{Error, Result};
 use crate::index;
-use crate::store::audience;
 use crate::store::{self, Memory};
 
 /// One row across both search legs: `semantic` is the vector distance, `lexical`
@@ -170,18 +169,12 @@ pub struct SearchMeta {
     pub total: Option<usize>,
 }
 
-pub fn run(
-    conn: &Connection,
-    embedder: Option<&dyn Embedder>,
-    reader: &audience::Reader,
-    q: &Query,
-) -> Result<Bundle> {
+pub fn run(conn: &Connection, embedder: Option<&dyn Embedder>, q: &Query) -> Result<Bundle> {
     let legs = legs(conn, embedder, q)?;
-    let visible = reader.visible_ids(conn)?;
     let mut meta = SearchMeta {
         max_distance: q.max_distance,
-        semantic_candidates: visible_leg_count(&legs.semantic, &visible),
-        lexical_candidates: visible_leg_count(&legs.lexical, &visible),
+        semantic_candidates: leg_count(&legs.semantic),
+        lexical_candidates: leg_count(&legs.lexical),
         predicates: Vec::new(),
         truncated: false,
         total: None,
@@ -195,7 +188,6 @@ pub fn run(
         || legs.lexical.is_some()
         || predicates.is_some();
     let scope = Scope {
-        visible: &visible,
         structured,
         pattern,
         predicates,
@@ -205,18 +197,14 @@ pub fn run(
     cut_listing(&mut ordered, q.k, listable, &mut meta);
 
     let now = store::clock::now(conn)?;
-    let hydrator = Hydrator {
-        conn,
-        reader,
-        now: &now,
-    };
+    let hydrator = Hydrator { conn, now: &now };
     let (mut hits, mut semantic_rows, mut lexical_rows) =
         hydrator.initial(&filtered, &ordered, q.k.max(1))?;
     if q.usage {
         hydrate_bundle(conn, &mut hits, &mut semantic_rows, &mut lexical_rows)?;
     }
     let neighbors = if q.expand > 0 {
-        expand(conn, &hits, q.expand, &visible)?
+        expand(conn, &hits, q.expand)?
     } else {
         Vec::new()
     };
@@ -291,30 +279,20 @@ fn legs(conn: &Connection, embedder: Option<&dyn Embedder>, q: &Query) -> Result
     })
 }
 
-fn hidden(visible: &Option<HashSet<i64>>, id: i64) -> bool {
-    visible.as_ref().is_some_and(|v| !v.contains(&id))
+fn leg_count(order: &Option<Vec<i64>>) -> usize {
+    order
+        .as_ref()
+        .map_or(0, |ids| ids.iter().copied().collect::<HashSet<_>>().len())
 }
 
-fn visible_leg_count(order: &Option<Vec<i64>>, visible: &Option<HashSet<i64>>) -> usize {
-    order.as_ref().map_or(0, |ids| {
-        ids.iter()
-            .copied()
-            .filter(|id| !hidden(visible, *id))
-            .collect::<HashSet<_>>()
-            .len()
-    })
-}
-
-struct Scope<'a> {
-    visible: &'a Option<HashSet<i64>>,
+struct Scope {
     structured: Option<HashSet<i64>>,
     pattern: Option<HashSet<i64>>,
     predicates: Option<HashSet<i64>>,
 }
 
 fn admits(c: &Candidate, q: &Query, scope: &Scope) -> bool {
-    !hidden(scope.visible, c.id)
-        && scope.structured.as_ref().is_none_or(|s| s.contains(&c.id))
+    scope.structured.as_ref().is_none_or(|s| s.contains(&c.id))
         && scope.pattern.as_ref().is_none_or(|s| s.contains(&c.id))
         && scope.predicates.as_ref().is_none_or(|s| s.contains(&c.id))
         && (!q.semantic_only || c.semantic.is_some())
@@ -415,7 +393,6 @@ enum Leg {
 
 struct Hydrator<'a> {
     conn: &'a Connection,
-    reader: &'a audience::Reader,
     now: &'a str,
 }
 
@@ -451,10 +428,7 @@ impl Hydrator<'_> {
         let Some(mem) = store::get_by_id(self.conn, candidate.id)? else {
             return Ok(None);
         };
-        if !self
-            .reader
-            .sees_live(&mem.audience, mem.keep_until.as_deref(), self.now)
-        {
+        if !crate::store::clock::live(mem.keep_until.as_deref(), self.now) {
             return Ok(None);
         }
         let chars = embedded_len(&mem);
@@ -957,18 +931,13 @@ fn semantic_ids(
     index::vec::knn(conn, &query_vector, &hint, Some("memory"))
 }
 
-pub fn expand(
-    conn: &Connection,
-    seeds: &[Hit],
-    hops: u8,
-    visible: &Option<HashSet<i64>>,
-) -> Result<Vec<Neighbor>> {
+pub fn expand(conn: &Connection, seeds: &[Hit], hops: u8) -> Result<Vec<Neighbor>> {
     let mut visited: HashSet<i64> = seeds.iter().map(|h| h.id).collect();
     let mut frontier: Vec<(i64, String)> = seeds.iter().map(|h| (h.id, h.key.clone())).collect();
     let mut out = Vec::new();
 
     for hop in 1..=hops.max(1) {
-        frontier = expand_frontier(conn, &frontier, hop, &mut visited, &mut out, visible)?;
+        frontier = expand_frontier(conn, &frontier, hop, &mut visited, &mut out)?;
         if frontier.is_empty() {
             break;
         }
@@ -982,20 +951,20 @@ fn expand_frontier(
     hop: u8,
     visited: &mut HashSet<i64>,
     out: &mut Vec<Neighbor>,
-    visible: &Option<HashSet<i64>>,
 ) -> Result<Vec<(i64, String)>> {
+    let now = store::clock::now(conn)?;
     let mut next = Vec::new();
     for (id, key) in frontier {
         for (nid, nkey) in adjacent(conn, *id, key)? {
-            if visible.as_ref().is_some_and(|v| !v.contains(&nid)) {
-                continue;
-            }
             if !visited.insert(nid) {
                 continue;
             }
             let Some(mut memory) = store::get_by_id(conn, nid)? else {
                 continue;
             };
+            if !store::clock::live(memory.keep_until.as_deref(), &now) {
+                continue;
+            }
             memory.body = snippet(&memory.body, SNIPPET_CHARS);
             out.push(Neighbor {
                 hop,

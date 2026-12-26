@@ -629,16 +629,10 @@ async fn the_dupes_plan_flag_is_a_door() {
     }
     assert_eq!(
         anonymous["plan"].as_array().expect("plan").len(),
-        0,
-        "an anonymous reader cannot write either owned row: {anonymous}"
+        1,
+        "every pen may plan the merge: {anonymous}"
     );
-    assert_eq!(anonymous["refused_count"], 1, "{anonymous}");
-    assert!(
-        anonymous["refused"][0][3]
-            .as_str()
-            .is_some_and(|r| !r.is_empty()),
-        "{anonymous}"
-    );
+    assert_eq!(anonymous["refused_count"], 0, "{anonymous}");
 
     let response = app
         .clone()
@@ -1286,21 +1280,6 @@ async fn the_two_doors_are_one_core() {
         obj.remove("visits");
     }
 
-    assert_eq!(
-        mcp_rest.get("owner_relation").and_then(|v| v.as_str()),
-        Some("ME"),
-        "the door that proved a pen gets the walk: {mcp_body}"
-    );
-    assert!(
-        http_rest.get("owner_relation").is_none(),
-        "a door with no proven pen gets no walk, not a guess: {http_body}"
-    );
-    if let Some(obj) = http_rest.as_object_mut() {
-        obj.remove("owner_relation");
-    }
-    if let Some(obj) = mcp_rest.as_object_mut() {
-        obj.remove("owner_relation");
-    }
     assert_eq!(
         http_rest, mcp_rest,
         "every field but the counter and the reader-relative walk must match"
@@ -2100,48 +2079,6 @@ async fn a_refused_cas_write_answers_conflict_not_updated() {
 }
 
 #[tokio::test]
-async fn memory_get_names_the_owner_and_what_they_are_to_you() {
-    use serde_json::json;
-    let dir = tempfile::tempdir().unwrap();
-    let watch = Arc::new(LockWatch::new());
-    let shared = Arc::new(Mutex::new(session(dir.path())));
-    let mcp = MemoryServer::with_watch(Arc::clone(&shared), Arc::clone(&watch));
-    let state = HttpState::new(
-        Paths::from_root(dir.path()),
-        Config::default(),
-        Arc::clone(&watch),
-        Instant::now(),
-    )
-    .with_write_token(Some("tok".into()));
-    let app = http_router(
-        MemoryServer::with_watch(Arc::clone(&shared), Arc::clone(&watch)),
-        "127.0.0.1",
-        state,
-    );
-    let service = mcp_peer(mcp).await;
-
-    tool(
-        service.peer(),
-        "memory_upsert",
-        json!({ "key": "mine", "title": "Mine", "body": "the facts" }),
-    )
-    .await;
-
-    let got = tool(service.peer(), "memory_get", json!({ "key": "mine" })).await;
-    let doc: serde_json::Value = serde_json::from_str(&got).unwrap();
-    assert_eq!(doc["owner"], json!("tester"), "{got}");
-    assert_eq!(doc["owner_relation"], json!("ME"), "{got}");
-
-    let (status, body, _) = get(&app, "/memory/mine").await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(body.contains("owner") && body.contains("tester"), "{body}");
-    assert!(
-        !body.contains("owner_relation"),
-        "an anonymous reader has no walk: {body}"
-    );
-}
-
-#[tokio::test]
 async fn whois_answers_on_both_doors() {
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
@@ -2173,7 +2110,6 @@ async fn whois_answers_on_both_doors() {
     let doc: serde_json::Value = serde_json::from_str(&got).unwrap();
     assert_eq!(doc["name"], json!("tester"), "{got}");
     assert_eq!(doc["kind"], json!("self"), "{got}");
-    assert_eq!(doc["owns"], json!(1), "{got}");
     assert_eq!(doc["relation"], json!("ME"), "{got}");
     assert!(
         doc["ceased"].is_null(),
@@ -2187,7 +2123,6 @@ async fn whois_answers_on_both_doors() {
     let (status, body, _) = get(&app, "/whois/tester?format=json").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let over_http: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(over_http["owns"], json!(1), "{body}");
     assert!(
         over_http["relation"].is_null(),
         "an unproven reader gets no walk: {body}"
@@ -2374,8 +2309,6 @@ async fn a_write_may_be_credited_to_a_descendant() {
     .await;
     let doc: serde_json::Value = serde_json::from_str(&got).unwrap();
     assert_eq!(doc["asserted_by"], json!("tester/f-1"), "who did it: {got}");
-    assert_eq!(doc["owner"], json!("tester"), "who answers for it: {got}");
-    assert_eq!(doc["owner_relation"], json!("ME"), "{got}");
 }
 
 fn identity_fixture(paths: &Paths) {
@@ -2458,146 +2391,6 @@ async fn the_http_write_accepts_an_as_claim_for_a_descendant() {
         mem.asserted_by.as_deref(),
         Some("http-as-tester/f-1"),
         "who did it"
-    );
-    assert_eq!(
-        mem.owner.as_deref(),
-        Some("http-as-tester"),
-        "who answers for it"
-    );
-}
-
-#[tokio::test]
-async fn reading_into_the_subtree_is_recorded_on_the_door() {
-    use serde_json::json;
-    let dir = tempfile::tempdir().unwrap();
-    let watch = Arc::new(LockWatch::new());
-    let shared = Arc::new(Mutex::new(session(dir.path())));
-    let mcp = MemoryServer::with_watch(Arc::clone(&shared), Arc::clone(&watch));
-    let state = HttpState::new(
-        Paths::from_root(dir.path()),
-        Config::default(),
-        Arc::clone(&watch),
-        Instant::now(),
-    )
-    .with_write_token(Some("tok".into()));
-    let _app = http_router(
-        MemoryServer::with_watch(Arc::clone(&shared), Arc::clone(&watch)),
-        "127.0.0.1",
-        state,
-    );
-    let service = mcp_peer(mcp).await;
-
-    tool(
-        service.peer(),
-        "memory_upsert",
-        json!({ "key": "seed", "title": "Seed", "body": "s" }),
-    )
-    .await;
-    tool(
-        service.peer(),
-        "pen_mint",
-        json!({ "name": "tester/f-1", "kind": "finger" }),
-    )
-    .await;
-    let wrote = tool(
-        service.peer(),
-        "memory_upsert",
-        json!({ "key": "finger-note", "title": "Finger note", "body": "private work",
-                "audience": "subtree:tester", "as": "tester/f-1" }),
-    )
-    .await;
-    assert!(
-        wrote.contains("stored") || wrote.contains("created"),
-        "{wrote}"
-    );
-
-    let got = tool(
-        service.peer(),
-        "memory_get",
-        json!({ "key": "finger-note" }),
-    )
-    .await;
-    assert!(
-        got.contains("private work"),
-        "an ancestor reads down its subtree: {got}"
-    );
-
-    let conn = ellmephant::db::open(&Paths::from_root(dir.path())).unwrap();
-    let rows = ellmephant::store::audit::recent(&conn, 10).unwrap();
-    let (_, pen, key, reason, _) = rows
-        .iter()
-        .find(|r| r.2.as_deref() == Some("finger-note"))
-        .unwrap_or_else(|| panic!("no audit row for the subtree read: {rows:?}"));
-    assert_eq!(pen, "tester", "who looked");
-    assert_eq!(key.as_deref(), Some("finger-note"), "which row");
-    assert_eq!(reason, "subtree", "why");
-}
-
-#[tokio::test]
-async fn reading_a_past_state_of_a_descendants_private_row_is_recorded() {
-    use serde_json::json;
-    let dir = tempfile::tempdir().unwrap();
-    let watch = Arc::new(LockWatch::new());
-    let shared = Arc::new(Mutex::new(session(dir.path())));
-    let mcp = MemoryServer::with_watch(Arc::clone(&shared), Arc::clone(&watch));
-    let state = HttpState::new(
-        Paths::from_root(dir.path()),
-        Config::default(),
-        Arc::clone(&watch),
-        Instant::now(),
-    )
-    .with_write_token(Some("tok".into()));
-    let _app = http_router(
-        MemoryServer::with_watch(Arc::clone(&shared), Arc::clone(&watch)),
-        "127.0.0.1",
-        state,
-    );
-    let service = mcp_peer(mcp).await;
-
-    tool(
-        service.peer(),
-        "memory_upsert",
-        json!({ "key": "seed", "title": "Seed", "body": "s" }),
-    )
-    .await;
-    tool(
-        service.peer(),
-        "pen_mint",
-        json!({ "name": "tester/f-1", "kind": "finger" }),
-    )
-    .await;
-    tool(
-        service.peer(),
-        "memory_upsert",
-        json!({ "key": "f-note", "title": "v1", "body": "first private",
-                "audience": "subtree:tester", "as": "tester/f-1" }),
-    )
-    .await;
-    tool(
-        service.peer(),
-        "memory_upsert",
-        json!({ "key": "f-note", "title": "v2", "body": "second private",
-                "audience": "subtree:tester", "as": "tester/f-1" }),
-    )
-    .await;
-
-    let past = tool(
-        service.peer(),
-        "memory_get",
-        json!({ "key": "f-note", "version": 1 }),
-    )
-    .await;
-    assert!(
-        past.contains("first private"),
-        "an ancestor reads a past state: {past}"
-    );
-
-    let conn = ellmephant::db::open(&Paths::from_root(dir.path())).unwrap();
-    let rows = ellmephant::store::audit::recent(&conn, 20).unwrap();
-    assert!(
-        rows.iter()
-            .any(|r| r.2.as_deref() == Some("f-note") && r.4.as_deref() == Some("version/history")),
-        "no audit row for the version read: {rows:?}"
     );
 }
 

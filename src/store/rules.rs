@@ -1,9 +1,9 @@
 use super::pen_life::may_act_as;
 use super::{Memory, Patch, guard_protected};
-use super::{key, may_read_audience, pen, shape};
+use super::{key, shape};
 use crate::error::{Error, Result};
 use crate::names::Pen;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::Connection;
 
 /// A rule's position relative to `may_write`, the one boundary in the pipeline.
 /// `Pre` rules read only the patch; the boundary authorises the caller; `Post`
@@ -21,10 +21,6 @@ pub(crate) struct WriteCtx<'a> {
     pub(crate) existing: Option<&'a Memory>,
     pub(crate) was_tags: &'a [String],
     pub(crate) writer: Option<&'a Pen>,
-    /// The composed document, present for Post rules only. It is a pure
-    /// function of `existing` and `patch` (already validated), so a Post rule
-    /// still decides from the same two inputs rather than from database reads.
-    pub(crate) next: Option<&'a Memory>,
 }
 
 pub(crate) struct Rule {
@@ -78,25 +74,6 @@ pub(crate) static RULES: &[Rule] = &[
         phase: Phase::Pre,
         run: banner_gate,
     },
-    Rule {
-        name: "contradiction",
-        why: "★ TWO INSTRUCTIONS THAT CONTRADICT ARE REFUSED, NOT RESOLVED (#189 D5). `private` \
-              derives an audience from the proven pen; an explicit `audience` names others. Keeping \
-              one and dropping the other silently made a row invisible to the pen that wrote it. \
-              Only `private: true` contradicts an audience: `private: false` says \"not private\", \
-              and any audience satisfies that.",
-        phase: Phase::Pre,
-        run: contradiction_gate,
-    },
-    Rule {
-        name: "actor-not-credit",
-        why: "★ `private` AND `as:` CONTRADICT (hostile review of #195, round 3). `private: true` \
-              addresses the row to the pen that ACTS; `as:` credits a different pen. Both cannot be \
-              true, and the failure was ugly rather than refused: the CREDITED pen could no longer \
-              read words it was credited for. Like the rule above, this reads only the patch.",
-        phase: Phase::Pre,
-        run: actor_not_credit_gate,
-    },
     // ─── boundary: may_write runs once between the phases ───
     Rule {
         name: "protected",
@@ -105,14 +82,6 @@ pub(crate) static RULES: &[Rule] = &[
               ratchet a memory shut nor quietly unlock one.",
         phase: Phase::Post,
         run: protected_gate,
-    },
-    Rule {
-        name: "audience",
-        why: "The audience is a boundary, not a preference, and boundaries are not editable by the \
-              party they exclude. This must come after `protected` and after authority, or a pen \
-              that cannot read a row can learn it is private by being told so.",
-        phase: Phase::Post,
-        run: audience_gate,
     },
     Rule {
         name: "field",
@@ -130,24 +99,6 @@ pub(crate) static RULES: &[Rule] = &[
               authority after the boundary, stated once instead of twice in the two add paths.",
         phase: Phase::Post,
         run: credit_gate,
-    },
-    Rule {
-        name: "addressed-author",
-        why: "★ A ROW ADDRESSED TO OTHERS MUST HAVE AN AUTHOR WHO CAN READ IT. An attributable \
-              audience needs an author named, not anonymous on a new row, and included in that \
-              audience; otherwise nobody who answers for the row can read it. It reads the \
-              stored row and the composed document so the message can say WAS ALREADY vs WOULD BE.",
-        phase: Phase::Post,
-        run: addressed_author_gate,
-    },
-    Rule {
-        name: "allusion",
-        why: "★ A NOTE MAY NAME ONLY A NOTE AT LEAST AS VISIBLE TO ITS READERS: the referrer's \
-              audience must be contained in the target's, or the token discloses the target's \
-              existence to someone who cannot read it. Existing legacy violations stay writable \
-              until `ellmephant repair --apply` removes them; new violations are refused.",
-        phase: Phase::Post,
-        run: allusion_gate,
     },
 ];
 
@@ -181,37 +132,6 @@ fn assert_phase_order() {
             Phase::Post => seen_post = true,
         }
     }
-}
-
-pub(in crate::store) fn check_addressed_author(
-    conn: &Connection,
-    key: &str,
-    next: &Memory,
-    existing: Option<&Memory>,
-) -> Result<()> {
-    let stored_audience = existing.map(|old| &old.audience);
-    let stored_author = existing.and_then(|old| old.asserted_by.as_ref());
-    addressed_author(conn, key, next, stored_audience, stored_author)
-}
-
-fn addressed_author_gate(ctx: &WriteCtx<'_>) -> Result<()> {
-    let next = ctx
-        .next
-        .expect("the composed document is built before Post rules");
-    check_addressed_author(ctx.conn, ctx.key, next, ctx.existing)
-}
-
-fn allusion_gate(ctx: &WriteCtx<'_>) -> Result<()> {
-    let next = ctx
-        .next
-        .expect("the composed document is built before Post rules");
-    super::allusion::guard_allusion(
-        ctx.conn,
-        ctx.key,
-        &next.audience,
-        &next.body,
-        ctx.existing.map(|old| (&old.audience, old.body.as_str())),
-    )
 }
 
 fn credit_gate(ctx: &WriteCtx<'_>) -> Result<()> {
@@ -282,199 +202,8 @@ fn banner_gate(ctx: &WriteCtx<'_>) -> Result<()> {
     Err(Error::Invalid(super::banner::refusal(word, ctx.key)))
 }
 
-fn contradiction_gate(ctx: &WriteCtx<'_>) -> Result<()> {
-    if ctx.patch.private == Some(true) && ctx.patch.audience.is_some() {
-        return Err(Error::Invalid(
-            "`private: true` and `audience` contradict each other: private addresses the row to the \
-             writing pen ALONE, audience names other pens. Pass one. To address several pens INCLUDING \
-             yourself, use `audience: \"pen:<you>,pen:<other>\"` and no `private`; `private: false` \
-             needs no audience, and any audience satisfies it."
-                .into(),
-        ));
-    }
-    Ok(())
-}
-
-fn actor_not_credit_gate(ctx: &WriteCtx<'_>) -> Result<()> {
-    match (
-        ctx.patch.private,
-        ctx.patch.asserted_by.as_ref(),
-        ctx.patch.acted_by.as_ref(),
-    ) {
-        (Some(true), Some(credited), Some(actor)) if !credited.is(actor.as_str()) => {
-            Err(Error::Invalid(
-                "`private: true` addresses the row to the pen that ACTS, and `as:` credits a \
-                 different pen — they contradict each other. Pass an explicit `audience` (e.g. \
-                 `pen:<you>,pen:<them>`) if the row is for both, or drop one of them."
-                    .into(),
-            ))
-        }
-        _ => Ok(()),
-    }
-}
-
 fn protected_gate(ctx: &WriteCtx<'_>) -> Result<()> {
     guard_protected(ctx.conn, ctx.key, ctx.was_tags, ctx.patch, ctx.writer)
-}
-
-fn answers_for(conn: &Connection, key: &str, caller: Option<&Pen>) -> Result<bool> {
-    let Some(caller) = caller else {
-        return Ok(false);
-    };
-    let owner: Option<Option<i64>> = conn
-        .query_row(
-            "SELECT owner FROM memory WHERE key = ?1",
-            params![key],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let Some(Some(owner_id)) = owner else {
-        return Ok(false);
-    };
-    let Some(caller_exact) = pen::id(conn, caller)? else {
-        return Ok(false);
-    };
-    Ok(caller_exact == owner_id || pen::owner(conn, Some(caller))? == Some(owner_id))
-}
-
-fn audience_gate(ctx: &WriteCtx<'_>) -> Result<()> {
-    let Some(old) = ctx.existing else {
-        return Ok(());
-    };
-    if old.audience.is_public() {
-        return Ok(());
-    }
-    if ctx.patch.private.is_none() && ctx.patch.audience.is_none() {
-        return Ok(());
-    }
-    if answers_for(ctx.conn, &old.key, ctx.writer)? {
-        return Ok(());
-    }
-    if ctx
-        .writer
-        .is_some_and(|writer| old.audience.addresses(writer))
-    {
-        return Ok(());
-    }
-    let unchanged = ctx
-        .patch
-        .audience
-        .as_ref()
-        .is_some_and(|next| next.same(&old.audience));
-    if unchanged {
-        return Ok(());
-    }
-    Err(Error::Invalid(format!(
-        "`{}` is private to another pen: its audience is not yours to change. A row you cannot read \
-         is not a row you may publish.",
-        old.key
-    )))
-}
-
-/// The three refusal cases are one table: the same addressed audience must
-/// name an author, may not let a new row claim the anonymous exemption, and
-/// must include that author in readable terms.
-fn addressed_author(
-    conn: &Connection,
-    key: &str,
-    mem: &Memory,
-    stored_audience: Option<&crate::names::Audience>,
-    stored_author: Option<&Pen>,
-) -> Result<()> {
-    let addressed = !mem.audience.is_public();
-    if !addressed {
-        return Ok(());
-    }
-    let is_anonymous =
-        |a: &str| a.trim().is_empty() || a.eq_ignore_ascii_case(crate::identity::ANONYMOUS);
-    let legacy_unattributed = stored_author.is_some_and(|a| is_anonymous(a.as_str()));
-    let author_pen = mem.asserted_by.as_ref();
-    let author = author_pen
-        .map(|a| a.as_str().trim())
-        .filter(|a| !a.is_empty());
-
-    enum Case {
-        NoAuthor,
-        AnonymousNew,
-        AuthorExcluded,
-    }
-    let case = match author {
-        None => Case::NoAuthor,
-        Some(a) if is_anonymous(a) && !legacy_unattributed => Case::AnonymousNew,
-        Some(_) if may_read_or_legacy(conn, author_pen, legacy_unattributed, &mem.audience)? => {
-            return Ok(());
-        }
-        Some(_) => Case::AuthorExcluded,
-    };
-    match case {
-        Case::NoAuthor => Err(Error::Invalid(format!(
-            "`{}` is addressed to others but names no author. An unattributed row has nobody to read \
-             it, and the store's own default (`anonymous`) would make it the exact state the audience \
-             rule exists to prevent. Name the pen that writes it, or pass `as: <pen>`.",
-            key
-        ))),
-        Case::AnonymousNew => Err(Error::Invalid(format!(
-            "`{}` would be addressed to others only while its author claims to be unattributed \
-             (`{}`). An unattributed row has nobody to read it: name the pen that writes it, or pass \
-             `as: <pen>` so the row is theirs.",
-            key,
-            mem.asserted_by.as_deref().unwrap_or("")
-        ))),
-        Case::AuthorExcluded => {
-            let author = author.unwrap_or_default();
-            let was_trapped = stored_audience
-                .map(|old| {
-                    may_read_audience(conn, author_pen.unwrap(), old).map(|readable| !readable)
-                })
-                .transpose()?
-                .unwrap_or(false);
-            let audience_changed = !stored_audience.is_some_and(|old| old.same(&mem.audience));
-            Err(Error::Invalid(format!(
-                "`{}` {} invisible to its own author: the audience is `{}` and does not include \
-                 `{author}`. {}\n\nAdd `pen:{author}` — or `subtree:<one of {author}'s ancestors>` if \
-                 it is for a branch — or make it `public`. If this is genuinely a note FOR someone else \
-                 and not for you, credit them (`as: <pen>`) so the row is \
-                 theirs and the rule has an author who can read it. A row may be addressed to others; \
-                 it may not be addressed to others ONLY, because then nobody who answers for it can \
-                 read it.",
-                key,
-                if was_trapped {
-                    "IS ALREADY"
-                } else {
-                    "would be"
-                },
-                mem.audience,
-                if was_trapped && audience_changed {
-                    "The row was already unreadable to the pen that wrote it; this write changes the \
-                     audience, but the new one excludes the author too."
-                } else if was_trapped {
-                    "This write did not create that state — the row was already unreadable to the pen \
-                     that wrote it, and this write does not change the audience."
-                } else if audience_changed {
-                    "This write changes the audience, and the new one excludes its author."
-                } else {
-                    ""
-                }
-            )))
-        }
-    }
-}
-
-fn may_read_or_legacy(
-    conn: &Connection,
-    author: Option<&Pen>,
-    legacy_unattributed: bool,
-    audience: &crate::names::Audience,
-) -> Result<bool> {
-    let Some(author) = author else {
-        return Ok(false);
-    };
-    let is_anonymous =
-        |a: &str| a.trim().is_empty() || a.eq_ignore_ascii_case(crate::identity::ANONYMOUS);
-    if is_anonymous(author.as_str()) && legacy_unattributed {
-        return Ok(true);
-    }
-    may_read_audience(conn, author, audience)
 }
 
 fn field_gate(ctx: &WriteCtx<'_>) -> Result<()> {
@@ -528,26 +257,9 @@ mod tests {
         assert_phase_order();
         assert_eq!(
             names(Phase::Pre),
-            vec![
-                "shape",
-                "dated-key",
-                "occurrence-key",
-                "banner",
-                "contradiction",
-                "actor-not-credit"
-            ]
+            vec!["shape", "dated-key", "occurrence-key", "banner"]
         );
-        assert_eq!(
-            names(Phase::Post),
-            vec![
-                "protected",
-                "audience",
-                "field",
-                "credit",
-                "addressed-author",
-                "allusion"
-            ]
-        );
+        assert_eq!(names(Phase::Post), vec!["protected", "field", "credit"]);
     }
 
     #[test]

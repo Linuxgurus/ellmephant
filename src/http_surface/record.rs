@@ -224,7 +224,7 @@ pub async fn record_close(
 
 pub async fn record_list(
     server: Server,
-    caller: crate::identity::Caller,
+    _caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
     let params = Params::parse(raw.as_deref());
@@ -241,9 +241,8 @@ pub async fn record_list(
         since: params.maybe("since").map(str::to_string),
         until: params.maybe("until").map(str::to_string),
     };
-    let reader = reader_from(&caller);
     let rows = server
-        .with_read("record_list", reader, move |s| {
+        .with_read("record_list", move |s| {
             let filter = store::record::Filter {
                 source: owned.source.as_deref(),
                 kind: owned.kind.as_deref(),
@@ -308,7 +307,7 @@ fn rows_response(json: bool, rows: Vec<store::record::Record>) -> ApiResult<Resp
 
 pub async fn record_search(
     server: Server,
-    caller: crate::identity::Caller,
+    _caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
     let params = Params::parse(raw.as_deref());
@@ -317,9 +316,8 @@ pub async fn record_search(
     let limit = params.parse_as::<i64>("limit").ok().flatten().unwrap_or(20);
     let detail = params.flag("detail");
     let expired = params.flag("expired");
-    let reader = reader_from(&caller);
     let rows = server
-        .with_read("record_search", reader, move |s| {
+        .with_read("record_search", move |s| {
             s.record_search(&query, limit, detail, expired)
         })
         .await
@@ -329,7 +327,7 @@ pub async fn record_search(
 
 pub async fn record_latest(
     server: Server,
-    caller: crate::identity::Caller,
+    _caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
     let params = Params::parse(raw.as_deref());
@@ -337,9 +335,8 @@ pub async fn record_latest(
     let source = params.maybe("source").map(str::to_string);
     let subject = params.maybe("subject").map(str::to_string);
     let limit = params.parse_as::<i64>("limit").ok().flatten().unwrap_or(50);
-    let reader = reader_from(&caller);
     let rows = server
-        .with_read("record_latest", reader, move |s| {
+        .with_read("record_latest", move |s| {
             s.record_latest(source.as_deref(), subject.as_deref(), limit)
         })
         .await

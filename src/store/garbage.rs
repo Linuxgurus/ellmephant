@@ -16,13 +16,11 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::error::Result;
-use crate::store::audience::{Reader, ReportScope};
 use crate::store::health::LOG_CLASS_PREFIXES;
 
-pub const SCOPE: &str = "visible";
+pub const SCOPE: &str = "store";
 
-pub const SCOPE_NOTE: &str = "Rows are filtered through the caller's own Reader, and so are the \
-link counters: an edge counts only when the OTHER END is visible too.";
+pub const SCOPE_NOTE: &str = "Rows are live memories, and so are the link counters: an edge counts only when the OTHER END is live too.";
 
 pub const DEFAULT_MIN_SCORE: f64 = 60.0;
 pub const DEFAULT_AGE_MIN_DAYS: i64 = 21;
@@ -108,7 +106,6 @@ impl Default for Args {
 pub struct Report {
     pub scope: &'static str,
     pub scope_note: &'static str,
-    pub scope_info: ReportScope,
     pub total: usize,
     pub returned: usize,
     pub limit: usize,
@@ -301,8 +298,8 @@ static VERB_SPECS: &[VerbSpec] = &[
 ];
 const DEFAULT_VERB: &str = "read";
 
-pub fn find_seen(conn: &Connection, reader: &Reader, args: &Args) -> Result<Report> {
-    let scope = reader.scope();
+pub fn find(conn: &Connection, args: &Args) -> Result<Report> {
+    let scope = crate::store::scope::Scope::all_live();
     let rows = scope.rows(conn, CANDIDATE_SQL, |r| {
         Ok(Candidate {
             key: r.get(0)?,
@@ -319,7 +316,6 @@ pub fn find_seen(conn: &Connection, reader: &Reader, args: &Args) -> Result<Repo
         })
     })?;
 
-    let scope_info = ReportScope::with_rows(reader, rows.len() as i64);
     let limit = args.limit.clamp(1, MAX_LIMIT);
     let mut candidates: Vec<Row> = rows
         .into_iter()
@@ -337,7 +333,6 @@ pub fn find_seen(conn: &Connection, reader: &Reader, args: &Args) -> Result<Repo
     Ok(Report {
         scope: SCOPE,
         scope_note: SCOPE_NOTE,
-        scope_info,
         total,
         returned: candidates.len(),
         limit,

@@ -25,7 +25,6 @@ type SnapshotRow = (
     Option<String>,
     String,
     String,
-    String,
     Option<String>,
     Option<String>,
 );
@@ -66,11 +65,10 @@ fn memory_snapshot(tx: &Connection, id: i64) -> Result<(String, String, Option<i
         source,
         created,
         updated,
-        audience,
         keep_until,
         last_written_by,
     ): SnapshotRow = tx.query_row(
-        "SELECT key, title, body, tags, source, created, updated, audience, keep_until, edited_by FROM memory WHERE id = ?1",
+        "SELECT key, title, body, tags, source, created, updated, keep_until, edited_by FROM memory WHERE id = ?1",
         params![id],
         |r| {
             Ok((
@@ -83,7 +81,6 @@ fn memory_snapshot(tx: &Connection, id: i64) -> Result<(String, String, Option<i
                 r.get(6)?,
                 r.get(7)?,
                 r.get(8)?,
-                r.get(9)?,
             ))
         },
     )?;
@@ -95,7 +92,6 @@ fn memory_snapshot(tx: &Connection, id: i64) -> Result<(String, String, Option<i
         "source": source,
         "created": created,
         "updated": updated,
-        "audience": audience,
         "keep_until": keep_until,
         "last_written_by": last_written_by,
     })
@@ -172,7 +168,7 @@ pub fn count(conn: &Connection) -> Result<(i64, i64)> {
 pub fn count_seen(
     conn: &Connection,
     kind: Kind,
-    scope: &crate::store::audience::Scope,
+    scope: &crate::store::scope::Scope,
 ) -> Result<(i64, i64)> {
     let _ = kind;
     scope.row(
@@ -305,7 +301,6 @@ fn delete_beyond(tx: &Connection, kind: Kind, key: &str, keep: usize) -> Result<
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RetentionRefusal {
     pub key: String,
-    pub owner: Option<String>,
     pub reason: String,
 }
 
@@ -317,17 +312,6 @@ pub struct Retention {
     pub bytes_erased: i64,
     pub versions_remaining: i64,
     pub refused: Vec<RetentionRefusal>,
-}
-
-fn owner_name(conn: &Connection, key: &str) -> Result<Option<String>> {
-    let owner: Option<Option<String>> = conn
-        .query_row(
-            "SELECT (SELECT name FROM pen WHERE id = memory.owner) FROM memory WHERE key = ?1",
-            params![key],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(owner.flatten())
 }
 
 pub fn erase_older_than(
@@ -371,7 +355,6 @@ fn prune(conn: &Connection, keep: usize, authority: Option<Option<&Pen>>) -> Res
                     .and_then(|()| super::guard_protected_lease(&tx, &key, acted_by));
                 if let Err(e) = check {
                     refused.push(RetentionRefusal {
-                        owner: owner_name(&tx, &key)?,
                         key,
                         reason: e.to_string(),
                     });
@@ -467,19 +450,6 @@ pub fn search(
     phrase: &str,
     limit: usize,
 ) -> Result<Vec<HistoryMatch>> {
-    search_visible(conn, kind, phrase, limit, |_| true)
-}
-
-pub fn search_visible<F>(
-    conn: &Connection,
-    kind: Kind,
-    phrase: &str,
-    limit: usize,
-    visible: F,
-) -> Result<Vec<HistoryMatch>>
-where
-    F: Fn(&str) -> bool,
-{
     let expr = terms(phrase)?;
     let sql = "SELECT h.key, h.n, v.written_at, (m.id IS NULL) AS orphan,
                     snippet(history_fts, 0, '[', ']', '…', 12)
@@ -492,18 +462,15 @@ where
     let mut rows = stmt.query(params![kind.as_str(), expr])?;
     let mut out = Vec::new();
     while let Some(r) = rows.next()? {
-        let hit = HistoryMatch {
+        out.push(HistoryMatch {
             key: r.get(0)?,
             n: r.get(1)?,
             written_at: r.get(2)?,
             orphan: r.get(3)?,
             snippet: r.get(4)?,
-        };
-        if visible(&hit.key) {
-            out.push(hit);
-            if out.len() >= limit {
-                break;
-            }
+        });
+        if out.len() >= limit {
+            break;
         }
     }
     Ok(out)

@@ -1,4 +1,3 @@
-use ellmephant::names::Pen;
 mod common;
 
 use common::temp_store;
@@ -6,7 +5,6 @@ use ellmephant::db;
 use ellmephant::embed::HashEmbedder;
 use ellmephant::search::{self, Hit, MatchMode, Neighbor, Query};
 use ellmephant::store::Memory;
-use ellmephant::store::audience::Reader;
 use ellmephant::wire::search::{Field, Fields, to_wire_json};
 use rusqlite::Connection;
 
@@ -82,14 +80,9 @@ fn semantic_ranks_the_closest_document_first() {
         &[],
     );
 
-    let hits = search::run(
-        &conn,
-        Some(&embedder),
-        &ellmephant::store::audience::Reader::everything(),
-        &query(Some("alpha beta gamma")),
-    )
-    .expect("search")
-    .hits;
+    let hits = search::run(&conn, Some(&embedder), &query(Some("alpha beta gamma")))
+        .expect("search")
+        .hits;
 
     assert_eq!(hits[0].key, "alpha-note");
     assert!(
@@ -131,13 +124,7 @@ fn a_tag_is_reached_by_the_filter_not_by_semantics() {
 fn semantic_needs_an_embedder() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");
-    let err = search::run(
-        &conn,
-        None,
-        &ellmephant::store::audience::Reader::everything(),
-        &query(Some("anything")),
-    )
-    .unwrap_err();
+    let err = search::run(&conn, None, &query(Some("anything"))).unwrap_err();
     assert!(format!("{err}").contains("needs an embedder"));
 }
 
@@ -151,14 +138,9 @@ fn max_distance_filters_the_semantic_leg() {
 
     let mut q = query(Some("alpha beta gamma"));
     q.max_distance = Some(0.5);
-    let hits = search::run(
-        &conn,
-        Some(&embedder),
-        &ellmephant::store::audience::Reader::everything(),
-        &q,
-    )
-    .expect("search")
-    .hits;
+    let hits = search::run(&conn, Some(&embedder), &q)
+        .expect("search")
+        .hits;
     assert!(
         hits.iter().all(|h| h.distance.unwrap_or(1.0) <= 0.5),
         "got {hits:?}"
@@ -180,13 +162,7 @@ fn hits_carry_no_body() {
     let embedder = HashEmbedder::new(DIM);
     seed(&conn, &embedder, "long-note", &"zebra ".repeat(200), &[]);
 
-    let bundle = search::run(
-        &conn,
-        Some(&embedder),
-        &ellmephant::store::audience::Reader::everything(),
-        &query(Some("zebra")),
-    )
-    .expect("search");
+    let bundle = search::run(&conn, Some(&embedder), &query(Some("zebra"))).expect("search");
     assert_eq!(bundle.hits[0].title, "long-note");
     let json = serde_json::to_string(&bundle).unwrap();
     assert!(
@@ -207,13 +183,7 @@ fn expand_pulls_link_neighbours_and_backlinks() {
     let mut q = query(Some("start here"));
     q.k = 1;
     q.expand = 2;
-    let bundle = search::run(
-        &conn,
-        Some(&embedder),
-        &ellmephant::store::audience::Reader::everything(),
-        &q,
-    )
-    .expect("search");
+    let bundle = search::run(&conn, Some(&embedder), &q).expect("search");
     assert_eq!(bundle.hits[0].key, "note-a");
     let keys: Vec<(&str, &str, u8)> = bundle
         .neighbors
@@ -225,13 +195,7 @@ fn expand_pulls_link_neighbours_and_backlinks() {
     let mut q = query(Some("terminal note"));
     q.k = 1;
     q.expand = 1;
-    let bundle = search::run(
-        &conn,
-        Some(&embedder),
-        &ellmephant::store::audience::Reader::everything(),
-        &q,
-    )
-    .expect("search");
+    let bundle = search::run(&conn, Some(&embedder), &q).expect("search");
     assert_eq!(bundle.hits[0].key, "note-c");
     assert_eq!(bundle.neighbors.len(), 1);
     assert_eq!(bundle.neighbors[0].memory.key, "note-b");
@@ -245,14 +209,7 @@ fn no_constraints_returns_everything_in_key_order() {
     seed(&conn, &embedder, "b", "two", &[]);
     seed(&conn, &embedder, "a", "one", &[]);
 
-    let hits = search::run(
-        &conn,
-        None,
-        &ellmephant::store::audience::Reader::everything(),
-        &query(None),
-    )
-    .expect("search")
-    .hits;
+    let hits = search::run(&conn, None, &query(None)).expect("search").hits;
     assert_eq!(
         hits.iter().map(|h| h.key.as_str()).collect::<Vec<_>>(),
         ["a", "b"]
@@ -389,14 +346,7 @@ fn tag_and_size_filters_intersect() {
     let mut q = query(None);
     q.tags = vec!["k8s".into()];
     q.min_chars = Some(100);
-    let hits = search::run(
-        &conn,
-        None,
-        &ellmephant::store::audience::Reader::everything(),
-        &q,
-    )
-    .expect("search")
-    .hits;
+    let hits = search::run(&conn, None, &q).expect("search").hits;
     assert_eq!(
         hits.iter().map(|h| h.key.as_str()).collect::<Vec<_>>(),
         ["long-k8s"]
@@ -405,17 +355,12 @@ fn tag_and_size_filters_intersect() {
 }
 
 fn hit_keys(conn: &Connection, q: &Query) -> Vec<String> {
-    search::run(
-        conn,
-        None,
-        &ellmephant::store::audience::Reader::everything(),
-        q,
-    )
-    .expect("search")
-    .hits
-    .into_iter()
-    .map(|h| h.key)
-    .collect()
+    search::run(conn, None, q)
+        .expect("search")
+        .hits
+        .into_iter()
+        .map(|h| h.key)
+        .collect()
 }
 
 #[test]
@@ -434,14 +379,7 @@ fn literal_pattern_finds_a_half_remembered_string() {
 
     let mut q = query(None);
     q.pattern = Some("LOCALHOST:8888".into());
-    let hits = search::run(
-        &conn,
-        None,
-        &ellmephant::store::audience::Reader::everything(),
-        &q,
-    )
-    .expect("search")
-    .hits;
+    let hits = search::run(&conn, None, &q).expect("search").hits;
     assert_eq!(
         hits.iter().map(|h| h.key.as_str()).collect::<Vec<_>>(),
         ["mcp-port"]
@@ -474,13 +412,7 @@ fn a_bad_regex_is_a_pattern_error() {
     let mut q = query(None);
     q.pattern = Some("(unclosed".into());
     q.mode = MatchMode::Regex;
-    let err = search::run(
-        &conn,
-        None,
-        &ellmephant::store::audience::Reader::everything(),
-        &q,
-    )
-    .unwrap_err();
+    let err = search::run(&conn, None, &q).unwrap_err();
     assert!(format!("{err}").contains("invalid pattern"), "{err}");
 }
 
@@ -519,14 +451,9 @@ fn the_lexical_leg_intersects_the_semantic_phrase() {
 
     let mut q = query(Some("alpha beta gamma"));
     q.pattern = Some("8888".into());
-    let hits = search::run(
-        &conn,
-        Some(&embedder),
-        &ellmephant::store::audience::Reader::everything(),
-        &q,
-    )
-    .expect("search")
-    .hits;
+    let hits = search::run(&conn, Some(&embedder), &q)
+        .expect("search")
+        .hits;
     assert_eq!(
         hits.iter().map(|h| h.key.as_str()).collect::<Vec<_>>(),
         ["ports-a"]
@@ -578,13 +505,7 @@ fn time_bounds_filter_created_and_updated() {
 
     let mut q = query(Some("fact"));
     q.updated_before = Some("2026-02-01".into());
-    let bundle = search::run(
-        &conn,
-        Some(&embedder),
-        &ellmephant::store::audience::Reader::everything(),
-        &q,
-    )
-    .expect("search");
+    let bundle = search::run(&conn, Some(&embedder), &q).expect("search");
     assert_eq!(
         bundle
             .hits
@@ -608,10 +529,10 @@ fn key_is_exact_and_prefix_is_explicit() {
         &[],
     );
     seed(&conn, &embedder, "beta", "a different body", &[]);
-    let reader = ellmephant::store::audience::Reader::everything();
+
     let mut q = query(None);
     q.key = Some("alpha".into());
-    let b = search::run(&conn, None, &reader, &q).expect("run");
+    let b = search::run(&conn, None, &q).expect("run");
     assert_eq!(
         b.hits.iter().map(|h| h.key.clone()).collect::<Vec<_>>(),
         vec!["alpha".to_string()],
@@ -622,7 +543,7 @@ fn key_is_exact_and_prefix_is_explicit() {
     let mut q = query(None);
     q.key = Some("alp".into());
     q.key_prefix = true;
-    let b = search::run(&conn, None, &reader, &q).expect("run");
+    let b = search::run(&conn, None, &q).expect("run");
     assert!(b.hits.iter().any(|h| h.key == "alpha"));
     assert!(
         b.search
@@ -646,10 +567,10 @@ fn title_is_scoped_to_the_title_field() {
         &[],
     );
     seed(&conn, &embedder, "beta", "a different body", &[]);
-    let reader = ellmephant::store::audience::Reader::everything();
+
     let mut q = query(None);
     q.title = Some("beta".into());
-    let b = search::run(&conn, None, &reader, &q).expect("run");
+    let b = search::run(&conn, None, &q).expect("run");
     assert_eq!(
         b.hits.iter().map(|h| h.key.clone()).collect::<Vec<_>>(),
         vec!["beta".to_string()],
@@ -670,12 +591,10 @@ fn status_on_a_memory_search_is_an_error_that_names_the_field() {
         &[],
     );
     seed(&conn, &embedder, "beta", "a different body", &[]);
-    let reader = ellmephant::store::audience::Reader::everything();
+
     let mut q = query(None);
     q.status = Some("active".into());
-    let err = search::run(&conn, None, &reader, &q)
-        .unwrap_err()
-        .to_string();
+    let err = search::run(&conn, None, &q).unwrap_err().to_string();
     assert!(err.contains("status") && err.contains("status:"), "{err}");
 }
 
@@ -692,7 +611,7 @@ fn the_orphan_predicate_lists_what_the_stat_counts_and_retires_a_row_that_gains_
     q.orphans = true;
     q.k = 50;
     assert_eq!(hit_keys(&conn, &q), ["lonely"]);
-    let stats = ellmephant::store::stats::compute(&conn, &Reader::everything()).expect("stats");
+    let stats = ellmephant::store::stats::compute(&conn).expect("stats");
     assert_eq!(
         stats.orphans, 1,
         "the predicate and the count read the same tables"
@@ -734,7 +653,7 @@ fn the_untagged_predicate_intersects_and_agrees_with_the_stat() {
     q.untagged = true;
     q.k = 50;
     assert_eq!(hit_keys(&conn, &q), ["bare", "bare-linked"]);
-    let stats = ellmephant::store::stats::compute(&conn, &Reader::everything()).expect("stats");
+    let stats = ellmephant::store::stats::compute(&conn).expect("stats");
     assert_eq!(stats.untagged, 2);
 
     q.orphans = true;
@@ -835,15 +754,10 @@ fn the_new_predicates_still_stop_at_k() {
 }
 
 fn listing_meta(conn: &Connection, q: &Query) -> search::SearchMeta {
-    search::run(
-        conn,
-        None,
-        &ellmephant::store::audience::Reader::everything(),
-        q,
-    )
-    .expect("search")
-    .search
-    .expect("search meta")
+    search::run(conn, None, q)
+        .expect("search")
+        .search
+        .expect("search meta")
 }
 
 fn seed_orphans(conn: &Connection, embedder: &HashEmbedder, n: usize) {
@@ -957,13 +871,7 @@ fn the_wire_carries_the_truncation_flag() {
     let mut q = query(None);
     q.orphans = true;
     q.k = 10;
-    let bundle = search::run(
-        &conn,
-        None,
-        &ellmephant::store::audience::Reader::everything(),
-        &q,
-    )
-    .expect("search");
+    let bundle = search::run(&conn, None, &q).expect("search");
     let wire = to_wire_json(&bundle, &Fields::key_only()).expect("wire");
     let v: serde_json::Value = serde_json::from_str(&wire).expect("json");
     assert_eq!(v["search"]["truncated"], serde_json::json!(true));
@@ -980,13 +888,7 @@ fn the_wire_omits_the_truncation_flag_on_a_complete_listing() {
     let mut q = query(None);
     q.orphans = true;
     q.k = 10;
-    let bundle = search::run(
-        &conn,
-        None,
-        &ellmephant::store::audience::Reader::everything(),
-        &q,
-    )
-    .expect("search");
+    let bundle = search::run(&conn, None, &q).expect("search");
     let wire = to_wire_json(&bundle, &Fields::key_only()).expect("wire");
     let v: serde_json::Value = serde_json::from_str(&wire).expect("json");
     assert!(v["search"].get("truncated").is_none(), "{wire}");
@@ -1010,13 +912,7 @@ fn a_fused_listing_that_was_cut_says_so() {
 
     let mut q = query(Some("shared marker"));
     q.k = 2;
-    let bundle = search::run(
-        &conn,
-        Some(&embedder),
-        &ellmephant::store::audience::Reader::everything(),
-        &q,
-    )
-    .expect("search");
+    let bundle = search::run(&conn, Some(&embedder), &q).expect("search");
     assert_eq!(bundle.hits.len(), 2, "k still caps the fused listing");
     let meta = bundle.search.as_ref().expect("search meta");
     assert!(
@@ -1028,50 +924,4 @@ fn a_fused_listing_that_was_cut_says_so() {
     let wire = to_wire_json(&bundle, &Fields::key_only()).expect("wire");
     assert!(wire.contains("\"truncated\":true"), "{wire}");
     assert!(wire.contains("\"total\":5"), "{wire}");
-}
-
-#[test]
-fn total_counts_only_the_rows_the_reader_can_see() {
-    let (_dir, paths) = temp_store();
-    let conn = db::open(&paths).expect("open");
-    let embedder = HashEmbedder::new(DIM);
-    seed_orphans(&conn, &embedder, 3);
-    conn.execute(
-        "INSERT OR IGNORE INTO pen (name, kind) VALUES ('stet', 'self')",
-        [],
-    )
-    .expect("pen");
-    common::merge_now(
-        &conn,
-        &embedder,
-        &ellmephant::store::Patch {
-            keep_until: None,
-            key: Some(TryInto::<ellmephant::names::Key>::try_into("their-secret").unwrap()),
-            title: Some("their secret".into()),
-            body: Some("no tag, no edge".into()),
-            acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
-            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
-            private: Some(true),
-            ..Default::default()
-        },
-    )
-    .expect("private orphan");
-
-    let mut q = query(None);
-    q.orphans = true;
-    q.k = 2;
-    let reader = ellmephant::store::audience::Reader::pen(&Pen::new("james").unwrap());
-    let bundle = search::run(&conn, None, &reader, &q).expect("search");
-    assert_eq!(bundle.hits.len(), 2, "k still caps the visible listing");
-    assert!(
-        bundle.hits.iter().all(|h| h.key != "their-secret"),
-        "an invisible row is never a hit"
-    );
-    let meta = bundle.search.as_ref().expect("search meta");
-    assert_eq!(
-        meta.total,
-        Some(3),
-        "total counts the 3 visible rows, not the 4th the reader cannot see"
-    );
-    assert!(meta.truncated, "truncated still reflects total > k");
 }

@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 
 use super::Memory;
 use crate::error::Result;
-use crate::store::{audience, tags};
+use crate::store::tags;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Summary {
@@ -12,46 +12,6 @@ pub struct Summary {
     pub title: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Unowned {
-    pub key: String,
-    pub created: String,
-    pub asserted_by: String,
-    pub why: String,
-}
-
-pub fn unowned(conn: &Connection, reader: &audience::Reader, limit: i64) -> Result<Vec<Unowned>> {
-    let (pred, binds) = reader.sql();
-    let mut stmt = conn.prepare(&format!(
-        "SELECT key, created, asserted_by FROM memory
-          WHERE owner IS NULL AND {pred}
-          ORDER BY created DESC, key
-          LIMIT ?{}",
-        binds.len() + 1
-    ))?;
-    let mut all: Vec<String> = binds;
-    all.push(limit.to_string());
-    let rows = stmt.query_map(rusqlite::params_from_iter(all.iter()), |r| {
-        let asserted_by: Option<String> = r.get(2)?;
-        let asserted_by = asserted_by.unwrap_or_default();
-        let why = if asserted_by.trim().is_empty()
-            || asserted_by.eq_ignore_ascii_case(crate::identity::ANONYMOUS)
-        {
-            "unrecorded"
-        } else {
-            "lost-owner"
-        };
-        Ok(Unowned {
-            key: r.get(0)?,
-            created: r.get(1)?,
-            asserted_by,
-            why: why.to_string(),
-        })
-    })?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(Into::into)
 }
 
 pub fn content_hash(mem: &Memory) -> String {
@@ -77,8 +37,7 @@ const MEMORY_COLUMNS: &str = "id, key, title, body, tags, source, created, updat
      visits, times_useful, \
      (SELECT COALESCE(MAX(n), 0) + 1 FROM memory_version \
        WHERE type = 'memory' AND key = memory.key) AS version, \
-     asserted_by, origin, audience, edited_by, \
-     (SELECT name FROM pen WHERE pen.id = memory.owner) AS owner, \
+     asserted_by, origin, edited_by, \
      keep_until, from_record";
 
 fn row_to_memory(r: &rusqlite::Row<'_>) -> rusqlite::Result<Memory> {
@@ -97,11 +56,9 @@ fn row_to_memory(r: &rusqlite::Row<'_>) -> rusqlite::Result<Memory> {
         version: Some(r.get(10)?),
         asserted_by: r.get(11)?,
         origin: r.get(12)?,
-        audience: r.get(13)?,
-        edited_by: r.get(14)?,
-        owner: r.get(15)?,
-        keep_until: r.get(16)?,
-        from_record: r.get(17)?,
+        edited_by: r.get(13)?,
+        keep_until: r.get(14)?,
+        from_record: r.get(15)?,
     })
 }
 

@@ -8,13 +8,9 @@ use crate::embed::Embedder;
 use crate::error::{Error, Result};
 use crate::index;
 use crate::names::Pen;
-use crate::store::audience::Reader;
 use crate::store::{clock, config};
 
-use super::{
-    CLAIM_HOLD_SECS, COLUMNS, Item, age_of, audience_visible, recover_stale, row_to_item,
-    sweep_expired,
-};
+use super::{CLAIM_HOLD_SECS, COLUMNS, Item, age_of, recover_stale, row_to_item, sweep_expired};
 
 pub const DEFAULT_GROUP_LIMIT: usize = 8;
 pub const MAX_GROUP_LIMIT: usize = 50;
@@ -136,52 +132,36 @@ pub struct GroupPull {
     pub semantic_error: Option<String>,
 }
 
-fn recovery_counts(conn: &Connection, reader: &Reader, now: &str) -> Result<(i64, i64)> {
+fn recovery_counts(conn: &Connection, now: &str) -> Result<(i64, i64)> {
     let threshold: String = conn.query_row(
         "SELECT datetime(?1, ?2)",
         params![now, format!("-{CLAIM_HOLD_SECS} seconds")],
         |r| r.get(0),
     )?;
-    let stale_rows: Vec<(String, Option<String>)> = {
-        let mut stmt = conn.prepare(
-            "SELECT pen, audience FROM short_term
-              WHERE status = 'grouped'
-                AND kind = 'remember'
-                AND filed_key IS NULL
-                AND claimed_at IS NOT NULL
-                AND claimed_at <= ?1",
-        )?;
-        let rows = stmt.query_map(params![threshold], |r| {
-            Ok((r.get(0)?, r.get::<_, Option<String>>(1)?))
-        })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    let stale_claims = stale_rows
-        .into_iter()
-        .filter(|(pen, aud)| audience_visible(reader, pen, aud.as_deref()))
-        .count() as i64;
-    let expired_rows: Vec<(String, Option<String>)> = {
-        let mut stmt = conn.prepare(
-            "SELECT pen, audience FROM short_term
-              WHERE kind = 'remember'
-                AND status IN ('pending', 'grouped')
-                AND expiration IS NOT NULL
-                AND expiration <= ?1",
-        )?;
-        let rows = stmt.query_map(params![now], |r| {
-            Ok((r.get(0)?, r.get::<_, Option<String>>(1)?))
-        })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    let expired = expired_rows
-        .into_iter()
-        .filter(|(pen, aud)| audience_visible(reader, pen, aud.as_deref()))
-        .count() as i64;
+    let stale_claims: i64 = conn.query_row(
+        "SELECT count(*) FROM short_term
+          WHERE status = 'grouped'
+            AND kind = 'remember'
+            AND filed_key IS NULL
+            AND claimed_at IS NOT NULL
+            AND claimed_at <= ?1",
+        params![threshold],
+        |r| r.get(0),
+    )?;
+    let expired: i64 = conn.query_row(
+        "SELECT count(*) FROM short_term
+          WHERE kind = 'remember'
+            AND status IN ('pending', 'grouped')
+            AND expiration IS NOT NULL
+            AND expiration <= ?1",
+        params![now],
+        |r| r.get(0),
+    )?;
     Ok((stale_claims, expired))
 }
 
-fn seed_hold_secs(conn: &Connection, reader: &Reader) -> Result<i64> {
-    let Some(item) = config::get(conn, reader, HOLD_CONFIG_KEY)? else {
+fn seed_hold_secs(conn: &Connection) -> Result<i64> {
+    let Some(item) = config::get(conn, HOLD_CONFIG_KEY)? else {
         return Ok(DEFAULT_HOLD_SECS);
     };
     let secs = item.value.trim().parse::<i64>().map_err(|_| {
@@ -205,37 +185,26 @@ fn compact_stamp(now: &str) -> String {
 pub fn group_peek(
     conn: &Connection,
     embedder: Option<&dyn Embedder>,
-    reader: &Reader,
     limit: usize,
     max_distance: Option<f32>,
 ) -> Result<GroupPull> {
-    select_group(conn, embedder, None, reader, None, limit, max_distance)
+    select_group(conn, embedder, None, None, limit, max_distance)
 }
 
 pub fn group_pull(
     conn: &Connection,
     embedder: Option<&dyn Embedder>,
-    reader: &Reader,
     caller: &Pen,
     limit: usize,
     max_distance: Option<f32>,
 ) -> Result<GroupPull> {
-    select_group(
-        conn,
-        embedder,
-        None,
-        reader,
-        Some(caller),
-        limit,
-        max_distance,
-    )
+    select_group(conn, embedder, None, Some(caller), limit, max_distance)
 }
 
 pub(crate) fn group_pull_with(
     conn: &Connection,
     embedder: Option<&dyn Embedder>,
     embedder_error: Option<&str>,
-    reader: &Reader,
     caller: &Pen,
     limit: usize,
     max_distance: Option<f32>,
@@ -244,7 +213,6 @@ pub(crate) fn group_pull_with(
         conn,
         embedder,
         embedder_error,
-        reader,
         Some(caller),
         limit,
         max_distance,
@@ -255,7 +223,6 @@ fn select_group(
     conn: &Connection,
     embedder: Option<&dyn Embedder>,
     embedder_error: Option<&str>,
-    reader: &Reader,
     caller: Option<&Pen>,
     limit: usize,
     max_distance: Option<f32>,
@@ -275,11 +242,11 @@ fn select_group(
         sweep_expired(&tx, &now)?;
     }
     let (stale_claims, expired) = if caller.is_none() {
-        recovery_counts(&tx, reader, &now)?
+        recovery_counts(&tx, &now)?
     } else {
         (0, 0)
     };
-    let hold = seed_hold_secs(&tx, reader)?;
+    let hold = seed_hold_secs(&tx)?;
     let offset = format!("-{hold} seconds");
     let cutoff: String = tx.query_row("SELECT datetime(?1, ?2)", params![now, offset], |r| {
         r.get(0)
@@ -298,10 +265,7 @@ fn select_group(
         let rows = stmt.query_map(params![now, cutoff], row_to_item)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    let Some(seed) = candidates
-        .into_iter()
-        .find(|item| audience_visible(reader, &item.pen, item.audience.as_deref()))
-    else {
+    let Some(seed) = candidates.into_iter().next() else {
         tx.commit()?;
         return Ok(GroupPull {
             group_id: None,
@@ -328,7 +292,6 @@ fn select_group(
     };
     let eligible: HashMap<i64, Item> = eligible_rows
         .into_iter()
-        .filter(|item| audience_visible(reader, &item.pen, item.audience.as_deref()))
         .map(|item| (item.id, item))
         .collect();
     let mut lexical_error = None;
@@ -528,7 +491,7 @@ fn select_group(
     })
 }
 
-pub fn group(conn: &Connection, reader: &Reader, group_id: &str) -> Result<Vec<Item>> {
+pub fn group(conn: &Connection, group_id: &str) -> Result<Vec<Item>> {
     let group_id = group_id.trim();
     if group_id.is_empty() {
         return Err(Error::Invalid("`group_id` is required".to_string()));
@@ -546,9 +509,6 @@ pub fn group(conn: &Connection, reader: &Reader, group_id: &str) -> Result<Vec<I
     };
     let mut out = Vec::new();
     for mut item in rows {
-        if !audience_visible(reader, &item.pen, item.audience.as_deref()) {
-            continue;
-        }
         item.age_s = age_of(conn, &now, &item.created)?;
         out.push(item);
     }

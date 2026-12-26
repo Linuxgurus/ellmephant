@@ -3,7 +3,6 @@ mod common;
 use common::temp_store;
 use ellmephant::db;
 use ellmephant::names::{Key, Pen};
-use ellmephant::store::audience::Reader;
 use ellmephant::store::consistency::state_vs_record;
 use ellmephant::store::{self, Memory, Patch};
 
@@ -45,7 +44,7 @@ fn state_vs_record_shows_current_text_beside_its_versions() {
     )
     .unwrap();
 
-    let view = state_vs_record(&conn, &Reader::everything(), &key, 5).unwrap();
+    let view = state_vs_record(&conn, &key, 5).unwrap();
     assert_eq!(view.current.body, "new claim");
     assert_eq!(view.current.last_written_by.as_deref(), Some("cline"));
     assert_eq!(view.versions.len(), 1);

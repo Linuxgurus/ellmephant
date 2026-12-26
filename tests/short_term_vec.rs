@@ -4,8 +4,7 @@ use ellmephant::config::Paths;
 use ellmephant::db;
 use ellmephant::embed::{Embedder, HashEmbedder};
 use ellmephant::error::{Error, Result};
-use ellmephant::names::{Key, Pen};
-use ellmephant::store::audience::Reader;
+use ellmephant::names::Key;
 use ellmephant::store::short_term_vec::{self, DEFAULT_LIMIT};
 use ellmephant::store::{self, Memory, encode, stats};
 use rusqlite::{Connection, params};
@@ -23,14 +22,14 @@ fn insert(
     conn: &Connection,
     information: &str,
     pen: &str,
-    audience: Option<&str>,
+    _audience: Option<&str>,
     expiration: Option<&str>,
     created: Option<&str>,
 ) -> i64 {
     conn.execute(
-        "INSERT INTO short_term (information, pen, audience, expiration, created) \
-         VALUES (?1, ?2, ?3, ?4, coalesce(?5, datetime('now')))",
-        params![information, pen, audience, expiration, created],
+        "INSERT INTO short_term (information, pen, expiration, created) \
+         VALUES (?1, ?2, ?3, coalesce(?4, datetime('now')))",
+        params![information, pen, expiration, created],
     )
     .expect("insert short_term");
     conn.last_insert_rowid()
@@ -125,11 +124,8 @@ fn semantic_returns_the_encoded_item_not_the_unencoded_one() {
         None,
     );
     assert!(short_term_vec::encode_one(&conn, &embedder, encoded).unwrap());
-
-    let reader = Reader::pen(&Pen::new("stet").unwrap());
     let items =
-        short_term_vec::short_term_semantic(&conn, &embedder, "gateway", DEFAULT_LIMIT, &reader)
-            .unwrap();
+        short_term_vec::short_term_semantic(&conn, &embedder, "gateway", DEFAULT_LIMIT).unwrap();
 
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].id, encoded);
@@ -180,10 +176,8 @@ fn semantic_excludes_expired_filed_and_wrong_pen_rows() {
         [filed],
     )
     .unwrap();
-
-    let stet = Reader::pen(&Pen::new("stet").unwrap());
     let ids: Vec<i64> =
-        short_term_vec::short_term_semantic(&conn, &embedder, "gateway", DEFAULT_LIMIT, &stet)
+        short_term_vec::short_term_semantic(&conn, &embedder, "gateway", DEFAULT_LIMIT)
             .unwrap()
             .into_iter()
             .map(|item| item.id)
@@ -192,19 +186,14 @@ fn semantic_excludes_expired_filed_and_wrong_pen_rows() {
     assert!(ids.contains(&private));
     assert!(!ids.contains(&expired));
     assert!(!ids.contains(&filed));
-
-    let james = Reader::pen(&Pen::new("james").unwrap());
     let ids: Vec<i64> =
-        short_term_vec::short_term_semantic(&conn, &embedder, "gateway", DEFAULT_LIMIT, &james)
+        short_term_vec::short_term_semantic(&conn, &embedder, "gateway", DEFAULT_LIMIT)
             .unwrap()
             .into_iter()
             .map(|item| item.id)
             .collect();
-    assert_eq!(
-        ids,
-        vec![live],
-        "public is visible; NULL audience stays with its pen"
-    );
+    assert!(ids.contains(&live));
+    assert!(ids.contains(&private));
 }
 
 #[test]
@@ -222,10 +211,8 @@ fn semantic_default_limit_is_ten() {
         );
         assert!(short_term_vec::encode_one(&conn, &embedder, id).unwrap());
     }
-    let reader = Reader::pen(&Pen::new("stet").unwrap());
     let items =
-        short_term_vec::short_term_semantic(&conn, &embedder, "gateway", DEFAULT_LIMIT, &reader)
-            .unwrap();
+        short_term_vec::short_term_semantic(&conn, &embedder, "gateway", DEFAULT_LIMIT).unwrap();
     assert_eq!(items.len(), 10);
     assert!(items.iter().all(|i| i.provisional));
 }
@@ -234,9 +221,8 @@ fn semantic_default_limit_is_ten() {
 fn counts_reports_the_backlog_and_oldest_age_and_ignores_expired_rows() {
     let (_dir, conn) = store();
     let embedder = HashEmbedder::new(DIM);
-    let reader = Reader::everything();
 
-    let empty = stats::compute(&conn, &reader).unwrap();
+    let empty = stats::compute(&conn).unwrap();
     assert_eq!(empty.short_term_pending, 0);
     assert_eq!(empty.short_term_oldest_unencoded_age_s, None);
 
@@ -260,7 +246,7 @@ fn counts_reports_the_backlog_and_oldest_age_and_ignores_expired_rows() {
         counts.oldest_s.is_some_and(|age| age >= 9),
         "the pending row has an age"
     );
-    let s = stats::compute(&conn, &reader).unwrap();
+    let s = stats::compute(&conn).unwrap();
     assert_eq!(s.short_term_pending, 1);
     assert_eq!(s.short_term_oldest_unencoded_age_s, counts.oldest_s);
     assert!(encoded_at(&conn, expired).is_none());
@@ -270,7 +256,7 @@ fn counts_reports_the_backlog_and_oldest_age_and_ignores_expired_rows() {
     let counts = short_term_vec::counts(&conn).unwrap();
     assert_eq!(counts.pending, 0, "encoded and expired rows are not owed");
     assert_eq!(counts.oldest_s, None);
-    let s = stats::compute(&conn, &reader).unwrap();
+    let s = stats::compute(&conn).unwrap();
     assert_eq!(s.short_term_pending, 0);
     assert_eq!(s.short_term_oldest_unencoded_age_s, None);
 }
@@ -364,11 +350,8 @@ fn semantic_finds_a_candidate_past_4096_vectors() {
         "an unbounded k pages through <=4096 candidate batches"
     );
     assert!(all.iter().any(|(id, _)| *id == target));
-
-    let reader = Reader::pen(&Pen::new("stet").unwrap());
     let items =
-        short_term_vec::short_term_semantic_with_vector(&conn, &query, DEFAULT_LIMIT, &reader)
-            .unwrap();
+        short_term_vec::short_term_semantic_with_vector(&conn, &query, DEFAULT_LIMIT).unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].id, target);
     assert!(items[0].provisional);
@@ -383,13 +366,13 @@ fn short_term_encoding_does_not_overload_the_memory_queue() {
     let id = info_id(&conn);
     assert!(short_term_vec::encode_one(&conn, &embedder, id).unwrap());
 
-    let s = stats::compute(&conn, &Reader::everything()).unwrap();
+    let s = stats::compute(&conn).unwrap();
     assert_eq!(s.encode_pending, 1);
     assert_eq!(s.short_term_pending, 0);
     assert_eq!(s.short_term_oldest_unencoded_age_s, None);
 
     assert_eq!(encode::drain(&conn, &embedder, 10).unwrap(), 1);
-    let s = stats::compute(&conn, &Reader::everything()).unwrap();
+    let s = stats::compute(&conn).unwrap();
     assert_eq!(s.encode_pending, 0);
     assert_eq!(s.encode_oldest_s, None);
 }
@@ -416,18 +399,9 @@ fn semantic_search_writes_no_visits_or_audit() {
         None,
     );
     assert!(short_term_vec::encode_one(&conn, &embedder, id).unwrap());
-    let infos_before: i64 = conn
-        .query_row("SELECT count(*) FROM private_read", [], |r| r.get(0))
-        .unwrap();
-    let reader = Reader::pen(&Pen::new("stet").unwrap());
     let items =
-        short_term_vec::short_term_semantic(&conn, &embedder, "gateway", DEFAULT_LIMIT, &reader)
-            .unwrap();
+        short_term_vec::short_term_semantic(&conn, &embedder, "gateway", DEFAULT_LIMIT).unwrap();
     assert_eq!(items.len(), 1);
-    let infos_after: i64 = conn
-        .query_row("SELECT count(*) FROM private_read", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(infos_before, infos_after);
     let visits: i64 = conn
         .query_row("SELECT coalesce(sum(visits), 0) FROM memory", [], |r| {
             r.get(0)

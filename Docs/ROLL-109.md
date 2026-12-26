@@ -1,4 +1,4 @@
-# Rolling the pen/owner set onto the live store (v20 → v26; sudo later removed in #444)
+# Rolling the pen/owner set onto the live store (v20 → v26; sudo removed in #444; ownership/visibility removed in #485)
 
 Written after doing every step once on a copy. The numbers are from that rehearsal, not from hope.
 Historical note: the sudo/lend model and declared external IDs were removed by #444 in schema v66;

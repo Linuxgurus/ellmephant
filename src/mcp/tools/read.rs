@@ -1,4 +1,4 @@
-use crate::mcp::context::{pen_name, reader_of};
+use crate::mcp::context::pen_name;
 use crate::mcp::*;
 use crate::search::Query;
 use crate::store::{self};
@@ -12,34 +12,6 @@ const GET_BATCH_LIMIT: usize = 50;
 #[tool_router(router = read_tool_router, vis = "pub(crate)")]
 impl MemoryServer {
     #[tool(
-        name = "memory_unowned",
-        description = "List the LOST-OWNER anomalies (rows whose `owner IS NULL`), newest first, with why each is ownerless: `unrecorded` (no currently existing pen is named as author) or `lost-owner` (an author is named but the row lost its owner). A deliberate commons row is not listed: it is owned by the `commons` sentinel and is deliberately writable by every pen. These rows are anomalies and are not writable by any pen until CLAIMED: adopt one to give it an owner. Use it after `memory_stats` says how many; a count without a list gets quoted and never acted on. ★ The reply states `scope_info` (`over the N rows you can see`); an empty list is only about your scope.",
-        annotations(
-            title = "Rows nobody owns",
-            read_only_hint = true,
-            idempotent_hint = true,
-            open_world_hint = false
-        )
-    )]
-    async fn memory_unowned(
-        &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
-        Parameters(p): Parameters<UnownedParams>,
-    ) -> std::result::Result<String, String> {
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
-        let limit = p.limit.unwrap_or(50).clamp(1, 500);
-        let (rows, scope_info) = self
-            .with_read("memory_unowned", reader, move |s| {
-                Ok((s.unowned(limit)?, s.scope_info()?))
-            })
-            .await?;
-        Ok(json_ok(serde_json::json!({
-            "scope_info": scope_info,
-            "rows": rows,
-        })))
-    }
-
-    #[tool(
         name = "semantic_search",
         description = SEMANTIC_SEARCH_DESCRIPTION,
         annotations(
@@ -52,19 +24,15 @@ impl MemoryServer {
     )]
     async fn semantic_search(
         &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<SemanticSearchParams>,
     ) -> std::result::Result<String, String> {
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
-        self.run_semantic(p, reader)
-            .await
-            .map_err(|e| e.to_string())
+        self.run_semantic(p).await.map_err(|e| e.to_string())
     }
 
     pub(crate) async fn run_semantic(
         &self,
         p: SemanticSearchParams,
-        reader: crate::store::audience::Reader,
     ) -> crate::error::Result<String> {
         let query = p.query.unwrap_or_default();
         if query.trim().is_empty() {
@@ -76,9 +44,7 @@ impl MemoryServer {
         if p.deleted.unwrap_or(false) {
             let md = p.max_distance;
             let hits = self
-                .with_read("semantic_search", reader.clone(), move |s| {
-                    s.search_deleted(&query, k, md)
-                })
+                .with_read("semantic_search", move |s| s.search_deleted(&query, k, md))
                 .await?;
             let hits: Vec<serde_json::Value> = hits
                 .into_iter()
@@ -106,7 +72,7 @@ impl MemoryServer {
         let qtext = query.clone();
         let started = std::time::Instant::now();
         let bundle = self
-            .with_read("semantic_search", reader, move |s| {
+            .with_read("semantic_search", move |s| {
                 let q = Query {
                     text: Some(qtext.clone()),
                     k,
@@ -141,25 +107,20 @@ impl MemoryServer {
     )]
     async fn memory_search(
         &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<SearchParams>,
     ) -> std::result::Result<String, String> {
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
-        self.run_search(p, reader).await.map_err(|e| e.to_string())
+        self.run_search(p).await.map_err(|e| e.to_string())
     }
 
-    pub(crate) async fn run_search(
-        &self,
-        mut p: SearchParams,
-        reader: crate::store::audience::Reader,
-    ) -> crate::error::Result<String> {
+    pub(crate) async fn run_search(&self, mut p: SearchParams) -> crate::error::Result<String> {
         let fields = Fields::selection(std::mem::take(&mut p.fields));
         let wants_usage = fields.wants_usage();
         let log_query = p.query.clone();
         let expand = p.expand.unwrap_or(0);
         let started = std::time::Instant::now();
         let (bundle, short_term) = self
-            .with_read("memory_search", reader.clone(), move |s| {
+            .with_read("memory_search", move |s| {
                 let k = p.k.unwrap_or_else(|| s.default_k());
                 let q = query_from(p, k, s.default_max_distance(), wants_usage);
                 s.search_with_short_term(&q)
@@ -194,21 +155,16 @@ impl MemoryServer {
     )]
     async fn reminisce(
         &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<ReminisceParams>,
     ) -> std::result::Result<String, String> {
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
-        let reply = self
-            .run_reminisce(p, reader)
-            .await
-            .map_err(|e| e.to_string())?;
+        let reply = self.run_reminisce(p).await.map_err(|e| e.to_string())?;
         serde_json::to_string(&reply).map_err(|e| e.to_string())
     }
 
     pub(crate) async fn run_reminisce(
         &self,
         p: ReminisceParams,
-        reader: crate::store::audience::Reader,
     ) -> crate::error::Result<crate::store::reminisce::Reply> {
         let query = p.query.trim().to_string();
         if query.is_empty() {
@@ -223,15 +179,13 @@ impl MemoryServer {
             ));
         }
         let k = p.k;
-        self.with_read("reminisce", reader, move |s| {
-            Ok(s.reminisce(&query, limit, k))
-        })
-        .await
+        self.with_read("reminisce", move |s| Ok(s.reminisce(&query, limit, k)))
+            .await
     }
 
     #[tool(
         name = "memory_get",
-        description = "Pull one memory whole by `key` — the only read that returns a body. Pass one key or an array (`key` or `keys`) to read several in request order. Set `audit: true` to return the body without counting a `visit` (default false): hygiene must not make a memory look used. If it shaped your task, `memory_upvote` it. ★ A MISS IS A CLAIM ABOUT THIS READER IN THIS STORE, NOT ABOUT THE KEY, and the reply says which: it names the store, how many rows you can see, the schema version, and whether the writer connection agrees you cannot see it — and if versions exist for the key it says so, so `no such memory` never means `it was never written`. Do not re-write a memory a miss says is absent until you have read that sentence and the one in `memory_history`.",
+        description = "Pull one memory whole by `key` — the only read that returns a body. Pass one key or an array (`key` or `keys`) to read several in request order. Set `audit: true` to return the body without counting a `visit` (default false): hygiene must not make a memory look used. If it shaped your task, `memory_upvote` it. ★ A MISS IS A CLAIM ABOUT THIS STORE, NOT ABOUT THE KEY, and the reply says which: it names the store, how many rows it holds, the schema version, and whether the writer connection agrees it is absent — and if versions exist for the key it says so, so `no such memory` never means `it was never written`. Do not re-write a memory a miss says is absent until you have read that sentence and the one in `memory_history`.",
         annotations(
             title = "Get memory",
             read_only_hint = true,
@@ -242,10 +196,9 @@ impl MemoryServer {
     )]
     async fn memory_get(
         &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<GetParams>,
     ) -> std::result::Result<String, String> {
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let (keys, batch) = match p.key {
             OneOrMany::One(key) => (vec![key], false),
             OneOrMany::Many(keys) => {
@@ -262,12 +215,12 @@ impl MemoryServer {
         };
         if !batch {
             let key = keys.into_iter().next().expect("one key");
-            let v = self.get_one(&key, p.version, p.audit, reader).await?;
+            let v = self.get_one(&key, p.version, p.audit).await?;
             return serde_json::to_string(&v).map_err(|e| e.to_string());
         }
         let mut out = Vec::with_capacity(keys.len());
         for key in keys {
-            match self.get_one(&key, p.version, p.audit, reader.clone()).await {
+            match self.get_one(&key, p.version, p.audit).await {
                 Ok(v) => out.push(v),
                 Err(e) => out.push(serde_json::json!({ "key": key, "error": e })),
             }
@@ -280,13 +233,12 @@ impl MemoryServer {
         key: &str,
         version: Option<i64>,
         audit: bool,
-        reader: crate::store::audience::Reader,
     ) -> std::result::Result<serde_json::Value, String> {
         let lookup_key = crate::names::Key::new(key).map_err(|e| e.to_string())?;
         if let Some(n) = version {
             let lookup = lookup_key.clone();
             let past = self
-                .with_read("memory_get", reader, move |s| s.version(&lookup, n))
+                .with_read("memory_get", move |s| s.version(&lookup, n))
                 .await?
                 .ok_or_else(|| format!("no version {n} for {key}"))?;
             let mut v = serde_json::to_value(&past).map_err(|e| e.to_string())?;
@@ -297,16 +249,9 @@ impl MemoryServer {
             return Ok(v);
         }
         let lookup = lookup_key;
-        let (mut mem, relation) = match self
-            .with_read("memory_get", reader.clone(), move |s| {
-                let mem = s.show(&lookup)?;
-                let relation = s.owner_relation(&mem);
-                Ok((mem, relation))
-            })
-            .await
-        {
+        let mut mem = match self.with_read("memory_get", move |s| s.show(&lookup)).await {
             Ok(found) => found,
-            Err(e) => return Err(self.explain_miss(key, e.to_string(), reader).await),
+            Err(e) => return Err(self.explain_miss(key, e.to_string()).await),
         };
         if !audit && let Some(seen) = self.bump_visit(key) {
             mem.visits = seen;
@@ -315,9 +260,6 @@ impl MemoryServer {
         let mut v = serde_json::to_value(&mem).map_err(|e| e.to_string())?;
         if let Some(obj) = v.as_object_mut() {
             obj.insert("_nudge".to_string(), serde_json::json!(GET_NUDGE));
-            if let Some(walk) = relation {
-                obj.insert("owner_relation".to_string(), serde_json::json!(walk));
-            }
         }
         Ok(v)
     }
@@ -335,18 +277,15 @@ impl MemoryServer {
     )]
     async fn memory_history(
         &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<HistoryParams>,
     ) -> std::result::Result<String, String> {
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let cap = p.limit.unwrap_or(HISTORY_LIMIT as u32) as usize;
         match p.key {
             Some(key) => {
                 let lookup = crate::names::Key::new(&key).map_err(|e| e.to_string())?;
                 let rows = self
-                    .with_read("memory_history", reader.clone(), move |s| {
-                        s.versions(&lookup)
-                    })
+                    .with_read("memory_history", move |s| s.versions(&lookup))
                     .await?;
                 let total = rows.len();
                 tracing::debug!(tool = "memory_history", key = %key, total, "history listed");
@@ -360,9 +299,7 @@ impl MemoryServer {
             None => {
                 let orphans = p.orphans_only;
                 let rows = self
-                    .with_read("memory_history", reader.clone(), move |s| {
-                        s.version_index(orphans)
-                    })
+                    .with_read("memory_history", move |s| s.version_index(orphans))
                     .await?;
                 let total = rows.len();
                 Ok(json_ok(serde_json::json!({
@@ -391,16 +328,13 @@ impl MemoryServer {
         Parameters(p): Parameters<KeysParams>,
     ) -> std::result::Result<String, String> {
         pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let keys = p
             .keys
             .into_vec()
             .into_iter()
             .map(|k| crate::names::Key::new(&k).map_err(|e| e.to_string()))
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        upvote_sweep(self, reader, keys)
-            .await
-            .map_err(|e| e.to_string())
+        upvote_sweep(self, keys).await.map_err(|e| e.to_string())
     }
 
     #[tool(
@@ -416,16 +350,13 @@ impl MemoryServer {
     )]
     async fn memory_backlinks(
         &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<KeyParams>,
     ) -> std::result::Result<String, String> {
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let key = p.key;
         let lookup = crate::names::Key::new(&key).map_err(|e| e.to_string())?;
         let links = self
-            .with_read("memory_backlinks", reader.clone(), move |s| {
-                s.backlinks(&lookup)
-            })
+            .with_read("memory_backlinks", move |s| s.backlinks(&lookup))
             .await?;
         tracing::debug!(tool = "memory_backlinks", key = %key, count = links.len(), "backlinks");
         backlinks_to_wire_json(&links).map_err(|e| e.to_string())
@@ -433,7 +364,7 @@ impl MemoryServer {
 
     #[tool(
         name = "memory_dangling",
-        description = "List every BROKEN `[[…]]` edge as a row: the referrer (`from`), the target that resolves to nothing (`to`), and the kind it was expected in (`to_type`). ★ Read through the caller's own Reader: an edge is only listed when its REFERRER is visible to you, so a private note's broken links are not reported to anyone else. A target that exists but whose audience does not contain the referrer's — a cross-audience edge forbidden by the allusion rule — is neither dangling nor healthy: it is withheld from every ordinary reader and shown to a maintenance reader in `withheld` instead, and `ellmephant repair --apply` removes the forbidden tokens. ★ `memory_stats.dangling` counts DISTINCT MISSING TARGETS, not edges — two bodies pointing at one missing key are `dangling: 1` and TWO rows here, so the count can never tell you which body to repair. Repair by deleting the token, renaming the target, or writing the missing memory; an empty list is the only proof the count is honestly 0. ★ The reply states `scope_info` (`over the N rows you can see`); an empty list means no visible broken edge, never that the store is clean. Detection runs globally and a finding is shown only to a reader who can see its referrer.",
+        description = "List every BROKEN `[[…]]` edge as a row: the referrer (`from`), the target that resolves to nothing (`to`), and the kind it was expected in (`to_type`). ★ `memory_stats.dangling` counts DISTINCT MISSING TARGETS, not edges — two bodies pointing at one missing key are `dangling: 1` and TWO rows here, so the count can never tell you which body to repair. Repair by deleting the token, renaming the target, or writing the missing memory; an empty list is the only proof the count is honestly 0.",
         annotations(
             title = "Dangling links",
             read_only_hint = true,
@@ -444,17 +375,13 @@ impl MemoryServer {
     )]
     async fn memory_dangling(
         &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> std::result::Result<String, String> {
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
-        let audit = self
-            .with_read("memory_dangling", reader, |s| s.dangling())
-            .await?;
+        let audit = self.with_read("memory_dangling", |s| s.dangling()).await?;
         tracing::debug!(
             tool = "memory_dangling",
             edges = audit.dangling.len(),
             targets = audit.targets(),
-            withheld = audit.withheld.as_ref().map(|w| w.len()).unwrap_or_default(),
             "dangling edges"
         );
         crate::wire::links::dangling_to_wire_json(&audit).map_err(|e| e.to_string())
@@ -462,7 +389,7 @@ impl MemoryServer {
 
     #[tool(
         name = "memory_health",
-        description = "One call, five numbers, each carrying its definition: `body_chars`, `log_share` (eight operational-log key prefixes), `dup_pairs` (what `memory_dupes` counts: class `duplicate` only, default cosine distance 0.05 — NOT computed in this call; it is `null` with a `suppressed` line naming `memory_dupes`, the exact finder that returns the pairs), `woven` (one link edge, any direction, with `woven_inbound`/`woven_outbound` beside it) and `cold30` (visible rows older than 30 days that were never read). ★ These numbers are VISIBLE-scoped: they are computed through the caller's own Reader and the response says `scope: \"visible\"`; no store total is reported (shape (a), decided 2026-11-14). `suppressed` names any number that could not be computed — `cold30` is `null`, never `0`, when no visible row is older than 30 days, because `0` would assert 'nothing is cold'; `dup_pairs` is `null`, never `0`, because the finder is budgeted out of this call. Also returns rows, log_chars, dup_pairs_min_distance, cold30_population, tag_distinct, tag_singletons, rows_untagged, edges, edges_per_row and dangling. The shape block reports visible row body distribution (`body_chars_mean`/`body_chars_median`/`body_chars_p90`, `rows_over_2k`/`rows_over_4k`/`rows_over_8k`), versions per row (`versions_per_row_mean`/`versions_per_row_median`), and `outbound_link_pct`; `versions_7d` aggregates consolidator decision records from the last seven days (`rewritten`, `grown`, `split`, `merged`, `rebalanced`, `created`, `discarded`, before/after size medians and p90) with no keys or text. `scope_info` states the scope in words (`over the N rows you can see`); these numbers describe that view, never the whole store. Read-only, no args, no writes.",
+        description = "One call, five numbers, each carrying its definition: `body_chars`, `log_share` (eight operational-log key prefixes), `dup_pairs` (what `memory_dupes` counts: class `duplicate` only, default cosine distance 0.05 — NOT computed in this call; it is `null` with a `suppressed` line naming `memory_dupes`, the exact finder that returns the pairs), `woven` (one link edge, any direction, with `woven_inbound`/`woven_outbound` beside it) and `cold30` (rows older than 30 days that were never read). ★ `suppressed` names any number that could not be computed — `cold30` is `null`, never `0`, when no row is older than 30 days, because `0` would assert 'nothing is cold'; `dup_pairs` is `null`, never `0`, because the finder is budgeted out of this call. Also returns rows, log_chars, dup_pairs_min_distance, cold30_population, tag_distinct, tag_singletons, rows_untagged, edges, edges_per_row and dangling. The shape block reports row body distribution (`body_chars_mean`/`body_chars_median`/`body_chars_p90`, `rows_over_2k`/`rows_over_4k`/`rows_over_8k`), versions per row (`versions_per_row_mean`/`versions_per_row_median`), and `outbound_link_pct`; `versions_7d` aggregates consolidator decision records from the last seven days (`rewritten`, `grown`, `split`, `merged`, `rebalanced`, `created`, `discarded`, before/after size medians and p90) with no keys or text. Read-only, no args, no writes.",
         annotations(
             title = "Memory health (five numbers)",
             read_only_hint = true,
@@ -473,12 +400,9 @@ impl MemoryServer {
     )]
     async fn memory_health(
         &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> std::result::Result<String, String> {
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
-        let health = self
-            .with_read("memory_health", reader, |s| s.health())
-            .await?;
+        let health = self.with_read("memory_health", |s| s.health()).await?;
         tracing::info!(
             tool = "memory_health",
             rows = health.rows,
@@ -493,7 +417,7 @@ impl MemoryServer {
 
     #[tool(
         name = "memory_stats",
-        description = "Read-only digest of the whole store — counts, size, tag/link shape, top tags, usage (`visits`/`times_useful`), top useful, **top cited** (`top_cited`: the top 10 visible keys by inbound `[[links]]` from visible referrers, with `cited_total` inbound count, `cited_tail` below the cut, `cited_unresolved` edges whose target is missing/expired/hidden, and `cited_distribution` buckets `zero`/`one`/`two_to_five`/`six_plus`; `top_cited` sums + `cited_tail` = `cited_total`, and `cited_total` + `cited_unresolved` = `edges`, and each `top_cited` count agrees with `memory_backlinks`), age, and the ENCODE QUEUE (`encode_pending` documents still owing a vector, `encode_failed` those the encoder gave up on, `encode_oldest_s` how long the oldest has waited; `short_term_pending` unencoded short-term rows that are not expired, `short_term_oldest_unencoded_age_s` how long the oldest such row has waited, `null` when none are pending). A non-empty `encode_pending` is normal — a write schedules its document and returns; a growing `encode_oldest_s` means the worker is not keeping up. ★ Reader-scoped counts are VISIBLE-scoped; `scope` carries `{reader, sees_all}` over the N rows you can see, and a paired `*_total` field appears only when the store-wide total differs (never hidden content). Store-wide fields (`db_bytes`, `schema`, `encode_pending`, `encode_failed`, `encode_oldest_s`, `short_term_pending`, `short_term_oldest_unencoded_age_s`) stay single-valued. ★ `dangling` is a count of DISTINCT MISSING TARGETS, not edges: `memory_dangling` is the finder that names each broken edge. ★ `linked`/`orphans` follow the edge table PLUS target visibility: an edge to a MISSING key still counts (the row is linked; the target is counted in `dangling`), an edge to a hidden or expired target does NOT (the row is an orphan). `memory_health.woven` is the narrower count (both ends visible, memory link kind only), so linked >= woven and `linked_not_woven` is the difference (its keys in `linked_not_woven_keys`; `linked_not_woven_total` when a total differs) — read `linked_definition`/`orphans_definition` in the reply (soma/ellmephant#372).",
+        description = "Read-only digest of the whole store — counts, size, tag/link shape, top tags, usage (`visits`/`times_useful`), top useful, **top cited** (`top_cited`: the top 10 keys by inbound `[[links]]`, with `cited_total` inbound count, `cited_tail` below the cut, `cited_unresolved` edges whose target is missing or expired, and `cited_distribution` buckets `zero`/`one`/`two_to_five`/`six_plus`; `top_cited` sums + `cited_tail` = `cited_total`, and `cited_total` + `cited_unresolved` = `edges`, and each `top_cited` count agrees with `memory_backlinks`), age, and the ENCODE QUEUE (`encode_pending` documents still owing a vector, `encode_failed` those the encoder gave up on, `encode_oldest_s` how long the oldest has waited; `short_term_pending` unencoded short-term rows that are not expired, `short_term_oldest_unencoded_age_s` how long the oldest such row has waited, `null` when none are pending). A non-empty `encode_pending` is normal — a write schedules its document and returns; a growing `encode_oldest_s` means the worker is not keeping up. ★ `dangling` is a count of DISTINCT MISSING TARGETS, not edges: `memory_dangling` is the finder that names each broken edge. ★ `linked`/`orphans` follow the edge table PLUS the target deadline: an edge to a MISSING key still counts (the row is linked; the target is counted in `dangling`), an edge to an expired target does NOT (the row is an orphan). `memory_health.woven` is the narrower count (both ends live, memory link kind only), so linked >= woven and `linked_not_woven` is the difference (its keys in `linked_not_woven_keys`) — read `linked_definition`/`orphans_definition` in the reply (soma/ellmephant#372).",
         annotations(
             title = "Store stats",
             read_only_hint = true,
@@ -504,13 +428,12 @@ impl MemoryServer {
     )]
     async fn memory_stats(
         &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<StatsParams>,
     ) -> std::result::Result<String, String> {
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let with_tags = p.tags.unwrap_or(false);
         let stats = self
-            .with_read("memory_stats", reader.clone(), move |s| s.stats(with_tags))
+            .with_read("memory_stats", move |s| s.stats(with_tags))
             .await?;
         tracing::info!(tool = "memory_stats", memories = stats.memories, "stats");
         serde_json::to_string(&stats).map_err(|e| e.to_string())
@@ -518,7 +441,7 @@ impl MemoryServer {
 
     #[tool(
         name = "memory_garbage",
-        description = "Rank the rows most likely to be garbage — a REVIEW QUEUE, never a delete list. Read-only, no encoder, one query; its counters are correlated subqueries per row, so this is a sweep-time call, not a hot-path one. ★ The score (0-100) is additive and fully decomposed beside every row (`components`: age, silence, unlinked, isolated, unmaintained, untagged, optional text), so the ranking can be argued with rather than trusted. Signals come from the tables only: upvotes, distinct inbound/outbound links, version snapshots, tags. Hard exclusions (never returned unless `include_protected`): 5+ votes or 3+ inbound links. Defaults: `min_score` 60, `age_min_days` 21, 0.3 points/day after the floor, `max_votes` 0, `max_in_links` 0. `visits` is returned as evidence and NEVER scored — it counts automation, not interest. `likely_verb` is a proposal (`read` is a complete answer); this call changes nothing. VISIBLE-scoped: `scope: \"visible\"`, `scope_info` states `over the N rows you can see`, and the reply states the true `total` before `limit`; an empty list means no visible nomination, never that the store is clean.",
+        description = "Rank the rows most likely to be garbage — a REVIEW QUEUE, never a delete list. Read-only, no encoder, one query; its counters are correlated subqueries per row, so this is a sweep-time call, not a hot-path one. ★ The score (0-100) is additive and fully decomposed beside every row (`components`: age, silence, unlinked, isolated, unmaintained, untagged, optional text), so the ranking can be argued with rather than trusted. Signals come from the tables only: upvotes, distinct inbound/outbound links, version snapshots, tags. Hard exclusions (never returned unless `include_protected`): 5+ votes or 3+ inbound links. Defaults: `min_score` 60, `age_min_days` 21, 0.3 points/day after the floor, `max_votes` 0, `max_in_links` 0. `visits` is returned as evidence and NEVER scored — it counts automation, not interest. `likely_verb` is a proposal (`read` is a complete answer); this call changes nothing. The reply states the true `total` before `limit`; an empty list means no nomination, never that the store is clean.",
         annotations(
             title = "Likely garbage (ranked)",
             read_only_hint = true,
@@ -529,13 +452,12 @@ impl MemoryServer {
     )]
     async fn memory_garbage(
         &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<GarbageParams>,
     ) -> std::result::Result<String, String> {
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let args = p.args();
         let report = self
-            .with_read("memory_garbage", reader, move |s| s.garbage(&args))
+            .with_read("memory_garbage", move |s| s.garbage(&args))
             .await?;
         tracing::debug!(
             tool = "memory_garbage",
@@ -559,17 +481,14 @@ impl MemoryServer {
     )]
     async fn memory_dupes(
         &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<DupesParams>,
     ) -> std::result::Result<String, String> {
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let max_distance = p.max_distance.unwrap_or(store::dupes::DEFAULT_MAX_DISTANCE);
         let limit = p.limit.unwrap_or(DUPES_LIMIT);
         if p.plan.unwrap_or(false) {
-            let (plan, scope) = self
-                .with_read("memory_dupes", reader.clone(), move |s| {
-                    Ok((s.dupes_plan(max_distance, limit)?, s.scope_info()?))
-                })
+            let plan = self
+                .with_read("memory_dupes", move |s| s.dupes_plan(max_distance, limit))
                 .await?;
             tracing::info!(
                 tool = "memory_dupes",
@@ -579,13 +498,10 @@ impl MemoryServer {
                 max_distance,
                 "dupes plan"
             );
-            return crate::wire::dupes::plan_to_wire_json_scoped(&plan, Some(&scope))
-                .map_err(|e| e.to_string());
+            return crate::wire::dupes::plan_to_wire_json(&plan).map_err(|e| e.to_string());
         }
-        let (pairs, scope) = self
-            .with_read("memory_dupes", reader.clone(), move |s| {
-                Ok((s.dupes(max_distance, limit)?, s.scope_info()?))
-            })
+        let pairs = self
+            .with_read("memory_dupes", move |s| s.dupes(max_distance, limit))
             .await?;
         tracing::info!(
             tool = "memory_dupes",
@@ -593,12 +509,12 @@ impl MemoryServer {
             max_distance,
             "dupes"
         );
-        crate::wire::dupes::to_wire_json_scoped(&pairs, Some(&scope)).map_err(|e| e.to_string())
+        crate::wire::dupes::to_wire_json(&pairs).map_err(|e| e.to_string())
     }
 
     #[tool(
         name = "memory_tag_collisions",
-        description = "Audit visible tags for mechanical collisions: groups whose tags differ only by case, singular/plural (`s`/`es`/`ies`), or edit distance <= 1, with counts and row keys. Pure string work, no judgements and no semantic synonyms. Known false friends are reported separately in `excluded` (`todo`/`todos`); double-tagging — a row carrying BOTH tags of a pair — is reported as its own `double_tagged` class, never hidden by a merge. Read-only, VISIBLE-scoped through the caller's Reader; detection runs globally and a collision involving a row you cannot see is absent, never redacted. `scope_info` states `over the N rows you can see`.",
+        description = "Audit tags for mechanical collisions: groups whose tags differ only by case, singular/plural (`s`/`es`/`ies`), or edit distance <= 1, with counts and row keys. Pure string work, no judgements and no semantic synonyms. Known false friends are reported separately in `excluded` (`todo`/`todos`); double-tagging — a row carrying BOTH tags of a pair — is reported as its own `double_tagged` class, never hidden by a merge. Read-only.",
         annotations(
             title = "Find tag collisions",
             read_only_hint = true,
@@ -609,12 +525,11 @@ impl MemoryServer {
     )]
     async fn memory_tag_collisions(
         &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(_): Parameters<ListParams>,
     ) -> std::result::Result<String, String> {
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let out = self
-            .with_read("memory_tag_collisions", reader, move |s| s.tag_collisions())
+            .with_read("memory_tag_collisions", move |s| s.tag_collisions())
             .await?;
         tracing::info!(
             tool = "memory_tag_collisions",

@@ -130,12 +130,11 @@ impl MemoryServer {
         Parameters(p): Parameters<HistorySearchParams>,
     ) -> std::result::Result<String, String> {
         pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        let reader = crate::mcp::context::reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let limit = p.k.unwrap_or(10).clamp(1, 200);
         let query = p.query.clone();
-        let (hits, scope_info) = self
-            .with_read("memory_history_search", reader, move |s| {
-                Ok((s.history_search(&query, limit)?, s.scope_info()?))
+        let hits = self
+            .with_read("memory_history_search", move |s| {
+                s.history_search(&query, limit)
             })
             .await?;
         let rows: Vec<serde_json::Value> = hits
@@ -151,15 +150,12 @@ impl MemoryServer {
                 })
             })
             .collect();
-        Ok(json_ok(serde_json::json!({
-            "scope_info": scope_info,
-            "hits": rows,
-        })))
+        Ok(json_ok(serde_json::json!({ "hits": rows })))
     }
 
     #[tool(
         name = "memory_history_erase",
-        description = "Erase HISTORY — the versions a delete keeps. This is the store's only act that destroys text: `memory_delete` snapshots the row and keeps its versions, so every deleted key still holds its body in full, and a hygiene sweep reduces ROWS while the BYTES stay. \n\n`orphans: true` erases every key whose memory row is gone (the pile that grows by itself), in one transaction, and reports how many keys and versions went. `key: <slug>` erases one, and only if its row is already gone — a live row's history is the only copy of what it said, so delete first, then erase. `keep: <n>` applies retention: keeps the newest N per key and erases older versions, never below 1; live rows need write authority (owner, ancestor, or allowed audience) and an unheld protected lease is refused per key, reported in `refused`. The configured `history_keep` policy sweeps old versions automatically on open, hourly, and by `ellmephant history prune`, without a pen; `memory_history`/`memory_diff` read that retained window. \n\n`confirm: true` is required: nothing can restore this.",
+        description = "Erase HISTORY — the versions a delete keeps. This is the store's only act that destroys text: `memory_delete` snapshots the row and keeps its versions, so every deleted key still holds its body in full, and a hygiene sweep reduces ROWS while the BYTES stay. \n\n`orphans: true` erases every key whose memory row is gone (the pile that grows by itself), in one transaction, and reports how many keys and versions went. `key: <slug>` erases one, and only if its row is already gone — a live row's history is the only copy of what it said, so delete first, then erase. `keep: <n>` applies retention: keeps the newest N per key and erases older versions, never below 1; an unheld protected lease is refused per key, reported in `refused`. The configured `history_keep` policy sweeps old versions automatically on open, hourly, and by `ellmephant history prune`, without a pen; `memory_history`/`memory_diff` read that retained window. \n\n`confirm: true` is required: nothing can restore this.",
         annotations(
             title = "Erase memory history",
             read_only_hint = false,
@@ -440,46 +436,8 @@ impl MemoryServer {
     }
 
     #[tool(
-        name = "memory_adopt",
-        description = ADOPT_DESCRIPTION,
-        annotations(
-            title = "Adopt memory",
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        )
-    )]
-    async fn memory_adopt(
-        &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
-        Parameters(p): Parameters<AdoptParams>,
-    ) -> std::result::Result<String, String> {
-        let who = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        let pen = who.clone();
-        let key = crate::names::Key::new(&p.key).map_err(|e| e.to_string())?;
-        let force = p.force.unwrap_or(false);
-        let owner = match p.to {
-            Some(name) => crate::names::Pen::new(&name).map_err(|e| e.to_string())?,
-            None => who.clone(),
-        };
-        let adopting = key.clone();
-        let target = owner.clone();
-        self.with_store("memory_adopt", move |s| {
-            crate::ops::memory_adopt(s, &pen, &adopting, Some(&target), force)
-        })
-        .await?;
-        tracing::info!(tool = "memory_adopt", key = %key, actor = %who, owner = %owner, force, "ownership assigned");
-        Ok(json_ok(serde_json::json!({
-            "status": "adopted",
-            "key": key,
-            "owner": owner,
-        })))
-    }
-
-    #[tool(
         name = "memory_tags_merge",
-        description = "Merge one tag into another across the visible rows that carry `from`, tag-only and in ONE transaction: no body/title change, no re-embed, no version snapshot; sets the row's `edited_by` to the proven pen and `updated` now. Defaults to `dry_run: true` and returns the rows it would change; pass `dry_run: false` to apply. Every row it may not write is returned in `refused` with the owner named; a row carrying BOTH tags (double-tagging) is refused explicitly so the merge cannot hide that bug; protected rows require their live lease. Known false friends (`todo`/`todos`) are refused outright. Use `memory_tag_collisions` to see candidates first.",
+        description = "Merge one tag into another across the rows that carry `from`, tag-only and in ONE transaction: no body/title change, no re-embed, no version snapshot; sets the row's `edited_by` to the proven pen and `updated` now. Defaults to `dry_run: true` and returns the rows it would change; pass `dry_run: false` to apply. A row carrying BOTH tags (double-tagging) is refused explicitly so the merge cannot hide that bug; protected rows require their live lease. Known false friends (`todo`/`todos`) are refused outright. Use `memory_tag_collisions` to see candidates first.",
         annotations(
             title = "Merge a tag",
             read_only_hint = false,
@@ -519,7 +477,7 @@ impl MemoryServer {
 
     #[tool(
         name = "memory_rename",
-        description = "Rename one memory from `key` to `new_key` in ONE transaction, with NO content change: the row keeps identical title, body, tags, audience and owner; every prose `[[key]]` (never inside code spans) is rewritten to `[[new_key]]` and snapshotted first, link-table edges repointed; versions stay addressed under the OLD key. Refuses if `new_key` already exists (a rename is never a merge). Gate is the same write authority as `memory_delete`: you cannot rename what you could not remove; protected rows need their live lease. Reports bodies rewritten, edges repointed and versions retained.",
+        description = "Rename one memory from `key` to `new_key` in ONE transaction, with NO content change: the row keeps identical title, body and tags; every prose `[[key]]` (never inside code spans) is rewritten to `[[new_key]]` and snapshotted first, link-table edges repointed; versions stay addressed under the OLD key. Refuses if `new_key` already exists (a rename is never a merge). Protected rows need their live lease. Reports bodies rewritten, edges repointed and versions retained.",
         annotations(
             title = "Rename memory",
             read_only_hint = false,

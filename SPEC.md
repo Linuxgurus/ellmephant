@@ -264,20 +264,21 @@ key kind, link target or API. The convention below is the schema; migration 0076
   <state, possibly multi-line; wiki links are ordinary memory links>
 
   ## Fields
-  owner: <comma-separated free-text names>
   start_date: <ISO date>
   end_date: <ISO date>
   ```
 
-  Empty field lines are omitted. `owner` here is the project's free-text responsibility list, **not**
-  a memory's `owner` column (which is one `Pen`) and the two are never mapped together.
-- **Audience and authorship.** Migrated project memories are `public` memories; their `asserted_by`
-  and `edited_by` carry the project's authorship and `created`/`updated` are preserved. Project
-  history rows and vectors from the old kind were erased by the migration; the memory is queued
-  for embedding under the memory projection.
+  Empty field lines are omitted. The old `owner:` line is retired with ownership.
+- **Authorship.** Migrated project memories carry `asserted_by` and `edited_by`, and
+  `created`/`updated` are preserved. Project history rows and vectors from the old kind were erased
+  by the migration; the memory is queued for embedding under the memory projection.
 - **Links.** `[[prj:key]]` is retired. Migration 0076 rewrote prose tokens to `[[<memory key>]]`
   (leaving backticked code spans alone) and converted `memory_link.to_type='project'` and
   `project_link` edges into ordinary memory edges.
+
+Ownership and the private audience tier were removed in schema 0080 (#485): every live memory is
+readable by every connection, writes are gated only by proven pen identity and protected leases,
+and only attribution (`asserted_by`, `edited_by`, `last_written_by`, timestamps, versions) remains.
 
 ## 8. Cross-links (wiki semantics)
 
@@ -476,10 +477,9 @@ SELECT memory_id, distance FROM memory_vec WHERE embedding MATCH ?1 AND k = ?2 O
 - `memory_fold` is the **append-only cross-pen maintenance verb** (#199). `memory_merge` is a patch,
   so it takes the survivor's write authority — which two sibling pens never have over each other.
   A fold appends the source's lines the keeper does not already carry, changes nothing that already
-  exists (title, audience, tags, or any existing line), records `edited_by` and the absorbed key in
+  exists (title, tags, or any existing line), records `edited_by` and the absorbed key in
   `memory_fold`, and **never deletes the source or repoints a link**. It takes
-  the READ gate on both rows (copying is reading) and the keeper's lease if it is PROTECTED, and it
-  **requires a proven pen** — a fold with no actor is a write nobody is named for, which is
+  the keeper's lease if it is PROTECTED, and it **requires a proven pen** — a fold with no actor is a write nobody is named for, which is
   indistinguishable from a mistake (`store::links::fold_into`).
 
 **CLI** — the shipped verbs, and nothing else:
@@ -602,7 +602,7 @@ any model is touched; flags are re-checked the same way after they override the 
   target), a `title` (the gist), a `body` (the facts), `tags` and a `source`. Found by meaning or
   by a literal/regex pattern, read whole by `memory_get`, cross-linked with `[[key]]`.
 - **Project** — an ordinary memory carrying the `project` tag: its `title` and a record `body`
-  (`goal`, `state`, `owner`, `start_date`, `end_date`) plus the `status:<value>` tag
+  (`goal`, `state`, `start_date`, `end_date`) plus the `status:<value>` tag
   and ordinary topic tags. There is no separate project table, type or API (§7.1).
 - **Membership** — a memory belongs to a project by carrying the `prj:<key>` tag, intersected with
   topic tags by the ordinary `tags` filter (`prj:seaweedfs` + `storage` is "the storage memories

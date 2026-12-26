@@ -2,11 +2,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, Transaction, params};
 
 use crate::error::Result;
 use crate::store::links::Kind;
-use crate::store::{codec, encode, tags, version};
+use crate::store::{encode, tags, version};
 
 static PRJ_LINK_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[\[prj:([a-z0-9-]+)\]\]").expect("prj link regex is valid"));
@@ -20,7 +20,6 @@ struct ProjectRow {
     goal: String,
     state: String,
     status: String,
-    owner: String,
     tags: String,
     created: String,
     updated: String,
@@ -84,19 +83,9 @@ fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
     )?)
 }
 
-fn pen_id(conn: &Connection, name: &str) -> Result<Option<i64>> {
-    Ok(conn
-        .query_row(
-            "SELECT id FROM pen WHERE lower(name) = lower(?1)",
-            params![name],
-            |r| r.get(0),
-        )
-        .optional()?)
-}
-
 fn project_rows(conn: &Connection) -> Result<Vec<ProjectRow>> {
     let mut stmt = conn.prepare(
-        "SELECT key, title, goal, state, status, owner, tags, created, updated,
+        "SELECT key, title, goal, state, status, tags, created, updated,
                 start_date, end_date, asserted_by, last_written_by
            FROM project ORDER BY key",
     )?;
@@ -107,14 +96,13 @@ fn project_rows(conn: &Connection) -> Result<Vec<ProjectRow>> {
             goal: r.get(2)?,
             state: r.get(3)?,
             status: r.get(4)?,
-            owner: r.get(5)?,
-            tags: r.get(6)?,
-            created: r.get(7)?,
-            updated: r.get(8)?,
-            start_date: r.get(9)?,
-            end_date: r.get(10)?,
-            asserted_by: r.get(11)?,
-            last_written_by: r.get(12)?,
+            tags: r.get(5)?,
+            created: r.get(6)?,
+            updated: r.get(7)?,
+            start_date: r.get(8)?,
+            end_date: r.get(9)?,
+            asserted_by: r.get(10)?,
+            last_written_by: r.get(11)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -146,11 +134,9 @@ fn memory_key_map(conn: &Connection, projects: &[ProjectRow]) -> Result<HashMap<
 }
 
 fn insert_project_memory(tx: &Connection, project: &ProjectRow, new_key: &str) -> Result<i64> {
-    let owner_names: Vec<String> = codec::split(&project.owner);
     let fields = crate::store::project_memory::Fields {
         goal: project.goal.clone(),
         state: project.state.clone(),
-        owner: owner_names,
         start_date: project.start_date.clone(),
         end_date: project.end_date.clone(),
     };
@@ -181,17 +167,13 @@ fn insert_project_memory(tx: &Connection, project: &ProjectRow, new_key: &str) -
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(asserted_by);
-    let owner_id = match pen_id(tx, asserted_by)? {
-        Some(id) => Some(id),
-        None => pen_id(tx, "commons")?,
-    };
     tx.execute(
         "INSERT INTO memory (key, title, body, tags, source, created, updated, asserted_by, origin,
-                             audience, edited_by, owner, keep_until, from_record)
+                             edited_by, keep_until, from_record)
          VALUES (?1, ?2, ?3, ?4, 'migration:0076',
                  COALESCE(NULLIF(?5, ''), datetime('now')),
                  COALESCE(NULLIF(?6, ''), datetime('now')),
-                 ?7, NULL, 'public', ?8, ?9, NULL, NULL)",
+                 ?7, NULL, ?8, NULL, NULL)",
         params![
             new_key,
             project.title,
@@ -201,7 +183,6 @@ fn insert_project_memory(tx: &Connection, project: &ProjectRow, new_key: &str) -
             project.updated,
             asserted_by,
             edited_by,
-            owner_id,
         ],
     )?;
     Ok(tx.last_insert_rowid())

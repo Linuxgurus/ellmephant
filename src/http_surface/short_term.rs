@@ -83,7 +83,7 @@ pub async fn short_term_group_pull(
 
 pub async fn short_term_group_peek(
     server: Server,
-    caller: crate::identity::Caller,
+    _caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
     let params = Params::parse(raw.as_deref());
@@ -93,9 +93,8 @@ pub async fn short_term_group_peek(
         .map_err(|msg| ApiError::bad(json, msg))?
         .unwrap_or(store::consolidator::DEFAULT_GROUP_LIMIT)
         .clamp(1, store::consolidator::MAX_GROUP_LIMIT);
-    let reader = reader_from(&caller);
     let out = server
-        .with_read("short_term_group_peek", reader, move |s| {
+        .with_read("short_term_group_peek", move |s| {
             s.short_term_group_peek(limit)
         })
         .await
@@ -132,7 +131,7 @@ pub async fn short_term_group_peek(
 
 pub async fn short_term_group(
     server: Server,
-    caller: crate::identity::Caller,
+    _caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
     let params = Params::parse(raw.as_deref());
@@ -141,12 +140,9 @@ pub async fn short_term_group(
         Some(id) => id.to_string(),
         None => return Err(ApiError::bad(json, "`group_id` is required")),
     };
-    let reader = reader_from(&caller);
     let lookup = group_id.clone();
     let items = server
-        .with_read("short_term_group", reader, move |s| {
-            s.short_term_group(&lookup)
-        })
+        .with_read("short_term_group", move |s| s.short_term_group(&lookup))
         .await
         .map_err(|e| ApiError::store(json, e))?;
     let out = (group_id, items);
@@ -178,7 +174,7 @@ pub async fn short_term_group(
 
 pub async fn short_term_neighbours(
     server: Server,
-    caller: crate::identity::Caller,
+    _caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
     let params = Params::parse(raw.as_deref());
@@ -193,9 +189,8 @@ pub async fn short_term_neighbours(
         .map_err(|msg| ApiError::bad(json, msg))?
         .unwrap_or(store::consolidator::DEFAULT_NEIGHBOURS)
         .clamp(1, store::consolidator::MAX_NEIGHBOURS);
-    let reader = reader_from(&caller);
     let out = server
-        .with_read("short_term_neighbours", reader, move |s| {
+        .with_read("short_term_neighbours", move |s| {
             s.short_term_neighbours(id, limit)
         })
         .await
@@ -285,7 +280,7 @@ pub async fn short_term_receipt(
 
 pub async fn short_term_report(
     server: Server,
-    caller: crate::identity::Caller,
+    _caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
     let params = Params::parse(raw.as_deref());
@@ -300,9 +295,8 @@ pub async fn short_term_report(
         .map_err(|msg| ApiError::bad(json, msg))?
         .unwrap_or(store::short_term::DEFAULT_SAMPLE_LIMIT)
         .clamp(1, store::short_term::MAX_SAMPLE_LIMIT);
-    let reader = reader_from(&caller);
     let out = server
-        .with_read("short_term_report", reader, move |s| {
+        .with_read("short_term_report", move |s| {
             s.short_term_report(days, sample_limit)
         })
         .await
@@ -387,7 +381,7 @@ pub async fn short_term_report(
 
 pub async fn short_term_list(
     server: Server,
-    caller: crate::identity::Caller,
+    _caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
     let params = Params::parse(raw.as_deref());
@@ -398,9 +392,8 @@ pub async fn short_term_list(
         .map_err(|msg| ApiError::bad(json, msg))?
         .unwrap_or(store::consolidator::DEFAULT_LIST_LIMIT)
         .clamp(1, store::consolidator::MAX_LIST_LIMIT);
-    let reader = reader_from(&caller);
     let items = server
-        .with_read("short_term_list", reader, move |s| {
+        .with_read("short_term_list", move |s| {
             s.short_term_list(status.as_deref(), limit)
         })
         .await

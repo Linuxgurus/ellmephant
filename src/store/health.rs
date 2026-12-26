@@ -2,12 +2,12 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::error::Result;
-use crate::store::audience::{Reader, ReportScope};
+use crate::store::scope::Scope;
 use crate::store::stats;
 
-pub const SCOPE: &str = "visible";
+pub const SCOPE: &str = "store";
 
-pub const SCOPE_NOTE: &str = "No store total is reported: every count and share is computed through the caller's own Reader (shape (a), soma/ellmephant#218). Rows outside the caller's audience are absent, not counted; a total is withheld by decision, not by accident.";
+pub const SCOPE_NOTE: &str = "Every count and share is computed over live memories in the store.";
 
 pub const LOG_CLASS_PREFIXES: &[&str] = &[
     "alerts-",
@@ -20,15 +20,16 @@ pub const LOG_CLASS_PREFIXES: &[&str] = &[
     "cluster-watch-",
 ];
 
-pub const BODY_CHARS_DEFINITION: &str = "body_chars is the sum of `length(body)` over VISIBLE memories — the rows this caller's Reader may see. No store-wide total is reported (shape (a)); a row outside the caller's audience is absent, not counted.";
+pub const BODY_CHARS_DEFINITION: &str =
+    "body_chars is the sum of `length(body)` over live memories.";
 
-pub const LOG_SHARE_DEFINITION: &str = "log_share is `log_chars / body_chars` over VISIBLE rows, as a percentage; `log_chars` sums the bodies of rows whose key begins, case-sensitively, with one of eight operational-log prefixes: alerts-, hygiene-, recess-, maintenance-, pr-watch-, dispatch-, offsite-, cluster-watch-.";
+pub const LOG_SHARE_DEFINITION: &str = "log_share is `log_chars / body_chars` over live rows, as a percentage; `log_chars` sums the bodies of rows whose key begins, case-sensitively, with one of eight operational-log prefixes: alerts-, hygiene-, recess-, maintenance-, pr-watch-, dispatch-, offsite-, cluster-watch-.";
 
-pub const DUP_PAIRS_DEFINITION: &str = "dup_pairs is what `memory_dupes` counts, not a number this call computes: VISIBLE pairs at or below the default cosine distance (0.05) whose `memory_dupes` class is `duplicate`; series, artifact, contradiction and distinct pairs are excluded. Candidate pairs come from each row's 3 nearest neighbours (memory_dupes' NEIGHBOURS cap, k = 4 including self), not from an all-pairs search, so a mutual cluster of five or more near-identical rows can be undercounted. dup_pairs_min_distance is the smallest distance among those duplicate pairs, or null when there are none.";
+pub const DUP_PAIRS_DEFINITION: &str = "dup_pairs is what `memory_dupes` counts, not a number this call computes: live pairs at or below the default cosine distance (0.05) whose `memory_dupes` class is `duplicate`; series, artifact, contradiction and distinct pairs are excluded. Candidate pairs come from each row's 3 nearest neighbours (memory_dupes' NEIGHBOURS cap, k = 4 including self), not from an all-pairs search, so a mutual cluster of five or more near-identical rows can be undercounted. dup_pairs_min_distance is the smallest distance among those duplicate pairs, or null when there are none.";
 
-pub const WOVEN_DEFINITION: &str = "woven is the percentage of VISIBLE rows with at least one `memory_link` edge in EITHER direction, where an edge counts only when both ends are visible; woven_inbound counts rows named as a memory target (`to_type = 'memory'`), woven_outbound counts rows that name a visible memory target (`to_type = 'memory'`). A row with both counts once in `woven`.";
+pub const WOVEN_DEFINITION: &str = "woven is the percentage of live rows with at least one `memory_link` edge in EITHER direction, where an edge counts only when both ends are live; woven_inbound counts rows named as a memory target (`to_type = 'memory'`), woven_outbound counts rows that name a live memory target (`to_type = 'memory'`). A row with both counts once in `woven`.";
 
-pub const SHAPE_DEFINITION: &str = "shape is computed over VISIBLE rows: `body_chars_mean`/`body_chars_median`/`body_chars_p90` describe body length in characters (median averages the two middle values; p90 is the nearest-rank 90th percentile), `rows_over_2k`/`rows_over_4k`/`rows_over_8k` count visible rows whose body reaches 2,000/4,000/8,000 chars, `versions_per_row_mean`/`versions_per_row_median` count `memory_version` rows per visible memory key (a row with no history is 0), and `outbound_link_pct` is the percentage of visible rows with at least one `memory_link` row from it (any target kind).";
+pub const SHAPE_DEFINITION: &str = "shape is computed over live rows: `body_chars_mean`/`body_chars_median`/`body_chars_p90` describe body length in characters (median averages the two middle values; p90 is the nearest-rank 90th percentile), `rows_over_2k`/`rows_over_4k`/`rows_over_8k` count rows whose body reaches 2,000/4,000/8,000 chars, `versions_per_row_mean`/`versions_per_row_median` count `memory_version` rows per live memory key (a row with no history is 0), and `outbound_link_pct` is the percentage of live rows with at least one `memory_link` row from it (any target kind).";
 
 pub const WEEKLY_DEFINITION: &str = "versions_7d aggregates `record` rows written by consolidator decisions (`source = 'consolidator'`, `kind = 'run'`) in the last 7 days. `rewritten` counts rewrite/grow decisions, `grown` those whose after size exceeded before size, `split`/`merged`/`rebalanced`/`created`/`discarded` count their actions; `before_chars_median`/`after_chars_median` and p90 are over rows that carry before/after character counts. It is an aggregate only: no keys or item text are returned.";
 
@@ -37,25 +38,23 @@ pub const WOVEN_PREDICATE: &str = "m.id IN (SELECT l.from_id FROM memory_link l 
          OR m.key IN (SELECT l.to_key FROM memory_link l WHERE l.to_type = 'memory' \
                     AND l.from_id IN (SELECT id FROM memory WHERE {pred}))";
 
-pub fn woven_count(conn: &Connection, reader: &Reader) -> Result<i64> {
-    reader.scope().count(conn, "memory m", WOVEN_PREDICATE)
+pub fn woven_count(conn: &Connection) -> Result<i64> {
+    Scope::all_live().count(conn, "memory m", WOVEN_PREDICATE)
 }
 
-pub const COLD30_DEFINITION: &str = "cold30 is the percentage of VISIBLE rows older than 30 days with `visits = 0` (never read); cold30_population is the number of visible rows older than 30 days. `visits` is the store's only read signal, so cold means never read, not 'not read in the last 30 days'.";
+pub const COLD30_DEFINITION: &str = "cold30 is the percentage of live rows older than 30 days with `visits = 0` (never read); cold30_population is the number of live rows older than 30 days. `visits` is the store's only read signal, so cold means never read, not 'not read in the last 30 days'.";
 
-const LOG_SHARE_SUPPRESSED: &str =
-    "log_share: no visible body characters — the share has no denominator";
-const WOVEN_SUPPRESSED: &str = "woven: no visible rows — the share has no denominator";
+const LOG_SHARE_SUPPRESSED: &str = "log_share: no body characters — the share has no denominator";
+const WOVEN_SUPPRESSED: &str = "woven: no rows — the share has no denominator";
 const DUP_PAIRS_SUPPRESSED: &str = "dup_pairs: not computed in this call — the pair count is the `memory_dupes` finder (class `duplicate` only, NEIGHBOURS = 3 cap), which returns the pairs and their distances; `dup_pairs_min_distance` is not computed here either. Call `memory_dupes` for that number, and do not read this null as 0.";
-const EDGES_PER_ROW_SUPPRESSED: &str =
-    "edges_per_row: no visible rows — the ratio has no denominator";
+const EDGES_PER_ROW_SUPPRESSED: &str = "edges_per_row: no rows — the ratio has no denominator";
 
 fn cold30_reason(oldest_age_days: Option<f64>) -> String {
     match oldest_age_days {
         Some(age) => format!(
-            "cold30: no visible rows older than 30 days — the 30d+ population is empty; the oldest visible row is {age:.1}d old"
+            "cold30: no rows older than 30 days — the 30d+ population is empty; the oldest row is {age:.1}d old"
         ),
-        None => "cold30: no visible rows — the 30d+ population is empty".to_string(),
+        None => "cold30: no rows — the 30d+ population is empty".to_string(),
     }
 }
 
@@ -80,7 +79,6 @@ pub struct WeeklyVersions {
 pub struct Health {
     pub scope: &'static str,
     pub scope_note: &'static str,
-    pub scope_info: ReportScope,
 
     pub rows: i64,
     pub body_chars: i64,
@@ -138,10 +136,10 @@ fn percent(part: i64, whole: i64) -> Option<f64> {
     }
 }
 
-pub fn compute_seen(conn: &Connection, reader: &Reader) -> Result<Health> {
-    let s = stats::compute(conn, reader)?;
-    let measures = measure(conn, reader, s.oldest.as_deref())?;
-    let shape = shape(conn, reader)?;
+pub fn compute(conn: &Connection) -> Result<Health> {
+    let s = stats::compute(conn)?;
+    let measures = measure(conn, s.oldest.as_deref())?;
+    let shape = shape(conn)?;
     let versions_7d = weekly_versions(conn)?;
     let rates = rates(&measures, &s);
     let dup_pairs: Option<i64> = None;
@@ -151,7 +149,6 @@ pub fn compute_seen(conn: &Connection, reader: &Reader) -> Result<Health> {
     Ok(Health {
         scope: SCOPE,
         scope_note: SCOPE_NOTE,
-        scope_info: ReportScope::with_rows(reader, s.memories),
         rows: s.memories,
         body_chars: s.body_chars,
         log_chars: measures.log_chars,
@@ -228,8 +225,8 @@ fn p90_f64(values: &[f64]) -> Option<f64> {
     Some(v[rank.saturating_sub(1).min(v.len() - 1)])
 }
 
-fn shape(conn: &Connection, reader: &Reader) -> Result<Shape> {
-    let scope = reader.scope();
+fn shape(conn: &Connection) -> Result<Shape> {
+    let scope = Scope::all_live();
     let bodies: Vec<i64> =
         scope.rows(conn, "SELECT length(body) FROM memory WHERE {pred}", |r| {
             r.get(0)
@@ -334,8 +331,8 @@ struct Measures {
     oldest_age_days: Option<f64>,
 }
 
-fn measure(conn: &Connection, reader: &Reader, oldest: Option<&str>) -> Result<Measures> {
-    let scope = reader.scope();
+fn measure(conn: &Connection, oldest: Option<&str>) -> Result<Measures> {
+    let scope = Scope::all_live();
     let log_clause = LOG_CLASS_PREFIXES
         .iter()
         .map(|p| format!("key GLOB '{p}*'"))
@@ -355,7 +352,7 @@ fn measure(conn: &Connection, reader: &Reader, oldest: Option<&str>) -> Result<M
         "m.id IN (SELECT l.from_id FROM memory_link l WHERE l.to_type = 'memory' \
                     AND l.to_key IN (SELECT t.key FROM memory t WHERE {pred}))",
     )?;
-    let woven = woven_count(conn, reader)?;
+    let woven = woven_count(conn)?;
 
     let older_than_30d = "created < datetime('now', '-30 days')";
     let cold30_population = scope.count(conn, "memory", older_than_30d)?;

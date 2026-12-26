@@ -75,18 +75,12 @@ pub struct MergePlan {
 
 // ── Public find / plan ───────────────────────────────────────────────────────────────────────
 
-pub fn find(
-    conn: &Connection,
-    reader: &crate::store::audience::Reader,
-    max_distance: f32,
-    limit: usize,
-) -> Result<Vec<DupePair>> {
-    Ok(find_with_facts(conn, reader, max_distance, limit)?.0)
+pub fn find(conn: &Connection, max_distance: f32, limit: usize) -> Result<Vec<DupePair>> {
+    Ok(find_with_facts(conn, max_distance, limit)?.0)
 }
 
 fn find_with_facts(
     conn: &Connection,
-    reader: &crate::store::audience::Reader,
     max_distance: f32,
     limit: usize,
 ) -> Result<(Vec<DupePair>, HashMap<String, RowFacts>)> {
@@ -124,9 +118,6 @@ fn find_with_facts(
             let (Some(fact_a), Some(fact_b)) = (rows.get(&lo), rows.get(&hi)) else {
                 continue;
             };
-            if !reader.sees(&fact_a.audience) || !reader.sees(&fact_b.audience) {
-                continue;
-            }
             let view = PairView {
                 a: fact_a,
                 b: fact_b,
@@ -151,17 +142,9 @@ fn find_with_facts(
     Ok((pairs, facts_by_key))
 }
 
-pub fn plan_for(
-    conn: &Connection,
-    reader: &crate::store::audience::Reader,
-    max_distance: f32,
-    limit: usize,
-) -> Result<MergePlan> {
-    let (pairs, facts) = find_with_facts(conn, reader, max_distance, limit)?;
-    let caller = reader
-        .pen_name()
-        .and_then(|name| crate::names::Pen::new(name).ok());
-    plan_from_facts(conn, &pairs, &facts, caller.as_ref())
+pub fn plan_for(conn: &Connection, max_distance: f32, limit: usize) -> Result<MergePlan> {
+    let (pairs, facts) = find_with_facts(conn, max_distance, limit)?;
+    plan_from_facts(conn, &pairs, &facts, None)
 }
 
 pub fn plan(conn: &Connection, pairs: &[DupePair]) -> Result<MergePlan> {
@@ -320,7 +303,7 @@ fn authority_refusal(
         return None;
     }
     Some(format!(
-        "the caller cannot write both rows of this merge, so it is refused: {}. A merge writes the keeper and deletes the absorbed row; ask the row's owner or an ancestor to run it.",
+        "the caller cannot write both rows of this merge, so it is refused: {}. A merge writes the keeper and deletes the absorbed row; ask a pen that can write both rows to run it.",
         failures.join("; ")
     ))
 }

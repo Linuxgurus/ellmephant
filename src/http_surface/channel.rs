@@ -19,11 +19,10 @@ pub async fn channel_list(
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
     let json = Params::parse(raw.as_deref()).json();
-    let reader = reader_from(&caller);
     let pen = proven(&caller);
     let caller = pen.clone();
     let out = server
-        .with_read("channel_list", reader, move |s| {
+        .with_read("channel_list", move |s| {
             let channels = s.channels()?;
             let unread = match caller.as_ref() {
                 Some(p) => s.channel_unread(p)?,
@@ -180,9 +179,7 @@ pub async fn channel_wait(
         None => {
             let who = pen.clone();
             match server
-                .with_read("channel_wait", reader_from(&caller), move |s| {
-                    s.channel_head(&who)
-                })
+                .with_read("channel_wait", move |s| s.channel_head(&who))
                 .await
             {
                 Ok(head) => head,
@@ -199,9 +196,7 @@ pub async fn channel_wait(
     loop {
         let who = pen.clone();
         let rows = match server
-            .with_read("channel_wait", reader_from(&caller), move |s| {
-                s.channel_since(&who, after, 200)
-            })
+            .with_read("channel_wait", move |s| s.channel_since(&who, after, 200))
             .await
         {
             Ok(rows) => rows,
@@ -286,9 +281,7 @@ pub async fn channel_stream(
         None => {
             let who = pen.clone();
             match server
-                .with_read("channel_stream", reader_from(&caller), move |s| {
-                    s.channel_head(&who)
-                })
+                .with_read("channel_stream", move |s| s.channel_head(&who))
                 .await
             {
                 Ok(head) => head,
@@ -297,14 +290,13 @@ pub async fn channel_stream(
         }
     };
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Event, Infallible>>();
-    let reader = reader_from(&caller);
     let task = server.0.clone();
     tokio::spawn(async move {
         let mut after = after;
         loop {
             let who = pen.clone();
             let rows = match task
-                .with_read("channel_stream", reader.clone(), move |s| {
+                .with_read("channel_stream", move |s| {
                     s.channel_since(&who, after, STREAM_LIMIT)
                 })
                 .await

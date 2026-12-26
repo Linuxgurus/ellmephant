@@ -6,9 +6,9 @@ use super::memory::get;
 use super::{Memory, MergeOutcome, Patch};
 use crate::error::{Error, Result};
 use crate::index;
-use crate::names::{Audience, Key, Pen};
+use crate::names::{Key, Pen};
 use crate::store::links::Kind;
-use crate::store::{allusion, audience, encode, links, pen, rules, slug, tags, version};
+use crate::store::{encode, links, pen, rules, slug, tags, version};
 
 fn taken_variants(conn: &Connection, base: &str) -> Result<HashSet<String>> {
     let mut stmt = conn.prepare("SELECT key FROM memory WHERE key LIKE ?1")?;
@@ -67,26 +67,10 @@ pub fn add(conn: &Connection, mem: &Memory) -> Result<(i64, Key)> {
     if let Some(stamp) = &mem.keep_until {
         crate::store::clock::canonical(conn, stamp)?;
     }
-    let mut mem = mem.clone();
-    mem.audience = audience::validated(conn, audience::effective(&mem.audience))?;
-    let key = resolve_key(conn, &mem)?;
-    let now = crate::store::clock::now(conn)?;
-    let existing =
-        get(conn, &key)?.filter(|m| crate::store::clock::live(m.keep_until.as_deref(), &now));
+    let mem = mem.clone();
     if let Some(author) = &mem.asserted_by {
         super::pen_authority::ensure_writable(conn, author)?;
     }
-    may_write(conn, &key, None)?;
-    rules::check_addressed_author(conn, &key, &mem, existing.as_ref())?;
-    allusion::guard_allusion(
-        conn,
-        &key,
-        &mem.audience,
-        &mem.body,
-        existing
-            .as_ref()
-            .map(|old| (&old.audience, old.body.as_str())),
-    )?;
     let (id, key, _, _) = add_impl(conn, &mem, None, None)?;
     Ok((id, key))
 }
@@ -104,75 +88,15 @@ fn check_body(body: &str) -> Result<()> {
     Ok(())
 }
 
-pub(in crate::store) fn may_read_audience(
-    conn: &Connection,
-    caller: &Pen,
-    audience: &Audience,
-) -> Result<bool> {
-    let reader = crate::store::audience::Reader::pen(caller).in_tree(conn);
-    Ok(reader.sees(audience))
-}
-
-pub const COMMONS_WRITE_RULE: &str =
-    "a commons row is deliberately writable by every pen, independent of visibility";
-
 pub(in crate::store) fn may_write(
     conn: &Connection,
-    key: &str,
+    _key: &str,
     caller: Option<&Pen>,
 ) -> Result<()> {
     if let Some(caller) = caller {
         super::pen_authority::ensure_writable(conn, caller)?;
     }
-    let row: Option<(Option<i64>, Audience)> = conn
-        .query_row(
-            "SELECT owner, audience FROM memory WHERE key = ?1",
-            params![key],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    let Some((owner, audience)) = row else {
-        return Ok(());
-    };
-    let commons = super::pen::commons_id(conn)?;
-    if owner.is_some() && owner == commons {
-        return Ok(());
-    }
-    let Some(owner_id) = owner else {
-        return Err(Error::Forbidden(format!(
-            "{key} has no owner: a lost-owner row is an anomaly and is not writable by any pen \
-             until it is adopted; a commons row is owned by `{}`",
-            super::pen::COMMONS
-        )));
-    };
-    let Some(caller) = caller else {
-        return Err(Error::Invalid(format!(
-            "{key} has an owner; a write must name the pen doing it"
-        )));
-    };
-    let caller_exact =
-        pen::id(conn, caller)?.ok_or_else(|| Error::Invalid(format!("no pen named {caller}")))?;
-
-    if caller_exact == owner_id || pen::owner(conn, Some(caller))? == Some(owner_id) {
-        return Ok(());
-    }
-    let visible = may_read_audience(conn, caller, &audience)?;
-    if !visible {
-        return Err(Error::Forbidden(format!(
-            "{caller} may not write {key}: it exists, its audience does not include you, and you do not own it"
-        )));
-    }
-    if pen::is_below(conn, caller_exact, owner_id)? {
-        return Ok(());
-    }
-    let owner_name: String = conn.query_row(
-        "SELECT name FROM pen WHERE id = ?1",
-        params![owner_id],
-        |r| r.get(0),
-    )?;
-    Err(Error::Forbidden(format!(
-        "{caller} may not write {key}: it is owned by {owner_name}, and only that pen or one of its ancestors may"
-    )))
+    Ok(())
 }
 
 fn add_impl(
@@ -358,16 +282,12 @@ pub(in crate::store) fn merge_in_tx(
         existing: existing.as_ref(),
         was_tags: &was_tags,
         writer,
-        next: None,
     };
     rules::run(rules::Phase::Pre, &ctx)?;
     may_write(conn, &key, writer)?;
 
     let (mem, created) = document(&ctx)?;
-    let after = rules::WriteCtx {
-        next: Some(&mem),
-        ..ctx
-    };
+    let after = rules::WriteCtx { ..ctx };
     rules::run(rules::Phase::Post, &after)?;
     if let Some(id) = patch.from_record {
         let exists: bool = conn.query_row(
@@ -450,25 +370,6 @@ fn document(ctx: &rules::WriteCtx<'_>) -> Result<(Memory, bool)> {
         Some(o) => o.edited_by.clone(),
         None => patch.asserted_by.clone(),
     });
-    let audience = match &patch.audience {
-        // An explicit audience is validated as given: `Some("")` is a refusal, not
-        // a request for the default public row.
-        Some(spec) => audience::validated(ctx.conn, spec.as_str())?,
-        None => match (patch.private, old) {
-            (None, Some(o)) => audience::validated(ctx.conn, o.audience.effective())?,
-            (private, _) => {
-                let derived = Audience::for_write(
-                    private == Some(true),
-                    patch
-                        .acted_by
-                        .as_ref()
-                        .or(patch.asserted_by.as_ref())
-                        .or(old.and_then(|o| o.asserted_by.as_ref())),
-                )?;
-                audience::validated(ctx.conn, derived.as_str())?
-            }
-        },
-    };
     let keep_until = match &patch.keep_until {
         Some(stamp) if stamp.trim().is_empty() => None,
         Some(stamp) => Some(crate::store::clock::canonical(ctx.conn, stamp)?),
@@ -484,7 +385,6 @@ fn document(ctx: &rules::WriteCtx<'_>) -> Result<(Memory, bool)> {
             asserted_by,
             edited_by,
             origin,
-            audience,
             keep_until,
             from_record: patch
                 .from_record
@@ -532,8 +432,6 @@ fn prepare(conn: &Connection, mem: &Memory, note: Option<&str>) -> Result<Prepar
 
 fn apply(tx: &Connection, mem: &Memory, prepared: &Prepared) -> Result<i64> {
     let pending = prepared.changes_document(mem);
-    // `mem.audience` was normalised and validated by `document` (or `add`)
-    // once, before the transaction; apply trusts the decided row.
     let id = match prepared.existing {
         Some((id, _, _, _)) => {
             if pending {
@@ -545,10 +443,10 @@ fn apply(tx: &Connection, mem: &Memory, prepared: &Prepared) -> Result<i64> {
                     prepared.note.as_deref(),
                 )?;
             }
-            update_row(tx, id, mem, &mem.audience)?;
+            update_row(tx, id, mem)?;
             id
         }
-        None => insert_row(tx, &prepared.key, mem, &mem.audience)?,
+        None => insert_row(tx, &prepared.key, mem)?,
     };
     write_links(tx, id, &prepared.key, &mem.body)?;
     if pending {
@@ -563,30 +461,28 @@ fn apply(tx: &Connection, mem: &Memory, prepared: &Prepared) -> Result<i64> {
     Ok(id)
 }
 
-fn ensure_pen(conn: &Connection, name: &Pen) -> Result<i64> {
-    if let Some(id) = pen::owner(conn, Some(name))? {
-        return Ok(id);
+fn ensure_pen(conn: &Connection, name: &Pen) -> Result<()> {
+    if pen::id(conn, name)?.is_some() {
+        return Ok(());
     }
     name.ensure_ascii()?;
     conn.execute(
         "INSERT OR IGNORE INTO pen (name, kind) VALUES (?1, 'self')",
         params![name],
     )?;
-    pen::owner(conn, Some(name))?
-        .ok_or_else(|| Error::Invalid(format!("could not register pen {name}")))
+    Ok(())
 }
 
-fn update_row(tx: &Connection, id: i64, mem: &Memory, audience: &str) -> Result<()> {
+fn update_row(tx: &Connection, id: i64, mem: &Memory) -> Result<()> {
     tx.execute(
         "UPDATE memory
             SET title = ?2, body = ?3, tags = ?4, source = ?5,
                 asserted_by = COALESCE(?7, asserted_by),
                 origin = COALESCE(?8, origin),
-                audience = ?9,
-                edited_by = COALESCE(?10, ?7, edited_by),
+                edited_by = COALESCE(?9, ?7, edited_by),
                 updated = COALESCE(NULLIF(?6, ''), datetime('now')),
-                keep_until = ?11,
-                from_record = ?12
+                keep_until = ?10,
+                from_record = ?11
           WHERE id = ?1",
         params![
             id,
@@ -597,7 +493,6 @@ fn update_row(tx: &Connection, id: i64, mem: &Memory, audience: &str) -> Result<
             mem.updated,
             mem.asserted_by,
             mem.origin,
-            audience,
             mem.edited_by,
             mem.keep_until,
             mem.from_record,
@@ -606,24 +501,18 @@ fn update_row(tx: &Connection, id: i64, mem: &Memory, audience: &str) -> Result<
     Ok(())
 }
 
-fn insert_row(tx: &Connection, key: &str, mem: &Memory, audience: &str) -> Result<i64> {
-    let owner = match mem.asserted_by.as_ref() {
-        Some(name) => ensure_pen(tx, name)?,
-        None => pen::commons_id(tx)?.ok_or_else(|| {
-            Error::Invalid(format!(
-                "no `{}` pen: the store has no commons owner to assign",
-                pen::COMMONS
-            ))
-        })?,
-    };
+fn insert_row(tx: &Connection, key: &str, mem: &Memory) -> Result<i64> {
+    if let Some(name) = mem.asserted_by.as_ref() {
+        ensure_pen(tx, name)?;
+    }
     tx.execute(
-        "INSERT INTO memory (key, title, body, tags, source, created, updated, asserted_by, origin, audience,
-                            edited_by, owner, keep_until, from_record)
+        "INSERT INTO memory (key, title, body, tags, source, created, updated, asserted_by, origin,
+                            edited_by, keep_until, from_record)
          VALUES (?1, ?2, ?3, ?4, ?5,
                  COALESCE(NULLIF(?6, ''), datetime('now')),
                  COALESCE(NULLIF(?7, ''), datetime('now')),
-                 COALESCE(?8, 'anonymous'), ?9, ?10,
-                 COALESCE(?11, ?8, 'anonymous'), ?12, ?13, ?14)",
+                 COALESCE(?8, 'anonymous'), ?9,
+                 COALESCE(?10, ?8, 'anonymous'), ?11, ?12)",
         params![
             key,
             mem.title,
@@ -634,9 +523,7 @@ fn insert_row(tx: &Connection, key: &str, mem: &Memory, audience: &str) -> Resul
             mem.updated,
             mem.asserted_by,
             mem.origin,
-            audience,
             mem.edited_by,
-            owner,
             mem.keep_until,
             mem.from_record,
         ],

@@ -25,9 +25,8 @@ impl Session {
         query: &str,
         limit: usize,
     ) -> Result<Vec<store::short_term_vec::ShortTermItem>> {
-        self.encoder.with(|e| {
-            store::short_term_vec::short_term_semantic(&self.conn, e, query, limit, &self.reader)
-        })
+        self.encoder
+            .with(|e| store::short_term_vec::short_term_semantic(&self.conn, e, query, limit))
     }
 
     pub(super) fn reminisce_short_term(
@@ -35,7 +34,7 @@ impl Session {
         query: &str,
         limit: usize,
     ) -> Result<Vec<store::reminisce::ShortTermItem>> {
-        let mut items = store::reminisce::short_term(&self.conn, &self.reader, query, limit)?;
+        let mut items = store::reminisce::short_term(&self.conn, query, limit)?;
         if items.len() >= limit {
             return Ok(items);
         }
@@ -101,6 +100,6 @@ impl Session {
     }
 
     pub fn short_term_report(&self, days: i64, sample_limit: usize) -> Result<short_term::Report> {
-        short_term::report(&self.conn, &self.reader, days, sample_limit)
+        short_term::report(&self.conn, days, sample_limit)
     }
 }

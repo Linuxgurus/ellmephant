@@ -4,7 +4,6 @@ use common::temp_store;
 use ellmephant::db;
 use ellmephant::embed::HashEmbedder;
 use ellmephant::index::vec;
-use ellmephant::store::audience::Reader;
 use ellmephant::store::health::{self, LOG_CLASS_PREFIXES, LOG_SHARE_DEFINITION};
 use ellmephant::store::{self, Memory};
 
@@ -116,9 +115,9 @@ fn the_five_numbers_match_the_fixture() {
         vec::upsert(tx, dup_b, "memory", "k", &dup_vector).unwrap();
     });
 
-    let h = health::compute_seen(&conn, &Reader::everything()).expect("health");
+    let h = health::compute(&conn).expect("health");
 
-    assert_eq!(h.scope, "visible");
+    assert_eq!(h.scope, "store");
     assert!(!h.scope_note.is_empty());
     assert_eq!(h.rows, rows);
     assert_eq!(h.body_chars, total_chars);
@@ -158,11 +157,7 @@ fn cold30_is_null_and_suppressed_when_no_row_is_older_than_30_days() {
     let embedder = HashEmbedder::new(DIM);
     add(&conn, &embedder, &memory("fresh", "fresh body", &[]));
 
-    let h = health::compute_seen(
-        &conn,
-        &Reader::pen(&ellmephant::names::Pen::new("stet").unwrap()),
-    )
-    .expect("health");
+    let h = health::compute(&conn).expect("health");
     assert_eq!(h.cold30_population, 0);
     assert!(
         h.cold30.is_none(),
@@ -177,170 +172,11 @@ fn cold30_is_null_and_suppressed_when_no_row_is_older_than_30_days() {
 }
 
 #[test]
-fn a_second_pens_private_row_does_not_move_the_callers_numbers() {
-    let (_dir, paths) = temp_store();
-    let conn = db::open(&paths).expect("open");
-    let embedder = HashEmbedder::new(DIM);
-    conn.execute(
-        "INSERT INTO pen (name, kind) VALUES ('stet', 'self'), ('james', 'self')",
-        [],
-    )
-    .expect("seed pens");
-
-    add(
-        &conn,
-        &embedder,
-        &memory("public-a", "public body a", &["pub"]),
-    );
-    add(
-        &conn,
-        &embedder,
-        &memory("public-b", "public body b", &["pub"]),
-    );
-
-    let before = health::compute_seen(
-        &conn,
-        &Reader::pen(&ellmephant::names::Pen::new("stet").unwrap()),
-    )
-    .expect("health before");
-    assert_eq!(before.rows, 2);
-    assert_eq!(before.scope, "visible");
-
-    store::merge(
-        &conn,
-        &store::Patch {
-            keep_until: None,
-            key: Some(ellmephant::names::Key::new("james-private").unwrap()),
-            title: Some("james only".into()),
-            body: Some(
-                "private body that is very much longer than the public ones and links [[public-a]]"
-                    .into(),
-            ),
-            private: Some(true),
-            acted_by: Some(ellmephant::names::Pen::new("james").unwrap()),
-            asserted_by: Some(ellmephant::names::Pen::new("james").unwrap()),
-            tags: Some(vec!["james-tag".into()]),
-            ..Default::default()
-        },
-    )
-    .expect("private write");
-    common::settle(&conn, &embedder);
-
-    let after_stet = health::compute_seen(
-        &conn,
-        &Reader::pen(&ellmephant::names::Pen::new("stet").unwrap()),
-    )
-    .expect("health after");
-    assert_eq!(
-        serde_json::to_value(&before).unwrap(),
-        serde_json::to_value(&after_stet).unwrap(),
-        "a row stet cannot read must not move a single number"
-    );
-    assert_eq!(after_stet.scope, "visible");
-
-    let james = health::compute_seen(
-        &conn,
-        &Reader::pen(&ellmephant::names::Pen::new("james").unwrap()),
-    )
-    .expect("health as james");
-    assert_eq!(james.rows, after_stet.rows + 1);
-    assert!(james.body_chars > after_stet.body_chars);
-    assert!(james.tag_distinct > after_stet.tag_distinct);
-}
-
-#[test]
-fn a_visible_row_linking_to_a_private_target_is_not_woven() {
-    let (_dir, paths) = temp_store();
-    let conn = db::open(&paths).expect("open");
-    let embedder = HashEmbedder::new(DIM);
-    conn.execute(
-        "INSERT INTO pen (name, kind) VALUES ('stet', 'self'), ('james', 'self')",
-        [],
-    )
-    .expect("seed pens");
-
-    add(
-        &conn,
-        &embedder,
-        &memory("public-src", "see [[james-private]]", &[]),
-    );
-    store::merge(
-        &conn,
-        &store::Patch {
-            keep_until: None,
-            key: Some(ellmephant::names::Key::new("james-private").unwrap()),
-            title: Some("james only".into()),
-            body: Some("private target body".into()),
-            private: Some(true),
-            acted_by: Some(ellmephant::names::Pen::new("james").unwrap()),
-            asserted_by: Some(ellmephant::names::Pen::new("james").unwrap()),
-            ..Default::default()
-        },
-    )
-    .expect("private target");
-    common::settle(&conn, &embedder);
-    add(
-        &conn,
-        &embedder,
-        &memory("public-other", "unrelated body", &[]),
-    );
-
-    let before = health::compute_seen(
-        &conn,
-        &Reader::pen(&ellmephant::names::Pen::new("stet").unwrap()),
-    )
-    .expect("health before");
-    assert_eq!(
-        before.rows, 2,
-        "the target is private, so only the two public rows are visible"
-    );
-    assert_eq!(before.edges, 1, "the visible source names a target");
-    assert_eq!(
-        before.woven,
-        Some(0.0),
-        "an edge whose target stet cannot see is not woven: {before:?}"
-    );
-    assert_eq!(before.woven_outbound, Some(0.0), "{before:?}");
-    assert_eq!(before.woven_inbound, Some(0.0), "{before:?}");
-
-    store::merge(
-        &conn,
-        &store::Patch {
-            keep_until: None,
-            key: Some(ellmephant::names::Key::new("james-private").unwrap()),
-            title: Some("james only, rewritten".into()),
-            body: Some("a different private target body".into()),
-            private: Some(true),
-            acted_by: Some(ellmephant::names::Pen::new("james").unwrap()),
-            asserted_by: Some(ellmephant::names::Pen::new("james").unwrap()),
-            ..Default::default()
-        },
-    )
-    .expect("private rewrite");
-    common::settle(&conn, &embedder);
-
-    let after = health::compute_seen(
-        &conn,
-        &Reader::pen(&ellmephant::names::Pen::new("stet").unwrap()),
-    )
-    .expect("health after");
-    assert_eq!(
-        serde_json::to_value(&before).unwrap(),
-        serde_json::to_value(&after).unwrap(),
-        "a private target must not move a single number, in either direction"
-    );
-}
-
-#[test]
 fn an_empty_store_suppresses_every_ratio() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");
 
-    let h = health::compute_seen(
-        &conn,
-        &Reader::pen(&ellmephant::names::Pen::new("stet").unwrap()),
-    )
-    .expect("health");
+    let h = health::compute(&conn).expect("health");
     assert_eq!(h.rows, 0);
     assert!(h.log_share.is_none(), "{h:?}");
     assert!(h.woven.is_none(), "{h:?}");
@@ -405,7 +241,7 @@ fn log_share_uses_exactly_the_eight_prefixes_and_carries_its_definition() {
     .expect("raw upper-case key");
     add(&conn, &embedder, &memory("notes", &"z".repeat(50), &[]));
 
-    let h = health::compute_seen(&conn, &Reader::everything()).expect("health");
+    let h = health::compute(&conn).expect("health");
     assert_eq!(h.log_chars, 80, "eight rows x ten characters");
     assert_eq!(h.body_chars, 80 + 100 + 100 + 100 + 50);
     assert!((h.log_share.unwrap() - (80.0 / 430.0 * 100.0)).abs() < 1e-9);

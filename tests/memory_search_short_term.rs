@@ -40,14 +40,14 @@ fn enqueue(
     conn: &Connection,
     information: &str,
     pen: &str,
-    audience: Option<&str>,
+    _audience: Option<&str>,
     status: &str,
     expiration: Option<&str>,
 ) -> i64 {
     conn.execute(
-        "INSERT INTO short_term (information, pen, audience, status, expiration)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params![information, pen, audience, status, expiration],
+        "INSERT INTO short_term (information, pen, status, expiration)
+         VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![information, pen, status, expiration],
     )
     .expect("enqueue");
     conn.last_insert_rowid()
@@ -167,48 +167,6 @@ async fn mcp_memory_search_includes_provisional_short_term_items() {
     assert!(
         unrelated.get("short_term").is_none(),
         "no matching short-term items means no section: {unrelated}"
-    );
-}
-
-#[tokio::test]
-async fn memory_search_short_term_is_reader_scoped() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let paths = Paths::from_root(dir.path());
-    paths.ensure().expect("paths");
-    let conn = db::open(&paths).expect("open");
-    enqueue(
-        &conn,
-        "secretword james observation",
-        "james",
-        None,
-        "pending",
-        None,
-    );
-    enqueue(
-        &conn,
-        "secretword stet observation",
-        "stet",
-        None,
-        "pending",
-        None,
-    );
-
-    let stet = mcp_search(&paths, "stet", serde_json::json!({ "query": "secretword" })).await;
-    let stet_items = stet["short_term"]["items"].as_array().expect("items");
-    assert_eq!(stet_items.len(), 1, "{stet}");
-    assert_eq!(stet_items[0]["information"], "secretword stet observation");
-
-    let james = mcp_search(
-        &paths,
-        "james",
-        serde_json::json!({ "query": "secretword" }),
-    )
-    .await;
-    let james_items = james["short_term"]["items"].as_array().expect("items");
-    assert_eq!(james_items.len(), 1, "{james}");
-    assert_eq!(
-        james_items[0]["information"],
-        "secretword james observation"
     );
 }
 

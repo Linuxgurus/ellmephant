@@ -132,7 +132,7 @@ fn two_lines_in_one_call_are_refused() {
 }
 
 #[test]
-fn it_cannot_change_the_title_tags_or_audience() {
+fn it_cannot_change_the_title_or_tags() {
     let (_dir, paths) = temp_store();
     let conn = ellmephant::db::open(&paths).expect("open");
     let embedder = HashEmbedder::new(DIM);
@@ -144,11 +144,10 @@ fn it_cannot_change_the_title_tags_or_audience() {
             key: Some(TryInto::<ellmephant::names::Key>::try_into("subject").unwrap()),
             acted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
             tags: Some(vec!["rules".into()]),
-            audience: Some(TryInto::<ellmephant::names::Audience>::try_into("pen:cline").unwrap()),
             ..Default::default()
         },
     )
-    .expect("tag + audience");
+    .expect("tag");
 
     store::append::append(
         &conn,
@@ -162,43 +161,11 @@ fn it_cannot_change_the_title_tags_or_audience() {
     let mem = store::get(&conn, "subject").unwrap().expect("row");
     assert_eq!(mem.title, "the subject of subject");
     assert_eq!(mem.tags, vec!["rules".to_string()]);
-    assert_eq!(mem.audience, "pen:cline");
     assert_eq!(
         mem.edited_by.as_deref(),
         Some("cline"),
         "the append is named"
     );
-}
-
-#[test]
-fn a_peer_may_not_append_to_another_pens_row() {
-    let (_dir, paths) = temp_store();
-    let conn = ellmephant::db::open(&paths).expect("open");
-    let embedder = HashEmbedder::new(DIM);
-    for (name, parent) in [
-        ("estate", None),
-        ("james", Some("estate")),
-        ("stet", Some("james")),
-        ("cline", Some("james")),
-    ] {
-        conn.execute(
-            "INSERT OR IGNORE INTO pen (name, kind, parent_id) VALUES (?1, 'self', (SELECT id FROM pen WHERE name = ?2))",
-            rusqlite::params![name, parent],
-        )
-        .expect("seed pen");
-    }
-    add(&conn, &embedder, "stets-subject", "stet", "stet's fact");
-
-    let err = store::append::append(
-        &conn,
-        &Key::new("stets-subject").unwrap(),
-        "a line from a sibling",
-        Some(&Pen::new("cline").unwrap()),
-        false,
-    )
-    .expect_err("a sibling is refused");
-    assert!(format!("{err}").contains("may not write"), "{err}");
-    assert_eq!(body_of(&conn, "stets-subject"), "stet's fact");
 }
 
 #[test]

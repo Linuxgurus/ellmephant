@@ -43,7 +43,7 @@ must name an existing record at write time, is stored in the `from_record` colum
 reply, and survives later pruning of the record. On merge/fold the keeper keeps its OWN \
 `from_record` (two stamps are never merged). PROJECT MEMORIES: a project is an ordinary memory \
 tagged `project` plus `status:<todo|active|paused|done|aborted>`; its body is `## Goal`, `## State`, \
-`## Fields` with `owner:`, `start_date:`, `end_date:` lines; members carry `prj:<key>`.";
+`## Fields` with `start_date:`, `end_date:` lines; members carry `prj:<key>`.";
 
 pub(super) const UPVOTE_DESCRIPTION: &str = "Upvote the memories that shaped this task — one that changed a \
 decision, dodged a bug, or you followed its law. A bare fetch is a visit, not this. Pass every key \
@@ -76,13 +76,10 @@ supersedes, verify the newer measurement by re-running it, then delete the older
 (close by embedding, different by content: report and move on). Each pair \
 carries `shared_identifiers`, `title_jaccard` and `same_mechanism` as separate signals, never a \
 blended score. `plan: true` returns the merge plan instead: keeper/absorbed steps for `duplicate` \
-only, and a refusal with its reason for every other pair and for any merge the caller cannot write \
-(both rows must be writable, because a merge writes the keeper and deletes the absorbed row). ★ The reply carries `see_also`, naming the \
+only, and a refusal with its reason for every other pair. ★ The reply carries `see_also`, naming the \
 store's adjudication note: read that key BEFORE opening two bodies. `class` is a hint, not a verdict, \
-and `distinct` is where real duplicates hide. ★ Detection is global, reporting is per reader: a pair \
-is invisible unless you can see BOTH rows, because a duplicate involving a private row belongs to \
-that pen alone — never to another reader, not even redacted. The reply states `scope_info` (`over the \
-N rows you can see`); an empty list means no visible pair, never that the store is clean.";
+and `distinct` is where real duplicates hide. An empty list means no pair was found, never that the \
+store is clean.";
 
 pub(crate) const DUPES_LIMIT: usize = 50;
 
@@ -118,28 +115,14 @@ pub(super) const FOLD_DESCRIPTION: &str = "\
 Fold one redundant memory's lines about the SAME tightly scoped subject into another WITHOUT deleting the source and WITHOUT needing write \
 authority on the keeper. This is the cross-pen maintenance verb: `memory_merge` is a PATCH, so it \
 needs the survivor's write authority, and two sibling pens can never tidy each other's rows with \
-it. A fold can only APPEND — it cannot change the keeper's title, audience, tags, or any line it \
-already carries — so it takes only the READ gate on both rows, plus the keeper's lease if it is \
-PROTECTED. The keeper takes the EARLIER `keep_until` of the two — a fold must not launder an expiring \
+it. A fold can only APPEND — it cannot change the keeper's title, tags, or any line it \
+already carries — and it still needs the keeper's lease if it is PROTECTED. The keeper takes the EARLIER `keep_until` of the two — a fold must not launder an expiring \
 body into a longer life. It records `edited_by` (the pen that folded) and the absorbed key, and it \
-names both in its report. It never deletes `from` and never repoints `[[links]]`: removing the \
-absorbed row is the act of the pen that answers for it, and this verb deliberately cannot do it. It requires a PROVEN pen: an append nobody is named for is \
+names both in its report. It never deletes `from` and never repoints `[[links]]`. It requires a PROVEN pen: an append nobody is named for is \
 indistinguishable from a mistake, so an unproven caller is refused rather than recorded with no \
 actor. It is not for growing a keeper into a page: if the two rows answer different questions, \
 keep them separate and link them. If the keeper already carries every line, it says so and writes nothing \
 rather than paraphrasing. Use `memory_merge` when you DO hold the survivor and want the source gone.";
-
-pub(super) const ADOPT_DESCRIPTION: &str = "\
-Take responsibility for a memory: `owner` becomes the calling pen. This is NOT authorship — \
-`asserted_by` is frozen and unaffected, and `owner` is who is ANSWERABLE, not who typed it. You may \
-adopt an OWNERLESS row you can read; a row that already has an owner can be taken only by an \
-ancestor of that owner, and only with `force: true`, because a pen's work is not up for grabs by a \
-sibling or a stranger who happens to notice it. A row you cannot read cannot be adopted: taking a \
-private row by noticing it exists is not a right. A finger adopts as its parent. Recorded in the \
-pen ledger (`adopt`, with the previous owner). An ownerless row is a legitimate state — adopting is \
-a choice, never a duty. PASS `to` TO GIVE THE ROW TO ANOTHER PEN: a pen may name itself or its own \
-subtree, and naming anyone else is refused. \
-Taking an already-owned row needs `force: true`.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -168,7 +151,7 @@ pub struct HistoryEraseParams {
     pub orphans: Option<bool>,
     #[serde(default)]
     #[schemars(
-        description = "Retention policy: keep the newest N versions per key and erase the rest. N must be at least 1; live rows are checked for ownership and protected leases, and refused keys are reported."
+        description = "Retention policy: keep the newest N versions per key and erase the rest. N must be at least 1; protected leases refuse keys, and refused keys are reported."
     )]
     pub keep: Option<usize>,
     #[serde(default)]
@@ -211,19 +194,9 @@ pub struct UpsertParams {
     pub tags: Option<Vec<String>>,
     #[serde(default, rename = "as")]
     #[schemars(
-        description = "Credit this write to one of your OWN DESCENDANTS — a finger doing the work — instead of yourself. The store checks that it is below you: parentage is the grant. `asserted_by` names the descendant; `owner` stays with the pen that answers for it (a finger's work is its parent's). Omit to write as yourself."
+        description = "Credit this write to one of your OWN DESCENDANTS — a finger doing the work — instead of yourself. The store checks that it is below you: parentage is the grant. `asserted_by` names the descendant; you remain the acting pen. Omit to write as yourself."
     )]
     pub as_pen: Option<String>,
-    #[serde(default)]
-    #[schemars(
-        description = "Make this row PRIVATE to the writing pen (`true`), or public (`false`). Omit to keep the stored audience. Private is the READ tier: the row is invisible to every other pen — not as a hit, a title, a count or a backlink — and readable by you alone, plus the owner's recorded forensic path. The audience is derived from the PROVEN identity, so this flag cannot name someone else. Unencrypted: the file, the snapshot and the off-cluster copy hold it in plaintext, so it protects against another agent using the tools and against nothing else."
-    )]
-    pub private: Option<bool>,
-    #[serde(default)]
-    #[schemars(
-        description = "An explicit AUDIENCE: `public`, or up to 8 comma-separated addresses — `pen:<name>` (exactly that pen) or `subtree:<name>` (that pen and everything below it). This NAMES others, so it is a SHARE and it is validated against the registry; `private: true` is the derived form that can only name the writer. Examples: `pen:james,pen:cline` = me and Cline and nobody else; `subtree:james` = James and his whole branch. Note that a pen above you does NOT see a `pen:` row by ancestry — ask for the ancestor explicitly if you want it. Omit to keep the stored audience."
-    )]
-    pub audience: Option<String>,
     #[serde(default)]
     #[schemars(
         description = "`keep_until` is a promise the store keeps: after that instant the row is gone from the live store — no read returns it, no version survives it, no tombstone remembers its key, and the queue cannot re-embed it. It is not gone from the world: the consistent snapshot holds it for up to 6 hours and the daily off-cluster backup for up to 7 days (168h TTL), and this store promises nothing beyond that window. A UTC timestamp `YYYY-MM-DD HH:MM:SS`; a bare date is refused. Set it at write time; extend by upserting again with a later stamp, or clear it with an empty string."
@@ -253,10 +226,6 @@ pub struct UpsertParams {
 
 impl UpsertParams {
     pub(super) fn into_patch(self) -> std::result::Result<store::Patch, String> {
-        let audience = self
-            .audience
-            .map(|a| crate::names::Audience::new(&a).map_err(|e| e.to_string()))
-            .transpose()?;
         Ok(store::Patch {
             acted_by: None,
             key: self.key.map(|k| crate::names::Key::slug(&k)),
@@ -266,8 +235,6 @@ impl UpsertParams {
             asserted_by: None,
             origin: self.origin,
             tags: self.tags,
-            private: self.private,
-            audience,
             keep_until: self.keep_until,
             from_record: self.from_record,
             version_note: self.version_note,
@@ -486,14 +453,6 @@ pub struct KeyParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct UnownedParams {
-    #[schemars(description = "Maximum rows to list, newest first. Default 50.")]
-    #[serde(default)]
-    pub limit: Option<i64>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct WhoisParams {
     #[schemars(description = "Pen name. Slug. `whoami` reports your own.")]
     pub pen: String,
@@ -575,7 +534,7 @@ introduces another subject or a dated occurrence, write a NEW memory (linked `[[
 `record append`, not an append. No key read, no title, no tags, no body resent: one call appends \
 the line to the existing memory and returns the version it superseded. It NEVER creates (a missing \
 key is refused and names `memory_upsert`, because a subject that does not exist yet needs a title) \
-and it never changes the title, audience, tags or an existing line, and it KEEPS the stored \
+and it never changes the title, tags or an existing line, and it KEEPS the stored \
 `keep_until` (use `memory_upsert` to extend or clear a deadline). A line the body already carries \
 is a no-op, so a retry is safe. Do not use this to keep one row alive forever: a subject with many \
 things to say is a set of linked scoped nuggets, not an append-only page.";
@@ -627,12 +586,10 @@ pub struct RenameParams {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FoldParams {
-    #[schemars(
-        description = "The key whose lines are appended to `into`. It is NOT deleted, keeps its owner, and can only be removed by the pen that answers for it."
-    )]
+    #[schemars(description = "The key whose lines are appended to `into`. It is NOT deleted.")]
     pub from: String,
     #[schemars(
-        description = "The key that gains the lines. Its title, audience and tags are untouched; only its body grows, by the lines of `from` it does not already carry."
+        description = "The key that gains the lines. Its title and tags are untouched; only its body grows, by the lines of `from` it does not already carry."
     )]
     pub into: String,
 }
@@ -642,7 +599,7 @@ Split one memory into scoped parts in ONE transaction while the source key becom
 part needs its own new `key`, `title` and `body`; `tags` is optional and defaults to the source's \
 tags. The source row is rewritten as a short index linking every part (its previous body is kept as \
 a version with note `split into <keys>`), and each part is written through the existing store path \
-with the source audience and keep_until, version note `split from <source>`, a link back to the hub \
+with the source keep_until, version note `split from <source>`, a link back to the hub \
 and links to its siblings. Incoming links to the source stay valid because the source key survives \
 as the hub; outbound links are rebuilt from the written bodies and every changed/created row is \
 queued for encode. Refused by the same write-authority and protected-lease rules on the source and \
@@ -699,21 +656,6 @@ pub struct RebalanceParams {
         description = "The fact to move: an exact line (whitespace-normalised) or an exact substring of one line in `from`."
     )]
     pub fact: String,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct AdoptParams {
-    #[schemars(description = "Memory key. Slug. You must be able to read the row.")]
-    pub key: String,
-    #[schemars(
-        description = "Set true only when the row ALREADY has an owner and you are an ancestor of it. An ownerless row never needs this."
-    )]
-    pub force: Option<bool>,
-    #[schemars(
-        description = "Optional owner: give the row to this pen instead of taking it yourself. A pen may name itself or its own subtree; naming anyone else is refused. Omit to adopt as yourself."
-    )]
-    pub to: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -775,10 +717,7 @@ pub struct ConfigGetParams {
 #[serde(deny_unknown_fields)]
 pub struct ConfigUnsetParams {
     #[schemars(
-        description = "The config item's name to REMOVE. The caller must be one the item's \
-                       `set_audience` addresses (you cannot unset what you could not set). If the \
-                       item is already absent the call is a no-op that reports `absent`. Case is \
-                       folded."
+        description = "The config item's name to REMOVE. If the item is already absent the call is a no-op that reports `absent`. Case is folded."
     )]
     pub key: String,
 }
@@ -787,9 +726,7 @@ pub struct ConfigUnsetParams {
 #[serde(deny_unknown_fields)]
 pub struct ConfigSetParams {
     #[schemars(
-        description = "The config item's name. It must ALREADY exist: `config_set` cannot \
-                             invent an item, because a value with no written ACL is whoever writes \
-                             it first."
+        description = "The config item's name. It must ALREADY exist: define it with `config_define` first."
     )]
     pub key: String,
     #[schemars(
@@ -813,19 +750,6 @@ pub struct ConfigDefineParams {
     #[schemars(description = "The value to store, as text. Non-empty.")]
     pub value: String,
     #[schemars(
-        description = "Who may WRITE the value: an audience — `pen:<name>`, `subtree:<name>`, or a \
-                       comma-separated list, up to 8. NOT `public`: a value anyone can write is not \
-                       configuration. You may only name addresses you can reach (yourself, a pen \
-                       below you, or anything under the root). On an existing item, rewriting this \
-                       audience follows the item's current `set_audience` write gate."
-    )]
-    pub set_audience: String,
-    #[schemars(
-        description = "Who may READ the item: `public` or the same `pen:` / `subtree:` grammar. You \
-                       may only name addresses you can reach."
-    )]
-    pub read_audience: String,
-    #[schemars(
         description = "REQUIRED: why this item exists / where the value came from. Configuration is \
                        the trust root, and the reason belongs on the row."
     )]
@@ -838,7 +762,7 @@ pub struct ConfigListParams {
     #[serde(default)]
     #[schemars(
         description = "Optional prefix to filter names by, e.g. `recess` or `recess_`. Omit for every \
-                       item you may read."
+                       item."
     )]
     pub prefix: Option<String>,
 }
@@ -867,7 +791,7 @@ pub struct ClaimReleaseParams {
     #[schemars(description = "The name the lease is over.")]
     pub name: String,
     #[schemars(
-        description = "Advisory. Authority is the PROVEN pen, compared with the row's owner: the holder may always release, and an ANCESTOR of the holder may release with a `reason`. The value here is history and cannot grant reach you do not have."
+        description = "Advisory. Authority is the PROVEN pen compared with the lease holder: the holder may always release, and an ANCESTOR of the holder may release with a `reason`. The value here is history and cannot grant reach you do not have."
     )]
     pub owner: Option<String>,
     #[schemars(
@@ -1036,9 +960,7 @@ pub struct DupesParams {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TagsMergeParams {
-    #[schemars(
-        description = "The tag to replace (normalized; must exist on at least one visible row)."
-    )]
+    #[schemars(description = "The tag to replace (normalized; must exist on at least one row).")]
     pub from: String,
     #[schemars(
         description = "The tag to merge it into (normalized). Known false friends such as `todo`/`todos` are refused."
@@ -1361,16 +1283,15 @@ no schedule — the brain owns the worker and calls this order: `short_term_clai
 `memory_upsert`/`memory_fold` → `short_term_receipt`. A row CREATED from an item MUST carry \
 `origin = \"short_term:<id>\"` (#390 §4). \
 Claim is atomic and oldest-first (`id ASC`), sets `status = grouped`, `claimed_at`, and \
-`claimed_by = <proven pen>`; the calling reader's visibility applies (NULL audience = private to its \
-author `pen:<pen>`). Only `kind = remember` is eligible; `forget` rows are executed with `short_term_forget`. Expired pending \
+`claimed_by = <proven pen>`. Only `kind = remember` is eligible; `forget` rows are executed with `short_term_forget`. Expired pending \
 items are moved to `short_term_discard` with reason `expired`, never silently skipped. A grouped claim \
 with no `filed_key` older than the hold returns to `pending` (crash recovery). Returns `{item}` (or \
 `{item: null}` when nothing is claimable).";
 
 pub(super) const SHORT_TERM_NEIGHBOURS_DESCRIPTION: &str = "\
 Advisory long-term context for one short-term item id: the nearest LONG-TERM memories by semantic + \
-lexical search over the item's information (reuses `memory_search`'s path and Reader visibility; no \
-visits/audit bump, no writes), plus every visible memory named in the item's `affects` hints with \
+lexical search over the item's information (reuses `memory_search`'s path; no \
+visits/audit bump, no writes), plus every memory named in the item's `affects` hints with \
 `via: \"affects\"` even when search missed it. Returns `{item, neighbours}` with each neighbour's \
 `key`, `title`, `snippet`, `via` (semantic/lexical/both/affects), `distance`/`score` — enough to \
 decide create/rewrite/discard, not a verdict. Expired rows are refused by id. Queue neighbours \
@@ -1383,7 +1304,7 @@ to each `affects` hint (rewrote / retired / linked / left alone); if a related n
 linked, say why in the receipt. Store verb only: no model/key/prompt.";
 
 pub(super) const SHORT_TERM_GROUP_PULL_DESCRIPTION: &str = "\
-Pull ONE consolidation group: pick the oldest visible pending `kind = remember` seed past the hold \
+Pull ONE consolidation group: pick the oldest pending `kind = remember` seed past the hold \
 (`short_term_hold_secs` config item, default 3600s since `created`; an item inside the hold is not a \
 seed), pull its pending queue neighbours via lexical `short_term_fts` terms and, when the \
 `short_term_vec` table and an embedder are available, semantic cosine (each neighbour states \
@@ -1402,7 +1323,7 @@ Store verb only: no model/key/prompt/schedule.";
 
 pub(super) const SHORT_TERM_GROUP_PEEK_DESCRIPTION: &str = "\
 READ-ONLY gate for the consolidator script: look for ONE due consolidation group exactly as \
-`short_term_group_pull` would pick it (oldest visible pending `kind = remember` seed past the hold, \
+`short_term_group_pull` would pick it (oldest pending `kind = remember` seed past the hold, \
 plus same-`about` / lexical / close-semantic pending neighbours; max_distance is the session \
 default) WITHOUT claiming, recovering, sweeping or changing any row. Returns `{group_id: null, \
 items, stale_claims, expired, lexical_error, semantic_error}`: `items` is empty when no seed is due, \
@@ -1412,7 +1333,7 @@ to decide whether an LLM worker should be woken (items non-empty OR stale_claims
 the worker then calls `short_term_group_pull` to recover/sweep, claim and process the group(s).";
 
 pub(super) const SHORT_TERM_GROUP_DESCRIPTION: &str = "\
-Read one short-term consolidation group by `group_id`, visible-scoped and oldest first (`id ASC`), \
+Read one short-term consolidation group by `group_id`, oldest first (`id ASC`), \
 with the full queue row fields. Read-only: no writes, no visits/audit. Use after \
 `short_term_group_pull`, then write memory via `memory_upsert`/`memory_fold` with \
 `origin = \"short_term:<id>\"`, then `short_term_receipt` per item.";
@@ -1426,8 +1347,7 @@ receipt for a missing row is refused) and set `status = filed`, `filed_key`, `re
 `discard` requires `reason` and MOVES the item to `short_term_discard` (kept searchable by its words \
 via FTS). A claimed item past its expiration is moved to `short_term_discard` with reason `expired`. \
 Guard: only the proven pen holding the claim (`claimed_by`) or an ancestor may receipt; an \
-unclaimed, already-filed, or stale claim (older than the hold) is refused with a named reason. Non-visible \
-callers get a uniform not-found. One item at a time. Keep the memory row small and well linked: \
+unclaimed, already-filed, or stale claim (older than the hold) is refused with a named reason. A caller that is not the holder or an ancestor is refused. One item at a time. Keep the memory row small and well linked: \
 prefer creating or rewriting a focused row (one claim/entity), reference related memories by key \
 as `[[key]]` in the body, and split rather than grow a row that is becoming fat. The receipt is \
 the place to say what happened to each neighbour / `affects` hint (rewrote / retired / linked / \
@@ -1435,37 +1355,36 @@ left alone) and why anything related was not linked. Order: claim/group_pull →
 → receipt.";
 
 pub(super) const SHORT_TERM_LIST_DESCRIPTION: &str = "\
-List short-term queue rows visible to the caller, oldest first (`id ASC`), with id, about, facts, tags, \
-information (derived searchable text), pen, kind, audience, expiration, created, status, claimed_at, \
+List short-term queue rows, oldest first (`id ASC`), with id, about, facts, tags, \
+information (derived searchable text), pen, kind, expiration, created, status, claimed_at, \
 claimed_by, encoded_at and age_s. Filter \
 `status` = `pending` (default) | `grouped` | `filed`, and `limit` (default 50, max 500). Expired rows \
 are omitted; this read is READ-ONLY (no writes, no visits/audit) — claim runs the expired/stale sweep. \
-Other pens' private rows are not returned (NULL audience = private to author `pen:<pen>`). Worker order: \
+Worker order: \
 claim/group_pull → neighbours → write memory via `memory_upsert`/`memory_fold` with \
 `origin = \"short_term:<id>\"` on a created row → receipt.";
 
 pub(super) const SHORT_TERM_REPORT_DESCRIPTION: &str = "\
 The weekly OUT-OF-BAND read of the short-term queue for the last `days` (default 7, max 365): a \
 read-only report the brain's weekly schedule calls; the store exposes the data, the brain writes \
-the report. Reader-scoped with the same audience rule as `short_term_list` (NULL audience = \
-private to author `pen:<pen>`). Returns `window {days, since, until}`; `discard {count, by_reason, \
-sample, total_relearned, relearned_rows}` where count/by_reason/total_relearned cover visible \
+the report. Returns `window {days, since, until}`; `discard {count, by_reason, \
+sample, total_relearned, relearned_rows}` where count/by_reason/total_relearned cover \
 discard rows discarded in the window, sample has up to `sample_limit` (default 10, max 100) newest \
 rows with id/about/facts/tags/information/pen/kind/reason/discarded_at/relearn_count/last_relearned_at/receipt, \
 total_relearned counts relearning matches in the window (later `learn` calls matching a \
-discarded item's visible content words; a hit increments and flags the discard row, never \
+discarded item's content words; a hit increments and flags the discard row, never \
 re-enqueues) and relearned_rows counts distinct discard rows matched in the window; `refusals \
 {count, over_cap_count, accepted_count, rate, over_cap_rate, by_size_bucket, sample}` covers remember \
-refusals in the window, with accepted_count counting visible short-term learn items created in the window \
+refusals in the window, with accepted_count counting short-term learn items created in the window \
 (queue + discard), rate = count / (count + accepted_count) and over_cap_rate = over_cap_count / \
 (count + accepted_count) (null when there were no attempts), fixed char buckets `0`, `1-50`, \
 `51-100`, `101-150`, `151-200`, `201-250`, `251+`, and sample has up to `sample_limit` newest rows \
 with id/about/facts/pen/size_chars/reason/at (refusals keep their text and a 30-day shelf life); `latency {filed_count, p50_seconds, \
-p90_seconds}` for visible learn rows filed in the window (created to resolved_at, nearest-rank \
+p90_seconds}` for learn rows filed in the window (created to resolved_at, nearest-rank \
 percentiles, null when none); `queue {pending, oldest_pending_age_s, grouped, discarded, \
-groups_of_one}` is the current visible snapshot: live pending/grouped learn rows excluding \
-expired, age of oldest pending, all-time visible discarded learn rows, and currently grouped \
-groups holding exactly one visible item. No writes, no visits/audit.";
+groups_of_one}` is the current snapshot: live pending/grouped learn rows excluding \
+expired, age of oldest pending, all-time discarded learn rows, and currently grouped \
+groups holding exactly one item. No writes, no visits/audit.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1593,7 +1512,7 @@ pub struct LearnParams {
 
 pub(super) const FORGET_DESCRIPTION: &str = "\
 Forget ONE memory: pass its memory key, or free text that resolves lexically to exactly one \
-visible live memory. The target is resolved and the caller's delete authority (owner / audience / \
+live memory. The target is resolved and the caller's delete authority (proven pen and \
 protected lease) is checked at enqueue; a queued intent is not authority and is re-checked at \
 execution. The forget item stores the target key and the expected title+body content hash. Zero \
 matches are discarded immediately with reason `no such target`; multiple matches are refused \
@@ -1603,15 +1522,13 @@ naming the candidate keys. Returns `{id, status: \"pending\", target_key}` or a 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ForgetParams {
-    #[schemars(
-        description = "A memory key, or free text naming one live memory visible to the caller."
-    )]
+    #[schemars(description = "A memory key, or free text naming one live memory.")]
     pub information: String,
 }
 
 pub(super) const SHORT_TERM_FORGET_DESCRIPTION: &str = "\
 Execute ONE pending `kind = forget` short-term item by id. Re-checks the requesting pen's delete \
-authority over the target (owner / audience / protected live lease), then the target's current \
+authority over the target (protected live lease), then the target's current \
 title+body hash against the hash recorded at enqueue. Missing target: the item moves to \
 `short_term_discard` with reason `no such target` (status `discarded`). Authority lost or target \
 changed: refused with a named reason, the item moves to `short_term_discard` with that reason, and \

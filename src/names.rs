@@ -7,7 +7,6 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::error::{Error, Result};
-use crate::store::audience::{self, Target};
 
 macro_rules! string_newtype {
     ($name:ident) => {
@@ -80,12 +79,6 @@ impl Pen {
         let name = name.trim();
         if name.is_empty() {
             return Err(Error::Invalid("a pen needs a name".into()));
-        }
-        if name.contains(',') {
-            return Err(Error::Invalid(format!(
-                "`{name}` cannot be a pen name: a comma is the audience separator, so a pen named \
-                 with one could never hold a private row"
-            )));
         }
         Ok(Pen(name.to_string()))
     }
@@ -293,153 +286,6 @@ impl FromSql for ChannelKey {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Audience(String);
-
-impl Default for Audience {
-    fn default() -> Self {
-        Audience::public()
-    }
-}
-
-impl Audience {
-    pub fn new(value: &str) -> Result<Self> {
-        Ok(Audience(audience::normalise(value)?))
-    }
-
-    pub fn public() -> Self {
-        Audience(audience::PUBLIC.to_string())
-    }
-
-    pub fn from_targets(targets: &[Target]) -> Self {
-        let value = if targets.is_empty() {
-            audience::PUBLIC.to_string()
-        } else {
-            targets
-                .iter()
-                .map(Target::token)
-                .collect::<Vec<_>>()
-                .join(",")
-        };
-        Audience(value)
-    }
-
-    pub fn parse(&self) -> Vec<Target> {
-        audience::parse(&self.0).unwrap_or_default()
-    }
-
-    pub fn is_public(&self) -> bool {
-        self.0 == audience::PUBLIC
-    }
-
-    pub fn effective(&self) -> &str {
-        audience::effective(&self.0)
-    }
-
-    pub fn effective_audience(&self) -> Audience {
-        Audience::new(self.effective()).unwrap_or_else(|_| Audience::public())
-    }
-
-    pub fn same(&self, other: &Audience) -> bool {
-        if self == other {
-            return true;
-        }
-        let mut a: Vec<String> = self.parse().into_iter().map(|t| t.token()).collect();
-        let mut b: Vec<String> = other.parse().into_iter().map(|t| t.token()).collect();
-        a.sort();
-        b.sort();
-        a == b
-    }
-
-    pub fn addresses(&self, pen: &Pen) -> bool {
-        let token = audience::pen(pen.as_str());
-        self.parse().iter().any(|t| t.token() == token)
-    }
-
-    /// The audience for a write: `public` unless `private`, which names the proven pen alone.
-    pub fn for_write(private: bool, who: Option<&Pen>) -> Result<Self> {
-        if !private {
-            return Ok(Audience::public());
-        }
-        match who {
-            Some(name) if !name.is(crate::identity::ANONYMOUS) => {
-                Audience::new(&audience::pen(name.as_str()))
-            }
-            _ => Err(Error::Invalid(
-                "a `private` write needs a PROVEN pen: it is private TO SOMEONE, and an anonymous \
-                 connection is nobody. Send the identity pair, or write it public."
-                    .into(),
-            )),
-        }
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// The normalised audience, after checking that every named pen exists in the registry.
-    pub fn validated(conn: &rusqlite::Connection, spec: &str) -> Result<Self> {
-        let audience = Audience::new(spec)?;
-        if audience.is_public() {
-            return Ok(audience);
-        }
-        for target in audience.parse() {
-            if crate::store::pen::id(conn, &target.name)?.is_none() {
-                return Err(Error::Invalid(format!(
-                    "`{}` names no pen: an audience must name a pen that exists, or it is a row nobody \
-                     can ever read",
-                    target.name
-                )));
-            }
-        }
-        Ok(audience)
-    }
-
-    pub fn is_valid(value: &str) -> bool {
-        Audience::new(value).is_ok()
-    }
-}
-
-string_newtype!(Audience);
-
-impl TryFrom<&str> for Audience {
-    type Error = Error;
-
-    fn try_from(value: &str) -> Result<Self> {
-        Audience::new(value)
-    }
-}
-
-impl TryFrom<String> for Audience {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        Audience::new(&value)
-    }
-}
-
-impl FromStr for Audience {
-    type Err = Error;
-
-    fn from_str(s: &str) -> Result<Self> {
-        Audience::new(s)
-    }
-}
-
-impl<'de> Deserialize<'de> for Audience {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        let raw = String::deserialize(deserializer)?;
-        Audience::new(&raw).map_err(serde::de::Error::custom)
-    }
-}
-
-impl FromSql for Audience {
-    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
-        let raw = value.as_str()?;
-        Audience::new(raw).map_err(|e| FromSqlError::Other(Box::new(e)))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,9 +300,9 @@ mod tests {
     }
 
     #[test]
-    fn a_pen_needs_a_name_and_no_comma() {
+    fn a_pen_needs_a_name() {
         assert!(Pen::new("   ").is_err());
-        assert!(Pen::new("a,b").is_err());
+        assert!(Pen::new("a,b").is_ok());
     }
 
     #[test]
@@ -475,22 +321,5 @@ mod tests {
         assert!(ChannelKey::new("-leading").is_err());
         assert!(ChannelKey::new("a-b_c9").is_ok());
         assert!(ChannelKey::new(&"a".repeat(49)).is_err());
-    }
-
-    #[test]
-    fn an_audience_parses_and_normalises_once() {
-        let a = Audience::new(" PEN:James , subtree:Stet ").unwrap();
-        assert_eq!(a.as_str(), "pen:james,subtree:stet");
-        assert!(!a.is_public());
-        assert!(a.addresses(&Pen::new("James").unwrap()));
-        assert!(!a.addresses(&Pen::new("stet").unwrap()));
-        assert!(Audience::new("private").is_err());
-        assert!(Audience::new("pen:").is_err());
-        assert_eq!(Audience::default(), Audience::new("public").unwrap());
-        assert!(
-            Audience::new("pen:stet,subtree:stet")
-                .unwrap()
-                .same(&Audience::new("subtree:stet, pen:stet").unwrap())
-        );
     }
 }

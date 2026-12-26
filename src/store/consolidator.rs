@@ -16,10 +16,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::embed::Embedder;
 use crate::error::{Error, Result};
-use crate::names::{Audience, Key, Pen};
+use crate::names::{Key, Pen};
 use crate::search::{self, Query};
-use crate::store::audience::{self, Reader};
-use crate::store::visibility::AudienceResolver;
 use crate::store::{clock, pen as pens};
 
 mod decisions;
@@ -49,7 +47,7 @@ pub const DEFAULT_LIST_LIMIT: usize = 50;
 pub const MAX_LIST_LIMIT: usize = 500;
 
 const COLUMNS: &str = "id, information, about, facts, tags, affects, pen, kind, target_key, \
-                       audience, expiration, created, status, claimed_at, claimed_by, group_id, \
+                       expiration, created, status, claimed_at, claimed_by, group_id, \
                        receipt, filed_key, resolved_at, encoded_at, target_hash";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,8 +62,6 @@ pub struct Item {
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_key: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub audience: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expiration: Option<String>,
     pub created: String,
@@ -150,18 +146,17 @@ fn row_to_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
         pen: r.get(6)?,
         kind: r.get(7)?,
         target_key: r.get(8)?,
-        audience: r.get(9)?,
-        expiration: r.get(10)?,
-        created: r.get(11)?,
-        status: r.get(12)?,
-        claimed_at: r.get(13)?,
-        claimed_by: r.get(14)?,
-        group_id: r.get(15)?,
-        receipt: r.get(16)?,
-        filed_key: r.get(17)?,
-        resolved_at: r.get(18)?,
-        encoded_at: r.get(19)?,
-        target_hash: r.get(20)?,
+        expiration: r.get(9)?,
+        created: r.get(10)?,
+        status: r.get(11)?,
+        claimed_at: r.get(12)?,
+        claimed_by: r.get(13)?,
+        group_id: r.get(14)?,
+        receipt: r.get(15)?,
+        filed_key: r.get(16)?,
+        resolved_at: r.get(17)?,
+        encoded_at: r.get(18)?,
+        target_hash: r.get(19)?,
         age_s: 0,
     })
 }
@@ -185,16 +180,6 @@ fn fetch(conn: &Connection, id: i64) -> Result<Option<Item>> {
         .optional()?)
 }
 
-/// The short-term audience rule: a non-NULL audience goes through `Reader::sees`; NULL is
-/// the store's default private-to-author policy, `pen:<pen>`.
-pub(crate) fn audience_visible(reader: &Reader, pen_name: &str, stored: Option<&str>) -> bool {
-    let audience = match stored {
-        Some(raw) => Audience::new(raw),
-        None => Audience::new(&audience::pen(pen_name)),
-    };
-    audience.is_ok_and(|a| reader.sees(&a))
-}
-
 /// Recover a claim that was grouped with no filed_key and whose claim is older than the hold.
 pub fn recover_stale(conn: &Connection, now: &str) -> Result<usize> {
     let offset = format!("-{CLAIM_HOLD_SECS} seconds");
@@ -215,9 +200,9 @@ pub fn recover_stale(conn: &Connection, now: &str) -> Result<usize> {
 fn sweep_expired(conn: &Connection, now: &str) -> Result<usize> {
     let moved = conn.execute(
         "INSERT INTO short_term_discard
-            (information, about, facts, tags, affects, pen, kind, target_key, audience, expiration,
+            (information, about, facts, tags, affects, pen, kind, target_key, expiration,
              created, discarded_at, reason, group_id, receipt)
-         SELECT information, about, facts, tags, affects, pen, kind, target_key, audience, expiration,
+         SELECT information, about, facts, tags, affects, pen, kind, target_key, expiration,
                 created, ?1, 'expired', group_id, receipt
            FROM short_term
           WHERE kind = 'remember'
@@ -246,24 +231,18 @@ pub fn claim(conn: &Connection, caller: &Pen) -> Result<Option<Item>> {
     let now = clock::now(&tx)?;
     recover_stale(&tx, &now)?;
     sweep_expired(&tx, &now)?;
-    let reader = Reader::pen(caller).in_tree(&tx);
-    let candidates: Vec<(i64, String, Option<String>)> = {
+    let candidates: Vec<i64> = {
         let mut stmt = tx.prepare(
-            "SELECT id, pen, audience FROM short_term
+            "SELECT id FROM short_term
               WHERE status = 'pending'
                 AND kind = 'remember'
                 AND (expiration IS NULL OR expiration > ?1)
               ORDER BY id ASC",
         )?;
-        let rows = stmt.query_map(params![now], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<String>>(2)?))
-        })?;
+        let rows = stmt.query_map(params![now], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    for (id, pen_name, audience) in candidates {
-        if !audience_visible(&reader, &pen_name, audience.as_deref()) {
-            continue;
-        }
+    for id in candidates {
         let found = tx
             .query_row(
                 &format!(
@@ -322,18 +301,10 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
             input.id
         )));
     };
-    let reader = Reader::pen(caller).in_tree(&tx);
-    let visible = audience_visible(&reader, &item.pen, item.audience.as_deref());
     let holder_ok = match item.claimed_by.as_deref() {
         Some(claimed_by) => holder_allowed(&tx, caller, claimed_by)?,
         None => false,
     };
-    if !visible && !holder_ok {
-        return Err(Error::Invalid(format!(
-            "no such short-term item: {}",
-            input.id
-        )));
-    }
     if item.status == "filed" {
         return Err(Error::Invalid(format!(
             "short-term item {} is already filed at `{}`; a receipt is recorded once",
@@ -369,9 +340,9 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
     {
         tx.execute(
             "INSERT INTO short_term_discard
-                (information, about, facts, tags, affects, pen, kind, target_key, audience,
+                (information, about, facts, tags, affects, pen, kind, target_key,
                  expiration, created, discarded_at, reason, group_id, receipt)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'expired', ?13, ?14)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'expired', ?12, ?13)",
             params![
                 item.information,
                 item.about,
@@ -381,7 +352,6 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
                 item.pen,
                 item.kind,
                 item.target_key.as_deref(),
-                item.audience.as_deref(),
                 item.expiration.as_deref(),
                 item.created,
                 now,
@@ -439,14 +409,6 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
                      row is a lie"
                 )));
             }
-            let reader = Reader::pen(caller).in_tree(&tx);
-            let resolver = AudienceResolver::new(&reader);
-            if !resolver.allows_at(&tx, key.as_str(), &now)? {
-                return Err(Error::Invalid(format!(
-                    "filed_key `{key}` does not name an existing memory row you can read; a \
-                     receipt for a missing row is a lie"
-                )));
-            }
             let after = body_chars(&tx, key.as_str())?;
             let before = if outcome == "rewrite" {
                 previous_body_chars(&tx, key.as_str())?.or(after)
@@ -491,9 +453,9 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
                 .to_string();
             tx.execute(
                 "INSERT INTO short_term_discard
-                    (information, about, facts, tags, affects, pen, kind, target_key, audience,
+                    (information, about, facts, tags, affects, pen, kind, target_key,
                      expiration, created, discarded_at, reason, group_id, receipt)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     item.information,
                     item.about,
@@ -503,7 +465,6 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
                     item.pen,
                     item.kind,
                     item.target_key.as_deref(),
-                    item.audience.as_deref(),
                     item.expiration.as_deref(),
                     item.created,
                     now,
@@ -568,7 +529,7 @@ fn forget_refusal(
 
 pub fn execute_forget(
     conn: &Connection,
-    caller: &Pen,
+    _caller: &Pen,
     id: i64,
     receipt: Option<&str>,
 ) -> Result<ForgetExecution> {
@@ -581,15 +542,6 @@ pub fn execute_forget(
     let Some(item) = fetch(&tx, id)? else {
         return Err(Error::Invalid(format!("no such short-term item: {id}")));
     };
-    let reader = Reader::pen(caller).in_tree(&tx);
-    let visible = audience_visible(&reader, &item.pen, item.audience.as_deref());
-    let holder_ok = match item.claimed_by.as_deref() {
-        Some(claimed_by) => holder_allowed(&tx, caller, claimed_by)?,
-        None => false,
-    };
-    if !visible && !holder_ok {
-        return Err(Error::Invalid(format!("no such short-term item: {id}")));
-    }
     if item.kind != "forget" {
         return Err(Error::Invalid(format!(
             "short-term item {} has kind `{}`; short_term_forget executes forget items only",
@@ -658,7 +610,7 @@ pub fn execute_forget(
         return Ok(out);
     }
     let key = Key::new(&target_key)?;
-    if !crate::store::delete::delete_rows(&tx, &key, Some(&requester), true)? {
+    if !crate::store::delete::delete_rows(&tx, &key, Some(&requester))? {
         let reason = crate::store::short_term::NO_SUCH_TARGET.to_string();
         let discard_id =
             move_forget_to_discard(&tx, &item, &now, &reason, receipt_text.as_deref())?;
@@ -695,12 +647,7 @@ pub fn execute_forget(
 }
 
 /// List queue rows visible to `reader`, oldest first. Read-only: no sweep, no visits/audit.
-pub fn list(
-    conn: &Connection,
-    reader: &Reader,
-    status: Option<&str>,
-    limit: usize,
-) -> Result<Vec<Item>> {
+pub fn list(conn: &Connection, status: Option<&str>, limit: usize) -> Result<Vec<Item>> {
     let now = clock::now(conn)?;
     let status = status
         .map(str::trim)
@@ -724,9 +671,6 @@ pub fn list(
     };
     let mut out = Vec::new();
     for mut item in rows {
-        if !audience_visible(reader, &item.pen, item.audience.as_deref()) {
-            continue;
-        }
         item.age_s = age_of(conn, &now, &item.created)?;
         out.push(item);
         if out.len() >= limit {
@@ -737,11 +681,10 @@ pub fn list(
 }
 
 /// Advisory long-term neighbours for one short-term item: semantic + lexical via
-/// `search::run` (the existing search path and visibility rules). No visits/audit bump.
+/// `search::run` (the existing search path). No visits/audit bump.
 pub fn neighbours(
     conn: &Connection,
     embedder: Option<&dyn Embedder>,
-    reader: &Reader,
     id: i64,
     limit: usize,
     max_distance: Option<f32>,
@@ -750,9 +693,6 @@ pub fn neighbours(
     let Some(mut item) = fetch(conn, id)? else {
         return Err(Error::Invalid(format!("no such short-term item: {id}")));
     };
-    if !audience_visible(reader, &item.pen, item.audience.as_deref()) {
-        return Err(Error::Invalid(format!("no such short-term item: {id}")));
-    }
     if item
         .expiration
         .as_deref()
@@ -770,7 +710,7 @@ pub fn neighbours(
         max_distance,
         ..Default::default()
     };
-    let bundle = search::run(conn, embedder, reader, &query)?;
+    let bundle = search::run(conn, embedder, &query)?;
     let mut neighbours = Vec::new();
     for hit in bundle.hits.into_iter().take(limit) {
         let snippet = crate::store::get(conn, &hit.key)?
@@ -792,6 +732,6 @@ pub fn neighbours(
             score: hit.score,
         });
     }
-    hints::append_affects_hints(conn, reader, &item, &mut neighbours, &now)?;
+    hints::append_affects_hints(conn, &item, &mut neighbours, &now)?;
     Ok(Neighbours { item, neighbours })
 }

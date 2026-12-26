@@ -139,18 +139,6 @@ fn under_cap_enqueues_pending_for_the_pen_and_creates_no_memory_row() {
 }
 
 #[test]
-fn learned_items_default_to_public_audience() {
-    let conn = store();
-    let id = learn(&conn, "thing", &["a fact"], &[], &pen("cline"), None).expect("learn");
-    let audience: Option<String> = conn
-        .query_row("SELECT audience FROM short_term WHERE id = ?1", [id], |r| {
-            r.get(0)
-        })
-        .expect("audience");
-    assert_eq!(audience.as_deref(), Some("public"));
-}
-
-#[test]
 fn exact_boundary_250_is_accepted_and_251_refuses_with_sentence_and_refusal_row() {
     let conn = store();
     let ok = "a".repeat(250);

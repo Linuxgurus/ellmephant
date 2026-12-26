@@ -7,8 +7,7 @@ use serde::Serialize;
 use crate::embed::projection;
 use crate::error::{Error, Result};
 use crate::index;
-use crate::names::{Audience, Key, Pen};
-use crate::store::audience::ReportScope;
+use crate::names::{Key, Pen};
 
 pub(in crate::store) static LINK_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[\[([a-z0-9-]+)\]\]").expect("link regex is valid"));
@@ -111,25 +110,18 @@ pub(in crate::store) fn rewrite_bodies(
     skip: Option<i64>,
     note: &str,
 ) -> Result<usize> {
-    let rows: Vec<(i64, String, String, Audience)> = {
-        let mut stmt = conn.prepare("SELECT id, key, body, audience FROM memory ORDER BY id")?;
-        let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+    let rows: Vec<(i64, String, String)> = {
+        let mut stmt = conn.prepare("SELECT id, key, body FROM memory ORDER BY id")?;
+        let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         mapped.collect::<rusqlite::Result<Vec<_>>>()?
     };
     let mut bodies = 0;
-    for (id, key, body, audience) in rows {
+    for (id, key, body) in rows {
         if Some(id) == skip {
             continue;
         }
         let (next, changed) = rewrite_links(&body, from, to);
         if changed {
-            crate::store::allusion::guard_allusion(
-                conn,
-                &key,
-                &audience,
-                &next,
-                Some((&audience, &body)),
-            )?;
             crate::store::version::snapshot(conn, Kind::Memory, id, &key, Some(note))?;
             conn.execute(
                 "UPDATE memory SET body = ?2, updated = datetime('now') WHERE id = ?1",
@@ -175,17 +167,7 @@ pub fn group_dangling(rows: Vec<(String, Kind, String)>) -> Result<Vec<Dangling>
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Audit {
-    pub scope_info: ReportScope,
-    /// Edges whose target genuinely does not exist. Visible to every reader that can see the
-    /// referrer, because a broken link is the one thing the referrer can repair itself.
     pub dangling: Vec<DanglingEdge>,
-    /// Edges whose target exists but whose audience is narrower than the referrer's: a public
-    /// body pointing at a private key. Neither dangling (the target is there) nor healthy (most
-    /// readers cannot follow it), so it is its own state rather than a lie in either list.
-    ///
-    /// `Some` only for a maintenance reader. `None` is not "none exist" — it is "this reader is
-    /// not shown the class at all", which is the same absence every other surface keeps.
-    pub withheld: Option<Vec<DanglingEdge>>,
 }
 
 impl Audit {
@@ -196,37 +178,22 @@ impl Audit {
 
 type DanglingRow = (String, Kind, String, Kind);
 
-pub fn dangling(
-    conn: &Connection,
-    reader: &crate::store::audience::Reader,
-) -> Result<Vec<Dangling>> {
+pub fn dangling(conn: &Connection) -> Result<Vec<Dangling>> {
     group_dangling(
-        dangling_rows(conn, reader)?
+        dangling_rows(conn)?
             .into_iter()
             .map(|(to_key, to_type, from_key, _)| (to_key, to_type, from_key))
             .collect(),
     )
 }
 
-pub fn dangling_edges(
-    conn: &Connection,
-    reader: &crate::store::audience::Reader,
-) -> Result<Vec<DanglingEdge>> {
-    Ok(edges(dangling_rows(conn, reader)?))
+pub fn dangling_edges(conn: &Connection) -> Result<Vec<DanglingEdge>> {
+    Ok(edges(dangling_rows(conn)?))
 }
 
-/// Every broken edge visible to this reader, and the cross-audience edges that a per-reader
-/// audit must keep out of both lists (shown only to a maintenance reader).
-pub fn audit(conn: &Connection, reader: &crate::store::audience::Reader) -> Result<Audit> {
-    let withheld = if reader.is_maintenance() {
-        Some(edges(crate::store::allusion::withheld_rows(conn)?))
-    } else {
-        None
-    };
+pub fn audit(conn: &Connection) -> Result<Audit> {
     Ok(Audit {
-        scope_info: ReportScope::of(conn, reader)?,
-        dangling: edges(dangling_rows(conn, reader)?),
-        withheld,
+        dangling: edges(dangling_rows(conn)?),
     })
 }
 
@@ -254,14 +221,11 @@ pub fn dangling_targets(edges: &[DanglingEdge]) -> usize {
 /// Broken edges whose referrer this reader may see. The target's existence is read from truth (a
 /// key that is not in `memory`), never from the reader's scope: a private target still resolves,
 /// so it is not reported as missing to anyone.
-fn dangling_rows(
-    conn: &Connection,
-    reader: &crate::store::audience::Reader,
-) -> Result<Vec<DanglingRow>> {
-    let scope = crate::store::audience::Scope::all_live();
+fn dangling_rows(conn: &Connection) -> Result<Vec<DanglingRow>> {
+    let scope = crate::store::scope::Scope::all_live();
     let rows = scope.rows(
         conn,
-        "SELECT l.to_key, l.to_type, m.key, m.audience FROM memory_link l
+        "SELECT l.to_key, l.to_type, m.key, 'memory' FROM memory_link l
            JOIN memory m ON m.id = l.from_id
           WHERE l.to_type = 'memory'
             AND l.to_key NOT IN (SELECT key FROM memory)
@@ -272,15 +236,11 @@ fn dangling_rows(
                 r.get::<_, String>(0)?,
                 Kind::from_stored(&r.get::<_, String>(1)?),
                 r.get::<_, String>(2)?,
-                r.get::<_, Audience>(3)?,
+                Kind::from_stored(&r.get::<_, String>(3)?),
             ))
         },
     )?;
-    let mut out: Vec<DanglingRow> = rows
-        .into_iter()
-        .filter(|(_, _, _, audience)| reader.sees(audience))
-        .map(|(to_key, to_type, from_key, _)| (to_key, to_type, from_key, Kind::Memory))
-        .collect();
+    let mut out: Vec<DanglingRow> = rows;
     out.sort_by(|a, b| {
         a.0.cmp(&b.0)
             .then_with(|| a.1.cmp(&b.1))
@@ -362,15 +322,10 @@ pub fn merge_into(
         params![from_id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let (into_title, into_body, into_keep, into_audience): (
-        String,
-        String,
-        Option<String>,
-        Audience,
-    ) = conn.query_row(
-        "SELECT title, body, keep_until, audience FROM memory WHERE id = ?1",
+    let (into_title, into_body, into_keep): (String, String, Option<String>) = conn.query_row(
+        "SELECT title, body, keep_until FROM memory WHERE id = ?1",
         params![into_id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let integrated = missing_lines(&from_body, &into_body);
     let mut into_after = into_body.clone();
@@ -379,13 +334,6 @@ pub fn merge_into(
     if !integrated.is_empty() {
         let body = format!("{}\n{}", into_body.trim_end(), integrated.join("\n"));
         into_after = body.clone();
-        crate::store::allusion::guard_allusion(
-            &tx,
-            &into,
-            &into_audience,
-            &body,
-            Some((&into_audience, into_body.as_str())),
-        )?;
         let keep_until = crate::store::clock::earlier(from_keep.as_deref(), into_keep.as_deref());
         crate::store::version::snapshot(
             &tx,
@@ -504,43 +452,28 @@ pub fn fold_into(
 
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
 
-    let body_of = |key: &Key| -> Result<(String, Audience, Option<String>)> {
+    let body_of = |key: &Key| -> Result<(String, Option<String>)> {
         tx.query_row(
-            "SELECT body, audience, keep_until FROM memory
+            "SELECT body, keep_until FROM memory
               WHERE key = ?1 AND (keep_until IS NULL OR keep_until > datetime('now'))",
             params![key],
-            |r| -> rusqlite::Result<(String, Audience, Option<String>)> {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            },
+            |r| -> rusqlite::Result<(String, Option<String>)> { Ok((r.get(0)?, r.get(1)?)) },
         )
         .optional()?
         .ok_or_else(|| Error::NotFound(key.to_string()))
     };
-    let (into_id, into_title, into_body, into_audience, into_keep) = tx
+    let (into_id, into_title, into_body, into_keep) = tx
         .query_row(
-            "SELECT id, title, body, audience, keep_until FROM memory
+            "SELECT id, title, body, keep_until FROM memory
               WHERE key = ?1 AND (keep_until IS NULL OR keep_until > datetime('now'))",
             params![into],
-            |r| -> rusqlite::Result<(i64, String, String, Audience, Option<String>)> {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            |r| -> rusqlite::Result<(i64, String, String, Option<String>)> {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             },
         )
         .optional()?
         .ok_or_else(|| Error::NotFound(into.to_string()))?;
-    let (from_body, from_audience, from_keep) = body_of(&from)?;
-
-    if !crate::store::may_read_audience(&tx, actor, &from_audience)? {
-        return Err(Error::Forbidden(format!(
-            "cannot fold `{from}`: its audience does not include the pen doing it. Folding copies \
-             prose, and copying is reading."
-        )));
-    }
-    if !crate::store::may_read_audience(&tx, actor, &into_audience)? {
-        return Err(Error::Forbidden(format!(
-            "cannot fold into `{into}`: its audience does not include the pen doing it. A row you \
-             cannot read is not a row you may append to."
-        )));
-    }
+    let (from_body, from_keep) = body_of(&from)?;
     crate::store::guard_protected_lease(&tx, &into, Some(actor))?;
 
     let integrated = missing_lines(&from_body, &into_body);
@@ -554,13 +487,6 @@ pub fn fold_into(
     }
 
     let body = format!("{}\n{}", into_body.trim_end(), integrated.join("\n"));
-    crate::store::allusion::guard_allusion(
-        &tx,
-        &into,
-        &into_audience,
-        &body,
-        Some((&into_audience, into_body.as_str())),
-    )?;
     crate::store::version::snapshot(
         &tx,
         Kind::Memory,
@@ -622,19 +548,8 @@ pub struct Backlink {
     pub from_type: Kind,
 }
 
-pub fn backlinks(
-    conn: &Connection,
-    key: &str,
-    reader: &crate::store::audience::Reader,
-) -> Result<Vec<Backlink>> {
-    let resolver = crate::store::visibility::AudienceResolver::new(reader);
-    let now = crate::store::clock::now(conn)?;
-    if let Some(row) = resolver.row(conn, key)?
-        && !resolver.sees(&row, &now)
-    {
-        return Ok(Vec::new());
-    }
-    let scope = reader.scope();
+pub fn backlinks(conn: &Connection, key: &str) -> Result<Vec<Backlink>> {
+    let scope = crate::store::scope::Scope::all_live();
     let rows = scope.query(
         conn,
         "SELECT m.key, m.title FROM memory_link l JOIN memory m ON m.id = l.from_id

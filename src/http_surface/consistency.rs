@@ -2,7 +2,7 @@ use super::*;
 
 pub async fn diff(
     server: Server,
-    caller: crate::identity::Caller,
+    _caller: crate::identity::Caller,
     Path(key): Path<String>,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
@@ -13,11 +13,8 @@ pub async fn diff(
         Err(msg) => return Err(ApiError::bad(json, msg)),
     };
     let lookup = crate::names::Key::new(&key).map_err(|e| ApiError::store(json, e))?;
-    let reader = reader_from(&caller);
     match server
-        .with_read("memory_diff", reader, move |s| {
-            s.state_vs_record(&lookup, n)
-        })
+        .with_read("memory_diff", move |s| s.state_vs_record(&lookup, n))
         .await
     {
         Ok(view) => present(

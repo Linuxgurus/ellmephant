@@ -1,4 +1,4 @@
-use crate::mcp::context::{caller_of, pen_name, reader_of};
+use crate::mcp::context::{caller_of, pen_name};
 use crate::mcp::*;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{tool, tool_router};
@@ -25,18 +25,14 @@ impl MemoryServer {
             .cloned();
         let caller = pen.clone();
         let out = self
-            .with_read(
-                "channel_list",
-                reader_of(&ctx, self.declared.as_deref(), &self.paths),
-                move |s| {
-                    let channels = s.channels()?;
-                    let unread = match caller.as_ref() {
-                        Some(p) => s.channel_unread(p)?,
-                        None => Vec::new(),
-                    };
-                    Ok((channels, unread))
-                },
-            )
+            .with_read("channel_list", move |s| {
+                let channels = s.channels()?;
+                let unread = match caller.as_ref() {
+                    Some(p) => s.channel_unread(p)?,
+                    None => Vec::new(),
+                };
+                Ok((channels, unread))
+            })
             .await?;
         let (channels, unread) = out;
         serde_json::to_string(&serde_json::json!({
@@ -135,12 +131,8 @@ impl MemoryServer {
             Some(after) => after,
             None => {
                 let who = pen.clone();
-                self.with_read(
-                    "channel_wait",
-                    reader_of(&ctx, self.declared.as_deref(), &self.paths),
-                    move |s| s.channel_head(&who),
-                )
-                .await?
+                self.with_read("channel_wait", move |s| s.channel_head(&who))
+                    .await?
             }
         };
         let deadline = std::time::Instant::now()
@@ -148,11 +140,7 @@ impl MemoryServer {
         loop {
             let who = pen.clone();
             let rows = self
-                .with_read(
-                    "channel_wait",
-                    reader_of(&ctx, self.declared.as_deref(), &self.paths),
-                    move |s| s.channel_since(&who, after, 200),
-                )
+                .with_read("channel_wait", move |s| s.channel_since(&who, after, 200))
                 .await?;
             if !rows.is_empty() || std::time::Instant::now() >= deadline {
                 let truncated = rows.len() >= 200;

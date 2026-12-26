@@ -46,9 +46,8 @@ fn downgrade(conn: &Connection) {
 
 fn insert_memory(conn: &Connection, key: &str, body: &str, tags: &str) {
     conn.execute(
-        "INSERT INTO memory (key, title, body, tags, asserted_by, audience, owner)
-         VALUES (?1, ?1, ?2, ?3, 'anonymous', 'public',
-                 (SELECT id FROM pen WHERE name = 'commons'))",
+        "INSERT INTO memory (key, title, body, tags, asserted_by)
+         VALUES (?1, ?1, ?2, ?3, 'anonymous')",
         rusqlite::params![key, body, tags],
     )
     .unwrap();
@@ -99,9 +98,9 @@ fn projects_migrate_to_tagged_memories_and_their_links_follow() {
 
     let conn = db::open(&paths).expect("reopen runs 0076");
     assert_eq!(migrate::version(&conn).unwrap(), migrate::latest());
-    let row: (String, String, String, String, String, String, String) = conn
+    let row: (String, String, String, String, String, String) = conn
         .query_row(
-            "SELECT title, body, tags, source, audience, asserted_by, edited_by
+            "SELECT title, body, tags, source, asserted_by, edited_by
                FROM memory WHERE key = 'alpha'",
             [],
             |r| {
@@ -112,7 +111,6 @@ fn projects_migrate_to_tagged_memories_and_their_links_follow() {
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
-                    r.get(6)?,
                 ))
             },
         )
@@ -120,7 +118,7 @@ fn projects_migrate_to_tagged_memories_and_their_links_follow() {
     assert_eq!(row.0, "Alpha");
     assert!(row.1.contains("## Goal\nship it"));
     assert!(row.1.contains("line one\nline two [[ghost]]"));
-    assert!(row.1.contains("owner: Cline, James"));
+    assert!(!row.1.contains("owner:"));
     assert!(!row.1.contains("preload:"));
     assert!(row.2.split(',').any(|t| t == "project"));
     assert!(row.2.split(',').any(|t| t == "status:active"));
@@ -128,15 +126,13 @@ fn projects_migrate_to_tagged_memories_and_their_links_follow() {
     assert!(row.2.split(',').any(|t| t == "infra"));
     assert!(!row.2.split(',').any(|t| t == "prj:alpha"));
     assert_eq!(row.3, "migration:0076");
-    assert_eq!(row.4, "public");
-    assert_eq!(row.5, "stet");
-    assert_eq!(row.6, "cline");
+    assert_eq!(row.4, "stet");
+    assert_eq!(row.5, "cline");
 
     let doc = project_memory::parse("alpha", "Alpha", &row.2, &row.1).unwrap();
     assert_eq!(doc.status, "active");
     assert_eq!(doc.goal, "ship it");
     assert_eq!(doc.state, "line one\nline two [[ghost]]");
-    assert_eq!(doc.owner, vec!["Cline", "James"]);
     assert_eq!(doc.start_date, "2026-01-03");
 
     let member: (String, String) = conn
@@ -310,8 +306,7 @@ fn project_reader_lists_open_tagged_memories_only() {
         "project,status:done",
     );
     insert_memory(&conn, "ordinary", "no project tag", "");
-    let docs = project_memory::list_open(&conn, &ellmephant::store::audience::Reader::everything())
-        .unwrap();
+    let docs = project_memory::list_open(&conn).unwrap();
     assert_eq!(docs.len(), 1);
     assert_eq!(docs[0].key, "open-one");
     assert_eq!(docs[0].status, "active");

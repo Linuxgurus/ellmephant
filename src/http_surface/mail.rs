@@ -120,7 +120,7 @@ pub async fn mail_index(
         .clamp(1, 500);
     let reader = mail_reader_identity(&caller, json)?;
     match server
-        .with_read("mail_index", reader_from(&caller), move |s| {
+        .with_read("mail_index", move |s| {
             Ok((
                 s.mail_index(&reader, before, count)?,
                 s.mail_head(&reader)?,
@@ -167,7 +167,7 @@ pub async fn mail_search(
         .clamp(1, 500);
     let reader = mail_reader_identity(&caller, json)?;
     match server
-        .with_read("mail_search", reader_from(&caller), move |s| {
+        .with_read("mail_search", move |s| {
             Ok((
                 s.mail_search(&reader, &needle, before, count)?,
                 s.mail_head(&reader)?,
@@ -419,7 +419,7 @@ pub async fn mail_surrogate_list(
     let subject_pen =
         crate::names::Pen::new(&subject).map_err(|e| ApiError::bad(json, e.to_string()))?;
     match server
-        .with_read("mail_surrogate_list", reader_from(&caller), move |s| {
+        .with_read("mail_surrogate_list", move |s| {
             s.mail_surrogates_of(&subject_pen)
         })
         .await

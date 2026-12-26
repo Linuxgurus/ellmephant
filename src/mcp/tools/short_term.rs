@@ -1,4 +1,4 @@
-use crate::mcp::context::{pen_name, reader_of};
+use crate::mcp::context::pen_name;
 use crate::mcp::*;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{tool, tool_router};
@@ -74,16 +74,15 @@ impl MemoryServer {
     )]
     async fn short_term_group_peek(
         &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<ShortTermGroupPullParams>,
     ) -> std::result::Result<String, String> {
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let limit = p
             .limit
             .unwrap_or(store::consolidator::DEFAULT_GROUP_LIMIT)
             .clamp(1, store::consolidator::MAX_GROUP_LIMIT);
         let out = self
-            .with_read("short_term_group_peek", reader, move |s| {
+            .with_read("short_term_group_peek", move |s| {
                 s.short_term_group_peek(limit)
             })
             .await
@@ -106,16 +105,13 @@ impl MemoryServer {
     )]
     async fn short_term_group(
         &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<ShortTermGroupParams>,
     ) -> std::result::Result<String, String> {
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let group_id = p.group_id;
         let label = group_id.clone();
         let items = self
-            .with_read("short_term_group", reader, move |s| {
-                s.short_term_group(&group_id)
-            })
+            .with_read("short_term_group", move |s| s.short_term_group(&group_id))
             .await
             .map_err(|e| e.to_string())?;
         Ok(json_ok(serde_json::json!({
@@ -138,16 +134,15 @@ impl MemoryServer {
     )]
     async fn short_term_neighbours(
         &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<ShortTermNeighboursParams>,
     ) -> std::result::Result<String, String> {
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let limit = p
             .limit
             .unwrap_or(store::consolidator::DEFAULT_NEIGHBOURS)
             .clamp(1, store::consolidator::MAX_NEIGHBOURS);
         let neighbours = self
-            .with_read("short_term_neighbours", reader, move |s| {
+            .with_read("short_term_neighbours", move |s| {
                 s.short_term_neighbours(p.id, limit)
             })
             .await
@@ -240,10 +235,9 @@ impl MemoryServer {
     )]
     async fn short_term_report(
         &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<ShortTermReportParams>,
     ) -> std::result::Result<String, String> {
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let days = p
             .days
             .unwrap_or(store::short_term::DEFAULT_REPORT_DAYS)
@@ -253,7 +247,7 @@ impl MemoryServer {
             .unwrap_or(store::short_term::DEFAULT_SAMPLE_LIMIT)
             .clamp(1, store::short_term::MAX_SAMPLE_LIMIT);
         let out = self
-            .with_read("short_term_report", reader, move |s| {
+            .with_read("short_term_report", move |s| {
                 s.short_term_report(days, sample_limit)
             })
             .await
@@ -276,16 +270,15 @@ impl MemoryServer {
     )]
     async fn short_term_list(
         &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<ShortTermListParams>,
     ) -> std::result::Result<String, String> {
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let limit = p
             .limit
             .unwrap_or(store::consolidator::DEFAULT_LIST_LIMIT)
             .clamp(1, store::consolidator::MAX_LIST_LIMIT);
         let items = self
-            .with_read("short_term_list", reader, move |s| {
+            .with_read("short_term_list", move |s| {
                 s.short_term_list(p.status.as_deref(), limit)
             })
             .await

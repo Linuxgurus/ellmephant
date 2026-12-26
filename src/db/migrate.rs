@@ -398,6 +398,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0079_short_term_affects.sql"),
         "short_term queue/discard: affects hint keys for learn() (#479)",
     ),
+    (
+        80,
+        include_str!("../../migrations/0080_drop_ownership_visibility.sql"),
+        "drop ownership and visibility: memory owner/audience, pen_event, private_read, short_term audience, config ACL; remove commons sentinel (#485)",
+    ),
 ];
 
 pub const COMMONS_REPORT: &str = "migration.0065.commons_state";
@@ -537,7 +542,11 @@ pub fn run_with(conn: &Connection, allow_ahead: bool) -> Result<()> {
 
 fn apply(conn: &Connection, version: &i32, sql: &str) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
-    tx.execute_batch(sql)?;
+    if *version == 80 {
+        crate::db::migrations::ownership_visibility::run(&tx)?;
+    } else {
+        tx.execute_batch(sql)?;
+    }
     if *version == 76 {
         crate::db::migrations::project_migration::run(&tx)?;
     }

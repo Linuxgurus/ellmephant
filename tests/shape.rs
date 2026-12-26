@@ -3,8 +3,7 @@ mod common;
 use common::{add_now, temp_store};
 use ellmephant::db;
 use ellmephant::embed::HashEmbedder;
-use ellmephant::names::{Audience, Key, Pen};
-use ellmephant::store::audience::Reader;
+use ellmephant::names::{Key, Pen};
 use ellmephant::store::consolidator::{self, ReceiptInput};
 use ellmephant::store::health;
 use ellmephant::store::record::{self, NewRecord};
@@ -45,7 +44,7 @@ fn memory_health_reports_body_shape_versions_and_outbound_links() {
     };
     store::merge(&conn, &patch).expect("rewrite a");
 
-    let h = health::compute_seen(&conn, &Reader::everything()).expect("health");
+    let h = health::compute(&conn).expect("health");
     assert_eq!(h.rows, 4);
     assert_eq!(h.rows_over_2k, 3);
     assert_eq!(h.rows_over_4k, 2);
@@ -103,7 +102,7 @@ fn versions_7d_aggregates_consolidator_record_decisions() {
         )
         .unwrap();
     }
-    let h = health::compute_seen(&conn, &Reader::everything()).expect("health");
+    let h = health::compute(&conn).expect("health");
     let w = &h.versions_7d;
     assert_eq!(w.total, 5);
     assert_eq!(w.rewritten, 2);
@@ -125,8 +124,8 @@ fn seed_pens(conn: &Connection) {
 
 fn enqueue(conn: &Connection, information: &str) -> i64 {
     conn.execute(
-        "INSERT INTO short_term (information, pen, kind, audience, status)
-         VALUES (?1, 'stet', 'remember', 'public', 'pending')",
+        "INSERT INTO short_term (information, pen, kind, status)
+         VALUES (?1, 'stet', 'remember', 'pending')",
         [information],
     )
     .expect("enqueue");
@@ -143,8 +142,6 @@ fn consolidator_record_decisions_are_content_free() {
         key: Key::new("secret-memory-key").unwrap(),
         title: "Secret Title Needle".to_string(),
         body: "secret body needle words".to_string(),
-        audience: Audience::new("public").unwrap(),
-        owner: Some(Pen::new("stet").unwrap()),
         asserted_by: Some(Pen::new("stet").unwrap()),
         ..Default::default()
     };
@@ -273,7 +270,7 @@ fn consolidator_record_decisions_are_content_free() {
         assert_eq!(*summary, format!("short_term #{id} {action} -> {outcome}"));
     }
 
-    let h = health::compute_seen(&conn, &Reader::everything()).expect("health");
+    let h = health::compute(&conn).expect("health");
     let w = &h.versions_7d;
     assert_eq!(w.total, 3);
     assert_eq!(w.created, 1);

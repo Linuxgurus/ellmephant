@@ -36,12 +36,6 @@ fn authorize_freeze(conn: &Connection, target: &Pen, caller: &Pen) -> Result<i64
     let target_id = pen::require(conn, target)?;
     let caller_id = pen::require(conn, caller)?;
     let row = pen::by_id(conn, target_id)?;
-    if row.name.is(pen::COMMONS) {
-        return Err(Error::Invalid(format!(
-            "`{}` is the commons sentinel and cannot be frozen",
-            row.name
-        )));
-    }
     if row.ceased.is_some() {
         return Err(Error::Invalid(format!(
             "{target} has been retired: a ceased pen is not frozen or unfrozen"

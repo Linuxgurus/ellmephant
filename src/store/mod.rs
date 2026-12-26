@@ -1,7 +1,4 @@
-pub mod allusion;
 pub mod append;
-pub mod audience;
-pub mod audit;
 pub mod banner;
 pub mod channel;
 pub mod claim;
@@ -29,6 +26,7 @@ pub mod relation;
 pub mod reminisce;
 pub mod rename;
 mod rules;
+pub mod scope;
 pub mod session;
 pub mod shape;
 pub mod short_term;
@@ -39,7 +37,6 @@ pub mod stats;
 pub mod style;
 pub mod tags;
 pub mod version;
-pub mod visibility;
 
 mod fork;
 mod memory;
@@ -50,22 +47,17 @@ mod write;
 
 use serde::{Deserialize, Serialize};
 
-use crate::names::{Audience, Key, Pen};
+use crate::names::{Key, Pen};
 
 pub use delete::delete;
 pub use fork::{Seeded, load_tree_at_boot, seed_parent, set_parent};
-pub use memory::{Summary, Unowned, all, content_hash, get, get_by_id, keys, summaries, unowned};
+pub use memory::{Summary, all, content_hash, get, get_by_id, keys, summaries};
 pub use pen_authority::{Frozen, ensure_writable, freeze, is_frozen, unfreeze};
-pub use pen_life::{
-    History, Minted, PenEvent, RetirePreview, Rows, Whois, adopt, assign, disclaim,
-    ensure_name_uniqueness, may_act_as, mint, pen_events, retire, retire_preview, transfer, whois,
-};
+pub use pen_life::{Minted, Whois, ensure_name_uniqueness, may_act_as, mint, whois};
 pub use telemetry::{UsefulSweep, record_useful, record_useful_many, record_visit};
-pub use write::{COMMONS_WRITE_RULE, MAX_BODY_CHARS, PROTECTED, add, live_version, merge};
+pub use write::{MAX_BODY_CHARS, PROTECTED, add, live_version, merge};
 
-pub(in crate::store) use write::{
-    guard_protected, guard_protected_lease, may_read_audience, may_write, write_links,
-};
+pub(in crate::store) use write::{guard_protected, guard_protected_lease, may_write, write_links};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Memory {
@@ -81,11 +73,7 @@ pub struct Memory {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub edited_by: Option<Pen>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub owner: Option<Pen>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub origin: Option<String>,
-    #[serde(default, skip_serializing_if = "is_public")]
-    pub audience: Audience,
     /// A writer-declared deadline (`YYYY-MM-DD HH:MM:SS`, UTC). Past it the row is
     /// gone to every reader and the sweep purges it: no version, no tombstone.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -108,10 +96,6 @@ pub struct Memory {
     pub version: Option<i64>,
 }
 
-fn is_public(a: &Audience) -> bool {
-    a.is_public()
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct Patch {
     pub key: Option<Key>,
@@ -122,8 +106,6 @@ pub struct Patch {
     pub acted_by: Option<Pen>,
     pub origin: Option<String>,
     pub tags: Option<Vec<String>>,
-    pub private: Option<bool>,
-    pub audience: Option<Audience>,
     /// The writer-declared deadline (`YYYY-MM-DD HH:MM:SS`, UTC). `None` keeps the
     /// stored one; an empty string clears it. Extending is re-asserting.
     pub keep_until: Option<String>,

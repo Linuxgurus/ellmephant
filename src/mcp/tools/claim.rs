@@ -1,4 +1,4 @@
-use crate::mcp::context::{caller_of, pen_name, reader_of};
+use crate::mcp::context::{caller_of, pen_name};
 use crate::mcp::*;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{tool, tool_router};
@@ -106,28 +106,22 @@ impl MemoryServer {
     )]
     async fn claim_list(
         &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<ClaimListParams>,
     ) -> std::result::Result<String, String> {
         let name = p.name;
         let lookup = name.clone();
         let rows = self
-            .with_read(
-                "claim_list",
-                reader_of(&ctx, self.declared.as_deref(), &self.paths),
-                move |s| s.claims(lookup.as_deref()),
-            )
+            .with_read("claim_list", move |s| s.claims(lookup.as_deref()))
             .await?;
         tracing::info!(tool = "claim_list", claims = rows.len(), "claims listed");
         let mut out = serde_json::json!({ "claims": rows });
         if p.include_revocations.unwrap_or(false) {
             let lookup = name.clone();
             let rev = self
-                .with_read(
-                    "claim_list",
-                    reader_of(&ctx, self.declared.as_deref(), &self.paths),
-                    move |s| s.claim_revocations(lookup.as_deref(), 50),
-                )
+                .with_read("claim_list", move |s| {
+                    s.claim_revocations(lookup.as_deref(), 50)
+                })
                 .await?;
             out["revocations"] = serde_json::json!(rev);
         }

@@ -6,7 +6,6 @@ use ellmephant::embed::HashEmbedder;
 use ellmephant::names::Key;
 use ellmephant::search::{self, MatchMode, Query};
 use ellmephant::store::Memory;
-use ellmephant::store::audience::Reader;
 use ellmephant::wire::search::{Field, Fields, to_wire_json};
 use rusqlite::Connection;
 
@@ -87,7 +86,6 @@ fn keys(rows: &[ellmephant::search::Hit]) -> Vec<&str> {
 fn assert_matrix(
     conn: &Connection,
     embedder: &HashEmbedder,
-    reader: &Reader,
     query: &Query,
     hits: &[(&str, &str)],
     semantic: Option<&[&str]>,
@@ -96,7 +94,7 @@ fn assert_matrix(
     semantic_candidates: u64,
     lexical_candidates: u64,
 ) {
-    let got = search::run(conn, Some(embedder), reader, query).expect("run");
+    let got = search::run(conn, Some(embedder), query).expect("run");
     assert_eq!(
         got.hits.iter().map(|h| h.key.as_str()).collect::<Vec<_>>(),
         hits.iter().map(|(key, _)| *key).collect::<Vec<_>>()
@@ -158,11 +156,9 @@ fn assert_matrix(
 #[test]
 fn the_fixture_matrix_keeps_its_structural_contract() {
     let (_dir, conn, embedder) = fixture();
-    let reader = Reader::everything();
     assert_matrix(
         &conn,
         &embedder,
-        &reader,
         &q(Some("zebra calculus"), None, false),
         &[("semantic-row", "semantic"), ("both-row", "semantic")],
         Some(&["semantic-row", "both-row"]),
@@ -174,7 +170,6 @@ fn the_fixture_matrix_keeps_its_structural_contract() {
     assert_matrix(
         &conn,
         &embedder,
-        &reader,
         &q(Some("alpha"), Some(0.0), false),
         &[("both-row", "lexical"), ("lexical-row", "lexical")],
         Some(&[]),
@@ -186,7 +181,6 @@ fn the_fixture_matrix_keeps_its_structural_contract() {
     assert_matrix(
         &conn,
         &embedder,
-        &reader,
         &q(Some("alpha shared marker"), None, false),
         &[
             ("both-row", "both"),
@@ -202,7 +196,6 @@ fn the_fixture_matrix_keeps_its_structural_contract() {
     assert_matrix(
         &conn,
         &embedder,
-        &reader,
         &q(Some("no such words"), Some(0.0), false),
         &[],
         Some(&[]),
@@ -214,7 +207,6 @@ fn the_fixture_matrix_keeps_its_structural_contract() {
     assert_matrix(
         &conn,
         &embedder,
-        &reader,
         &q(None, None, false),
         &[
             ("both-row", "listing"),
@@ -232,9 +224,8 @@ fn the_fixture_matrix_keeps_its_structural_contract() {
 #[test]
 fn semantic_only_filters_the_leg_arrays_before_fusion_and_the_cut() {
     let (_dir, conn, embedder) = fixture();
-    let reader = Reader::everything();
     let query = q(Some("alpha shared marker"), None, true);
-    let bundle = search::run(&conn, Some(&embedder), &reader, &query).expect("run");
+    let bundle = search::run(&conn, Some(&embedder), &query).expect("run");
     assert_eq!(
         bundle
             .semantic
@@ -257,10 +248,9 @@ fn semantic_only_filters_the_leg_arrays_before_fusion_and_the_cut() {
 #[test]
 fn predicates_filter_the_leg_arrays_to_the_same_set_as_hits() {
     let (_dir, conn, embedder) = fixture();
-    let reader = Reader::everything();
     let mut query = q(Some("alpha shared marker"), None, false);
     query.key = Some("both-row".into());
-    let bundle = search::run(&conn, Some(&embedder), &reader, &query).expect("run");
+    let bundle = search::run(&conn, Some(&embedder), &query).expect("run");
     for (name, rows) in [
         ("hits", &bundle.hits),
         ("semantic", bundle.semantic.as_ref().expect("semantic")),

@@ -6,7 +6,7 @@ week starts. The reporting schedule lives in soma/brain; the store only exposes 
 
 ## Setup
 
-1. `learn()` is enabled for all pens; there is no per-pen flag. The writer calls `learn(about, facts, expiration?, tags?)`: `about` is the entity/place the facts are about, `facts` one or more facts (each ≤250 chars), `tags` optional.
+1. `learn()` is enabled for all pens; there is no per-pen flag. The writer calls `learn(about, facts, expiration?, tags?, affects?)`: `about` is the entity/place the facts are about, `facts` one or more facts (each ≤250 chars), `tags` optional.
    `memory_upsert` and `memory_append` remain available as the admin/migration path.
 2. A lightweight gate runs every **60 seconds**: it calls the read-only `short_term_group_peek`
    (the same grouping as `short_term_group_pull`, without claiming). Only when a group is due does it

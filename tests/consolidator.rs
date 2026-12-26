@@ -729,6 +729,48 @@ fn receipt_on_an_item_expired_after_the_claim_moves_it_to_discard_as_expired() {
 }
 
 #[test]
+fn neighbours_surface_affects_hints_even_when_search_misses_them() {
+    let (_dir, conn) = store();
+    let embedder = HashEmbedder::new(64);
+    add_memory(
+        &conn,
+        &embedder,
+        "hint-public",
+        "Unrelated public row",
+        "bananas and pineapples in a bowl",
+        "public",
+    );
+    add_memory(
+        &conn,
+        &embedder,
+        "hint-private",
+        "Unrelated private row",
+        "secret bananas for james",
+        "pen:james",
+    );
+    let id = enqueue(&conn, "quantum zebra", "stet", None);
+    conn.execute(
+        "UPDATE short_term SET affects = ?1 WHERE id = ?2",
+        rusqlite::params![r#"["hint-public","hint-private","missing-key"]"#, id],
+    )
+    .expect("set affects");
+
+    let out = consolidator::neighbours(&conn, Some(&embedder), &reader(&conn, "stet"), id, 1, None)
+        .expect("neighbours");
+    let hinted: Vec<&str> = out
+        .neighbours
+        .iter()
+        .filter(|n| n.via == "affects")
+        .map(|n| n.key.as_str())
+        .collect();
+    assert_eq!(hinted, vec!["hint-public"]);
+    assert_eq!(
+        out.item.affects,
+        vec!["hint-public", "hint-private", "missing-key"]
+    );
+}
+
+#[test]
 fn neighbours_rejects_an_expired_item() {
     let (_dir, conn) = store();
     let embedder = HashEmbedder::new(64);

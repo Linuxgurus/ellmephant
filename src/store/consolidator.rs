@@ -25,6 +25,7 @@ use crate::store::{clock, pen as pens};
 mod decisions;
 mod discard;
 mod group;
+mod hints;
 mod rewrite;
 
 use decisions::{body_chars, previous_body_chars, record_decision};
@@ -47,9 +48,9 @@ pub const MAX_NEIGHBOURS: usize = 50;
 pub const DEFAULT_LIST_LIMIT: usize = 50;
 pub const MAX_LIST_LIMIT: usize = 500;
 
-const COLUMNS: &str = "id, information, about, facts, tags, pen, kind, target_key, audience, \
-                       expiration, created, status, claimed_at, claimed_by, group_id, receipt, \
-                       filed_key, resolved_at, encoded_at, target_hash";
+const COLUMNS: &str = "id, information, about, facts, tags, affects, pen, kind, target_key, \
+                       audience, expiration, created, status, claimed_at, claimed_by, group_id, \
+                       receipt, filed_key, resolved_at, encoded_at, target_hash";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Item {
@@ -58,6 +59,7 @@ pub struct Item {
     pub about: String,
     pub facts: Vec<String>,
     pub tags: Vec<String>,
+    pub affects: Vec<String>,
     pub pen: String,
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -137,27 +139,29 @@ fn row_to_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     let information: String = r.get(1)?;
     let facts_raw: String = r.get(3)?;
     let tags_raw: String = r.get(4)?;
+    let affects_raw: String = r.get(5)?;
     Ok(Item {
         id: r.get(0)?,
         information: information.clone(),
         about: r.get(2)?,
         facts: crate::store::short_term::parse_facts(&facts_raw, &information),
         tags: crate::store::short_term::parse_tags(&tags_raw),
-        pen: r.get(5)?,
-        kind: r.get(6)?,
-        target_key: r.get(7)?,
-        audience: r.get(8)?,
-        expiration: r.get(9)?,
-        created: r.get(10)?,
-        status: r.get(11)?,
-        claimed_at: r.get(12)?,
-        claimed_by: r.get(13)?,
-        group_id: r.get(14)?,
-        receipt: r.get(15)?,
-        filed_key: r.get(16)?,
-        resolved_at: r.get(17)?,
-        encoded_at: r.get(18)?,
-        target_hash: r.get(19)?,
+        affects: crate::store::short_term::parse_affects(&affects_raw),
+        pen: r.get(6)?,
+        kind: r.get(7)?,
+        target_key: r.get(8)?,
+        audience: r.get(9)?,
+        expiration: r.get(10)?,
+        created: r.get(11)?,
+        status: r.get(12)?,
+        claimed_at: r.get(13)?,
+        claimed_by: r.get(14)?,
+        group_id: r.get(15)?,
+        receipt: r.get(16)?,
+        filed_key: r.get(17)?,
+        resolved_at: r.get(18)?,
+        encoded_at: r.get(19)?,
+        target_hash: r.get(20)?,
         age_s: 0,
     })
 }
@@ -211,10 +215,10 @@ pub fn recover_stale(conn: &Connection, now: &str) -> Result<usize> {
 fn sweep_expired(conn: &Connection, now: &str) -> Result<usize> {
     let moved = conn.execute(
         "INSERT INTO short_term_discard
-            (information, about, facts, tags, pen, kind, target_key, audience, expiration, created,
-             discarded_at, reason, group_id, receipt)
-         SELECT information, about, facts, tags, pen, kind, target_key, audience, expiration, created,
-                ?1, 'expired', group_id, receipt
+            (information, about, facts, tags, affects, pen, kind, target_key, audience, expiration,
+             created, discarded_at, reason, group_id, receipt)
+         SELECT information, about, facts, tags, affects, pen, kind, target_key, audience, expiration,
+                created, ?1, 'expired', group_id, receipt
            FROM short_term
           WHERE kind = 'remember'
             AND status IN ('pending', 'grouped')
@@ -365,14 +369,15 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
     {
         tx.execute(
             "INSERT INTO short_term_discard
-                (information, about, facts, tags, pen, kind, target_key, audience, expiration,
-                 created, discarded_at, reason, group_id, receipt)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'expired', ?12, ?13)",
+                (information, about, facts, tags, affects, pen, kind, target_key, audience,
+                 expiration, created, discarded_at, reason, group_id, receipt)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'expired', ?13, ?14)",
             params![
                 item.information,
                 item.about,
                 serde_json::to_string(&item.facts).unwrap_or_else(|_| "[]".into()),
                 serde_json::to_string(&item.tags).unwrap_or_else(|_| "[]".into()),
+                serde_json::to_string(&item.affects).unwrap_or_else(|_| "[]".into()),
                 item.pen,
                 item.kind,
                 item.target_key.as_deref(),
@@ -486,14 +491,15 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
                 .to_string();
             tx.execute(
                 "INSERT INTO short_term_discard
-                    (information, about, facts, tags, pen, kind, target_key, audience, expiration,
-                     created, discarded_at, reason, group_id, receipt)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                    (information, about, facts, tags, affects, pen, kind, target_key, audience,
+                     expiration, created, discarded_at, reason, group_id, receipt)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 params![
                     item.information,
                     item.about,
                     serde_json::to_string(&item.facts).unwrap_or_else(|_| "[]".into()),
                     serde_json::to_string(&item.tags).unwrap_or_else(|_| "[]".into()),
+                    serde_json::to_string(&item.affects).unwrap_or_else(|_| "[]".into()),
                     item.pen,
                     item.kind,
                     item.target_key.as_deref(),
@@ -770,16 +776,22 @@ pub fn neighbours(
         let snippet = crate::store::get(conn, &hit.key)?
             .map(|memory| search::snippet(&memory.body, search::SNIPPET_CHARS))
             .unwrap_or_default();
+        let via = if item.affects.contains(&hit.key) {
+            "affects".to_string()
+        } else {
+            hit.via.name().to_string()
+        };
         neighbours.push(Neighbour {
             key: hit.key,
             title: hit.title,
             tags: hit.tags,
             chars: hit.chars,
             snippet,
-            via: hit.via.name().to_string(),
+            via,
             distance: hit.distance,
             score: hit.score,
         });
     }
+    hints::append_affects_hints(conn, reader, &item, &mut neighbours, &now)?;
     Ok(Neighbours { item, neighbours })
 }

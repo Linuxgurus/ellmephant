@@ -1521,9 +1521,12 @@ pub struct ShortTermListParams {
 pub(super) const LEARN_DESCRIPTION: &str = "\
 Learn one or more facts about ONE thing: `about` is required and names the entity, place, \
 location or thing the facts are about; `facts` is one or more facts (a list, or a \
-newline-separated string), each up to 250 characters; optional `tags` (max 8) and optional UTC \
-`expiration` (YYYY-MM-DD HH:MM:SS). Enqueues a pending short-term item for later filing; creates \
-no memory row. Over the cap it refuses instead of truncating: split the long fact.";
+newline-separated string), each up to 250 characters; optional `tags` (max 8), optional \
+`affects` (memory keys this learn may affect — a hint only: nothing is written to them at learn \
+time and the consolidator decides at filing whether to rewrite, retire, link or leave alone), \
+and optional UTC `expiration` (YYYY-MM-DD HH:MM:SS). Enqueues a pending short-term item for \
+later filing; creates no memory row. Over the cap it refuses instead of truncating: split the \
+long fact.";
 
 fn deserialize_facts<'de, D>(deserializer: D) -> std::result::Result<Vec<String>, D::Error>
 where
@@ -1564,6 +1567,10 @@ pub struct LearnParams {
         description = "Optional tags for the subject/facts (max 8); the store normalises them."
     )]
     pub tags: Option<Vec<String>>,
+    #[schemars(
+        description = "Optional memory keys this learn may affect (contradict, stale or extend). A hint only: nothing is written to them at learn time; the consolidator gives them special attention at filing (max 16)."
+    )]
+    pub affects: Option<Vec<String>>,
 }
 
 pub(super) const FORGET_DESCRIPTION: &str = "\

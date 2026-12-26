@@ -70,7 +70,15 @@ impl MemoryServer {
         let id = self
             .with_store("learn", move |s| {
                 let tags = p.tags.unwrap_or_default();
-                s.learn(&p.about, &p.facts, &tags, &pen, p.expiration.as_deref())
+                let affects = p.affects.unwrap_or_default();
+                s.learn(
+                    &p.about,
+                    &p.facts,
+                    &tags,
+                    &affects,
+                    &pen,
+                    p.expiration.as_deref(),
+                )
             })
             .await
             .map_err(|e| e.to_string())?;

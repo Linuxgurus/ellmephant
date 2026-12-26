@@ -47,7 +47,7 @@ fn learn(
     expiration: Option<&str>,
 ) -> Result<i64, ellmephant::Error> {
     let facts = vec![fact.to_string()];
-    short_term::learn(conn, "subject", &facts, &[], &pen("stet"), expiration)
+    short_term::learn(conn, "subject", &facts, &[], &[], &pen("stet"), expiration)
 }
 
 fn reader(conn: &Connection, name: &str) -> Reader {
@@ -353,6 +353,7 @@ fn refusals_keep_their_text_reason_and_shelf_life_and_report_a_sample() {
         &conn,
         "gateway facts",
         std::slice::from_ref(&long),
+        &[],
         &[],
         &pen("stet"),
         None,

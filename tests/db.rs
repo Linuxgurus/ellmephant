@@ -387,6 +387,11 @@ fn a_pre_0072_store_retires_short_term_enabled_pens_and_keeps_other_config_rows(
         [],
     )
     .unwrap();
+    conn.execute_batch(
+        "ALTER TABLE short_term DROP COLUMN affects;
+         ALTER TABLE short_term_discard DROP COLUMN affects;",
+    )
+    .unwrap();
     conn.pragma_update(None, "user_version", 71).unwrap();
     drop(conn);
 
@@ -421,6 +426,11 @@ fn a_pre_0074_store_keeps_its_project_through_the_fold() {
         .unwrap();
     conn.execute("DROP TABLE IF EXISTS project_link", [])
         .unwrap();
+    conn.execute_batch(
+        "ALTER TABLE short_term DROP COLUMN affects;
+         ALTER TABLE short_term_discard DROP COLUMN affects;",
+    )
+    .unwrap();
     conn.pragma_update(None, "user_version", 73).unwrap();
     drop(conn);
 

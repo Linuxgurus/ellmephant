@@ -13,6 +13,7 @@ use crate::store::consolidator::audience_visible;
 pub const MAX_ABOUT_CHARS: usize = 200;
 pub const MAX_INFORMATION_CHARS: usize = 250;
 pub const MAX_FACTS: usize = 20;
+pub const MAX_AFFECTS: usize = 16;
 pub const MAX_TAGS: usize = 8;
 pub const MAX_TAG_CHARS: usize = 64;
 pub const OVER_CAP_REFUSAL: &str = "too long: learn takes facts up to 250 characters each — split the long fact and send the facts one at a time";
@@ -69,6 +70,10 @@ pub(crate) fn parse_tags(raw: &str) -> Vec<String> {
     serde_json::from_str(raw).unwrap_or_default()
 }
 
+pub(crate) fn parse_affects(raw: &str) -> Vec<String> {
+    serde_json::from_str(raw).unwrap_or_default()
+}
+
 pub(crate) fn searchable_information(about: &str, facts: &[String]) -> String {
     if about.is_empty() {
         facts.join("\n")
@@ -82,6 +87,7 @@ pub fn learn(
     about: &str,
     facts: &[String],
     tags: &[String],
+    affects: &[String],
     pen: &Pen,
     expiration: Option<&str>,
 ) -> Result<i64> {
@@ -141,6 +147,19 @@ pub fn learn(
             "too many tags: learn takes at most {MAX_TAGS} tags"
         )));
     }
+    let mut clean_affects: Vec<String> = Vec::new();
+    for raw in affects {
+        let key = crate::names::Key::new(raw)?;
+        let key = key.as_str().to_string();
+        if !clean_affects.contains(&key) {
+            clean_affects.push(key);
+        }
+    }
+    if clean_affects.len() > MAX_AFFECTS {
+        return Err(Error::Invalid(format!(
+            "too many affects: learn takes at most {MAX_AFFECTS} memory keys"
+        )));
+    }
     let expiration = match expiration {
         Some(raw) => Some(clock::canonical(conn, raw)?),
         None => None,
@@ -148,15 +167,17 @@ pub fn learn(
     let information = searchable_information(about, &clean_facts);
     let facts_json = encode_list(&clean_facts);
     let tags_json = encode_list(&clean_tags);
+    let affects_json = encode_list(&clean_affects);
     conn.execute(
         "INSERT INTO short_term \
-           (information, about, facts, tags, pen, kind, audience, expiration, status) \
-         VALUES (?1, ?2, ?3, ?4, ?5, 'remember', 'public', ?6, 'pending')",
+           (information, about, facts, tags, affects, pen, kind, audience, expiration, status) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'remember', 'public', ?7, 'pending')",
         params![
             information,
             about,
             facts_json,
             tags_json,
+            affects_json,
             pen.as_str(),
             expiration
         ],

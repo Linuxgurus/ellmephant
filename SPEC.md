@@ -267,13 +267,10 @@ key kind, link target or API. The convention below is the schema; migration 0076
   owner: <comma-separated free-text names>
   start_date: <ISO date>
   end_date: <ISO date>
-  preload: <comma-separated memory keys, in priority order>
   ```
 
   Empty field lines are omitted. `owner` here is the project's free-text responsibility list, **not**
-  a memory's `owner` column (which is one `Pen`) and the two are never mapped together. `preload` is
-  ordered; a reader splits the `preload:` line in order and resolves its keys like any memory key
-  (a missing key is shown unresolved, not dropped).
+  a memory's `owner` column (which is one `Pen`) and the two are never mapped together.
 - **Audience and authorship.** Migrated project memories are `public` memories; their `asserted_by`
   and `edited_by` carry the project's authorship and `created`/`updated` are preserved. Project
   history rows and vectors from the old kind were erased by the migration; the memory is queued
@@ -480,7 +477,7 @@ SELECT memory_id, distance FROM memory_vec WHERE embedding MATCH ?1 AND k = ?2 O
   so it takes the survivor's write authority — which two sibling pens never have over each other.
   A fold appends the source's lines the keeper does not already carry, changes nothing that already
   exists (title, audience, tags, or any existing line), records `edited_by` and the absorbed key in
-  `memory_fold`, and **never deletes the source, repoints a link, or touches a preload**. It takes
+  `memory_fold`, and **never deletes the source or repoints a link**. It takes
   the READ gate on both rows (copying is reading) and the keeper's lease if it is PROTECTED, and it
   **requires a proven pen** — a fold with no actor is a write nobody is named for, which is
   indistinguishable from a mistake (`store::links::fold_into`).
@@ -605,10 +602,8 @@ any model is touched; flags are re-checked the same way after they override the 
   target), a `title` (the gist), a `body` (the facts), `tags` and a `source`. Found by meaning or
   by a literal/regex pattern, read whole by `memory_get`, cross-linked with `[[key]]`.
 - **Project** — an ordinary memory carrying the `project` tag: its `title` and a record `body`
-  (`goal`, `state`, `owner`, `start_date`, `end_date`, `preload`) plus the `status:<value>` tag
+  (`goal`, `state`, `owner`, `start_date`, `end_date`) plus the `status:<value>` tag
   and ordinary topic tags. There is no separate project table, type or API (§7.1).
-- **Preload** — a project memory's ordered `preload:` body line: memory keys to load as context
-  for working in it ("to work in here, load these"). The order is the payload.
 - **Membership** — a memory belongs to a project by carrying the `prj:<key>` tag, intersected with
   topic tags by the ordinary `tags` filter (`prj:seaweedfs` + `storage` is "the storage memories
   belonging to seaweedfs"). No relation, no per-memory limit, nothing to maintain.

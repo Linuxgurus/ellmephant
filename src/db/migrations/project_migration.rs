@@ -22,7 +22,6 @@ struct ProjectRow {
     status: String,
     owner: String,
     tags: String,
-    preload: String,
     created: String,
     updated: String,
     start_date: String,
@@ -97,7 +96,7 @@ fn pen_id(conn: &Connection, name: &str) -> Result<Option<i64>> {
 
 fn project_rows(conn: &Connection) -> Result<Vec<ProjectRow>> {
     let mut stmt = conn.prepare(
-        "SELECT key, title, goal, state, status, owner, tags, mem_preload, created, updated,
+        "SELECT key, title, goal, state, status, owner, tags, created, updated,
                 start_date, end_date, asserted_by, last_written_by
            FROM project ORDER BY key",
     )?;
@@ -110,13 +109,12 @@ fn project_rows(conn: &Connection) -> Result<Vec<ProjectRow>> {
             status: r.get(4)?,
             owner: r.get(5)?,
             tags: r.get(6)?,
-            preload: r.get(7)?,
-            created: r.get(8)?,
-            updated: r.get(9)?,
-            start_date: r.get(10)?,
-            end_date: r.get(11)?,
-            asserted_by: r.get(12)?,
-            last_written_by: r.get(13)?,
+            created: r.get(7)?,
+            updated: r.get(8)?,
+            start_date: r.get(9)?,
+            end_date: r.get(10)?,
+            asserted_by: r.get(11)?,
+            last_written_by: r.get(12)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -149,14 +147,12 @@ fn memory_key_map(conn: &Connection, projects: &[ProjectRow]) -> Result<HashMap<
 
 fn insert_project_memory(tx: &Connection, project: &ProjectRow, new_key: &str) -> Result<i64> {
     let owner_names: Vec<String> = codec::split(&project.owner);
-    let preload: Vec<String> = codec::split(&project.preload);
     let fields = crate::store::project_memory::Fields {
         goal: project.goal.clone(),
         state: project.state.clone(),
         owner: owner_names,
         start_date: project.start_date.clone(),
         end_date: project.end_date.clone(),
-        preload,
     };
     let body = crate::store::project_memory::render_body(&fields);
     let old_member_tag = format!("prj:{}", project.key);
@@ -400,6 +396,48 @@ pub fn run(tx: &Transaction<'_>) -> Result<()> {
             )?;
             encode::enqueue_memory(tx, new_key, &title, &body, encode::PRIORITY_LIVE)?;
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn strip_preload_lines(tx: &Connection) -> Result<()> {
+    let rows: Vec<(i64, String, String, String, String)> = {
+        let mut stmt = tx.prepare("SELECT id, key, title, body, tags FROM memory ORDER BY id")?;
+        let mapped = stmt.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?;
+        mapped.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (id, key, title, body, raw_tags) in rows {
+        if !tags::decode(&raw_tags)
+            .iter()
+            .any(|t| t == crate::store::project_memory::PROJECT_TAG)
+        {
+            continue;
+        }
+        if !body
+            .lines()
+            .any(|line| line.trim_start().starts_with("preload:"))
+        {
+            continue;
+        }
+        let cleaned = body
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("preload:"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        version::snapshot(
+            tx,
+            Kind::Memory,
+            id,
+            &key,
+            Some("migration 0080: project preload retired"),
+        )?;
+        tx.execute(
+            "UPDATE memory SET body = ?2, updated = datetime('now') WHERE id = ?1",
+            params![id, cleaned],
+        )?;
+        encode::enqueue_memory(tx, &key, &title, &cleaned, encode::PRIORITY_BULK)?;
     }
     Ok(())
 }

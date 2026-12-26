@@ -242,7 +242,7 @@ fn open_work_section(view: &BootView) -> String {
 const STYLE_SECTION: &str = "\n## 4. STYLE — how to work here (the full standing text rides ?tools=true)\n\
      \x20 smart-caveman: big words in, small words out. Upvote any memory that shaped your task.\n\
      \x20 A project is an ordinary memory carrying `project` plus `status:<todo|active|paused|done|aborted>`.\n\
-     \x20 Its body is `## Goal`, `## State`, `## Fields` with `owner:`, `start_date:`, `end_date:`, `preload:` lines.\n\
+     \x20 Its body is `## Goal`, `## State`, `## Fields` with `owner:`, `start_date:`, `end_date:` lines.\n\
      \x20 Members carry `prj:<key>`; links are ordinary `[[key]]` memory links, and the tool descriptions are the spec.\n";
 
 fn tools_section(tools: Option<&[BootTool]>) -> String {

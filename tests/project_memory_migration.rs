@@ -121,7 +121,7 @@ fn projects_migrate_to_tagged_memories_and_their_links_follow() {
     assert!(row.1.contains("## Goal\nship it"));
     assert!(row.1.contains("line one\nline two [[ghost]]"));
     assert!(row.1.contains("owner: Cline, James"));
-    assert!(row.1.contains("preload: p1, p2"));
+    assert!(!row.1.contains("preload:"));
     assert!(row.2.split(',').any(|t| t == "project"));
     assert!(row.2.split(',').any(|t| t == "status:active"));
     assert!(row.2.split(',').any(|t| t == "team"));
@@ -138,7 +138,6 @@ fn projects_migrate_to_tagged_memories_and_their_links_follow() {
     assert_eq!(doc.state, "line one\nline two [[ghost]]");
     assert_eq!(doc.owner, vec!["Cline", "James"]);
     assert_eq!(doc.start_date, "2026-01-03");
-    assert_eq!(doc.preload, vec!["p1", "p2"]);
 
     let member: (String, String) = conn
         .query_row("SELECT body, tags FROM memory WHERE key = 'm1'", [], |r| {
@@ -355,4 +354,53 @@ fn dangling_project_tokens_are_left_alone_and_recorded() {
         })
         .unwrap();
     assert!(!tags.split(',').any(|t| t.starts_with("prj:")));
+}
+
+#[test]
+fn migration_0080_strips_project_preload_lines_and_keeps_history() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).unwrap();
+    insert_memory(
+        &conn,
+        "proj-one",
+        "## Goal\nkeep the goal\n\n## State\nstill running\n\n## Fields\nowner: Cline\npreload: dead-key, another-dead",
+        "project,status:active",
+    );
+    insert_memory(
+        &conn,
+        "not-a-project",
+        "preload: keep this line on non-project rows",
+        "topic",
+    );
+    conn.pragma_update(None, "user_version", 79).unwrap();
+    drop(conn);
+
+    let conn = db::open(&paths).expect("reopen runs 0080");
+    assert_eq!(migrate::version(&conn).unwrap(), migrate::latest());
+    let body: String = conn
+        .query_row("SELECT body FROM memory WHERE key = 'proj-one'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(body.contains("## Goal\nkeep the goal"));
+    assert!(body.contains("owner: Cline"));
+    assert!(!body.contains("preload:"), "{body}");
+    let other: String = conn
+        .query_row(
+            "SELECT body FROM memory WHERE key = 'not-a-project'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(other, "preload: keep this line on non-project rows");
+    let versions = count(
+        &conn,
+        "SELECT count(*) FROM memory_version WHERE key = 'proj-one' AND note LIKE 'migration 0080%'",
+    );
+    assert_eq!(versions, 1);
+    let queued = count(
+        &conn,
+        "SELECT count(*) FROM encode_queue WHERE keyslug = 'memory:proj-one'",
+    );
+    assert_eq!(queued, 1);
 }

@@ -18,7 +18,6 @@ pub struct ProjectDoc {
     pub owner: Vec<String>,
     pub start_date: String,
     pub end_date: String,
-    pub preload: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -28,7 +27,6 @@ pub struct Fields {
     pub owner: Vec<String>,
     pub start_date: String,
     pub end_date: String,
-    pub preload: Vec<String>,
 }
 
 pub fn render_body(fields: &Fields) -> String {
@@ -44,9 +42,6 @@ pub fn render_body(fields: &Fields) -> String {
     }
     if !fields.end_date.is_empty() {
         out.push_str(&format!("\nend_date: {}", fields.end_date));
-    }
-    if !fields.preload.is_empty() {
-        out.push_str(&format!("\npreload: {}", fields.preload.join(", ")));
     }
     out
 }
@@ -92,14 +87,6 @@ pub fn parse_body(body: &str) -> Fields {
             }
             "start_date" => fields.start_date = value.to_string(),
             "end_date" => fields.end_date = value.to_string(),
-            "preload" => {
-                fields.preload = value
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .collect();
-            }
             _ => {}
         }
     }
@@ -126,7 +113,6 @@ pub fn parse(key: &str, title: &str, tags_raw: &str, body: &str) -> Option<Proje
         owner: fields.owner,
         start_date: fields.start_date,
         end_date: fields.end_date,
-        preload: fields.preload,
     })
 }
 

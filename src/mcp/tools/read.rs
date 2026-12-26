@@ -160,7 +160,8 @@ impl MemoryServer {
         let started = std::time::Instant::now();
         let (bundle, short_term) = self
             .with_read("memory_search", reader.clone(), move |s| {
-                let q = query_from(p, s.default_k(), s.default_max_distance(), wants_usage);
+                let k = p.k.unwrap_or_else(|| s.default_k());
+                let q = query_from(p, k, s.default_max_distance(), wants_usage);
                 s.search_with_short_term(&q)
             })
             .await?;

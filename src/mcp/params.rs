@@ -1370,12 +1370,17 @@ with no `filed_key` older than the hold returns to `pending` (crash recovery). R
 pub(super) const SHORT_TERM_NEIGHBOURS_DESCRIPTION: &str = "\
 Advisory long-term context for one short-term item id: the nearest LONG-TERM memories by semantic + \
 lexical search over the item's information (reuses `memory_search`'s path and Reader visibility; no \
-visits/audit bump, no writes). Returns `{item, neighbours}` with each neighbour's `key`, `title`, \
-`snippet`, `via` (semantic/lexical/both), `distance`/`score` — enough to decide create/rewrite/discard, \
-not a verdict. Expired rows are refused by id. Queue neighbours (other short_term rows) are pulled \
-by `short_term_group_pull`. Order: claim → neighbours or group_pull → write the memory row via \
-`memory_upsert`/`memory_fold` (a created row sets `origin = \"short_term:<id>\"`) → receipt. Store \
-verb only: no model/key/prompt.";
+visits/audit bump, no writes), plus every visible memory named in the item's `affects` hints with \
+`via: \"affects\"` even when search missed it. Returns `{item, neighbours}` with each neighbour's \
+`key`, `title`, `snippet`, `via` (semantic/lexical/both/affects), `distance`/`score` — enough to \
+decide create/rewrite/discard, not a verdict. Expired rows are refused by id. Queue neighbours \
+(other short_term rows) are pulled by `short_term_group_pull`. Order: claim → neighbours or \
+group_pull → write the memory row via `memory_upsert`/`memory_fold` (a created row sets \
+`origin = \"short_term:<id>\"`) → receipt. Prefer small, linked rows: write a focused memory (one \
+claim/entity), link related neighbours by key as `[[key]]` in the body, and when a group of items \
+would make one fat row split it into several small rows instead. In the receipt, say what happened \
+to each `affects` hint (rewrote / retired / linked / left alone); if a related neighbour was not \
+linked, say why in the receipt. Store verb only: no model/key/prompt.";
 
 pub(super) const SHORT_TERM_GROUP_PULL_DESCRIPTION: &str = "\
 Pull ONE consolidation group: pick the oldest visible pending `kind = remember` seed past the hold \
@@ -1388,7 +1393,10 @@ seed), pull its pending queue neighbours via lexical `short_term_fts` terms and,
 and `kind = forget` rows are never pulled; the seed always joins alone if no neighbour matches. \
 Returns `{group_id, items, stale_claims, expired, lexical_error, semantic_error}` (counts are 0 after \
 the pull's recovery/sweep); `lexical_error` and `semantic_error` are separate fields so \"no neighbours\" and \"lookup failed\" are distinguishable. An empty group \
-(no eligible seed) is not an error. Order: `short_term_group_pull` → write memory via \
+(no eligible seed) is not an error. Items in a group share an anchor or overlap; prefer small, \
+well-linked memory rows: emit several focused rows when the group covers distinct claims/entities \
+rather than one fat row, link related existing memories as `[[key]]`, and record what happened to \
+any `affects` hints in the receipts. Order: `short_term_group_pull` → write memory via \
 `memory_upsert`/`memory_fold` with `origin = \"short_term:<id>\"` → `short_term_receipt` per item. \
 Store verb only: no model/key/prompt/schedule.";
 
@@ -1419,7 +1427,12 @@ receipt for a missing row is refused) and set `status = filed`, `filed_key`, `re
 via FTS). A claimed item past its expiration is moved to `short_term_discard` with reason `expired`. \
 Guard: only the proven pen holding the claim (`claimed_by`) or an ancestor may receipt; an \
 unclaimed, already-filed, or stale claim (older than the hold) is refused with a named reason. Non-visible \
-callers get a uniform not-found. One item at a time. Order: claim/group_pull → neighbours → write → receipt.";
+callers get a uniform not-found. One item at a time. Keep the memory row small and well linked: \
+prefer creating or rewriting a focused row (one claim/entity), reference related memories by key \
+as `[[key]]` in the body, and split rather than grow a row that is becoming fat. The receipt is \
+the place to say what happened to each neighbour / `affects` hint (rewrote / retired / linked / \
+left alone) and why anything related was not linked. Order: claim/group_pull → neighbours → write \
+→ receipt.";
 
 pub(super) const SHORT_TERM_LIST_DESCRIPTION: &str = "\
 List short-term queue rows visible to the caller, oldest first (`id ASC`), with id, about, facts, tags, \
@@ -1488,7 +1501,9 @@ pub struct ShortTermGroupParams {
 pub struct ShortTermNeighboursParams {
     #[schemars(description = "The short-term item id (the `id` short_term_claim returned).")]
     pub id: i64,
-    #[schemars(description = "How many long-term neighbours to bring back (default 8, max 50).")]
+    #[schemars(
+        description = "How many long-term retrieval hits to bring back (default 8, max 50); `affects` hints are appended in addition (at most 16)."
+    )]
     pub limit: Option<usize>,
 }
 
@@ -1519,9 +1534,15 @@ pub struct ShortTermListParams {
 }
 
 pub(super) const LEARN_DESCRIPTION: &str = "\
-Learn one or more facts about ONE thing: `about` is required and names the entity, place, \
-location or thing the facts are about; `facts` is one or more facts (a list, or a \
-newline-separated string), each up to 250 characters; optional `tags` (max 8) and optional UTC \
+Learn one or more facts about ONE thing: `about` is required and is a stable entity anchor — the \
+proper name of the entity, place, location or thing the facts are about (for example a product, \
+project, service or person), not a headline or a sentence. Do not bake state, dates, an aspect or \
+two topics into `about` (\"capped ~100mbps\", \"Dec 2026\", \"X backup ladder\", \"A and B\"); put \
+those in `tags` or `facts` so later learns about the same entity share one anchor. `facts` is one \
+or more atomic, self-contained claims (a list, or a newline-separated string), each up to 250 \
+characters, one claim per item; optional `tags` (max 8), optional `affects` (memory keys this \
+learn may affect — a hint only: nothing is written to them at learn time and the consolidator \
+decides at filing whether to rewrite, retire, link or leave alone), and optional UTC \
 `expiration` (YYYY-MM-DD HH:MM:SS). Enqueues a pending short-term item for later filing; creates \
 no memory row. Over the cap it refuses instead of truncating: split the long fact.";
 
@@ -1550,7 +1571,7 @@ where
 #[serde(deny_unknown_fields)]
 pub struct LearnParams {
     #[schemars(
-        description = "Required. What the facts are about — the entity, place, location or thing (a short phrase, not a page)."
+        description = "Required. The stable entity anchor the facts are about — the proper name of the entity, place, location or thing (a short phrase, not a headline). Keep state, dates, aspects and multiple topics out of it; they belong in tags or facts. One entity per learn."
     )]
     pub about: String,
     #[schemars(
@@ -1564,6 +1585,10 @@ pub struct LearnParams {
         description = "Optional tags for the subject/facts (max 8); the store normalises them."
     )]
     pub tags: Option<Vec<String>>,
+    #[schemars(
+        description = "Optional memory keys this learn may affect (contradict, stale or extend). A hint only: nothing is written to them at learn time; the consolidator gives them special attention at filing (max 16)."
+    )]
+    pub affects: Option<Vec<String>>,
 }
 
 pub(super) const FORGET_DESCRIPTION: &str = "\

@@ -393,6 +393,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0078_restore_short_term.sql"),
         "restore the short-term memory queue, discard, refusal and relearn tables and their word indexes (#390)",
     ),
+    (
+        79,
+        include_str!("../../migrations/0079_short_term_affects.sql"),
+        "short_term queue/discard: affects hint keys for learn() (#479)",
+    ),
 ];
 
 pub const COMMONS_REPORT: &str = "migration.0065.commons_state";

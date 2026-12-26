@@ -89,10 +89,11 @@ impl Session {
         about: &str,
         facts: &[String],
         tags: &[String],
+        affects: &[String],
         pen: &Pen,
         expiration: Option<&str>,
     ) -> Result<i64> {
-        short_term::learn(&self.conn, about, facts, tags, pen, expiration)
+        short_term::learn(&self.conn, about, facts, tags, affects, pen, expiration)
     }
 
     pub fn forget(&self, information: &str, pen: &Pen) -> Result<short_term::ForgetQueued> {

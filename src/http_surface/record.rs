@@ -102,10 +102,11 @@ pub async fn learn(
     let about = params.about;
     let facts = params.facts;
     let tags = params.tags.unwrap_or_default();
+    let affects = params.affects.unwrap_or_default();
     let expiration = params.expiration;
     let id = server
         .with_store("learn", move |s| {
-            s.learn(&about, &facts, &tags, &pen, expiration.as_deref())
+            s.learn(&about, &facts, &tags, &affects, &pen, expiration.as_deref())
         })
         .await
         .map_err(|e| ApiError::store(json, e))?;

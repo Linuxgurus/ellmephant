@@ -42,7 +42,7 @@ fn learn(
 ) -> Result<i64, ellmephant::Error> {
     let facts: Vec<String> = facts.iter().map(|f| (*f).to_string()).collect();
     let tags: Vec<String> = tags.iter().map(|t| (*t).to_string()).collect();
-    short_term::learn(conn, about, &facts, &tags, pen, expiration)
+    short_term::learn(conn, about, &facts, &tags, &[], pen, expiration)
 }
 
 fn count(conn: &Connection, table: &str) -> i64 {
@@ -364,7 +364,7 @@ async fn learn_over_http_returns_pending_and_uses_the_proven_pen() {
         .header("X-Stet-Auth", "secret")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(
-            r#"{"about":"gateway","facts":["the gateway is a pod"],"tags":["K8s"],"expiration":"2027-01-31 00:00:00"}"#,
+            r#"{"about":"gateway","facts":["the gateway is a pod"],"tags":["K8s"],"affects":["gateway-public","gateway-public"],"expiration":"2027-01-31 00:00:00"}"#,
         ))
         .unwrap();
     let response = app.clone().oneshot(request).await.expect("response");
@@ -374,7 +374,8 @@ async fn learn_over_http_returns_pending_and_uses_the_proven_pen() {
     assert_eq!(doc["status"], "pending");
     let id = doc["id"].as_i64().expect("id");
     let conn = db::open(&Paths::from_root(dir.path())).expect("open");
-    let (stored_pen, about, facts, tags, expiration): (
+    let (stored_pen, about, facts, tags, affects, expiration): (
+        String,
         String,
         String,
         String,
@@ -382,15 +383,25 @@ async fn learn_over_http_returns_pending_and_uses_the_proven_pen() {
         Option<String>,
     ) = conn
         .query_row(
-            "SELECT pen, about, facts, tags, expiration FROM short_term WHERE id = ?1",
+            "SELECT pen, about, facts, tags, affects, expiration FROM short_term WHERE id = ?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
         .unwrap();
     assert_eq!(stored_pen, "stet");
     assert_eq!(about, "gateway");
     assert_eq!(facts, "[\"the gateway is a pod\"]");
     assert_eq!(tags, "[\"k8s\"]");
+    assert_eq!(affects, "[\"gateway-public\"]");
     assert_eq!(expiration.as_deref(), Some("2027-01-31 00:00:00"));
 
     let too_long = "x".repeat(251);
@@ -445,6 +456,50 @@ async fn learn_over_http_accepts_newline_string_facts_and_normalises_tags() {
 }
 
 #[test]
+fn learn_affects_are_deduped_and_bad_keys_or_too_many_are_refused() {
+    let conn = store();
+    let facts = vec!["a fact".to_string()];
+    let id = short_term::learn(
+        &conn,
+        "thing",
+        &facts,
+        &[],
+        &[
+            "gateway-public".to_string(),
+            " gateway-public ".to_string(),
+            "other-key".to_string(),
+        ],
+        &pen("stet"),
+        None,
+    )
+    .expect("learn with affects");
+    let stored: String = conn
+        .query_row("SELECT affects FROM short_term WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .expect("affects");
+    assert_eq!(stored, "[\"gateway-public\",\"other-key\"]");
+
+    let err = short_term::learn(
+        &conn,
+        "thing",
+        &facts,
+        &[],
+        &["Not A Key".to_string()],
+        &pen("stet"),
+        None,
+    )
+    .expect_err("bad affects key");
+    assert!(format!("{err}").contains("not a key"), "{err}");
+
+    let many: Vec<String> = (0..17).map(|i| format!("key-{i}")).collect();
+    let err = short_term::learn(&conn, "thing", &facts, &[], &many, &pen("stet"), None)
+        .expect_err("too many affects");
+    assert!(format!("{err}").contains("too many affects"), "{err}");
+    assert_eq!(count(&conn, "short_term"), 1);
+}
+
+#[test]
 fn learn_requires_about_and_rejects_long_about_and_bad_tags() {
     let conn = store();
     let err =
@@ -468,6 +523,7 @@ fn learn_requires_about_and_rejects_long_about_and_bad_tags() {
         "thing",
         &["a fact".to_string()],
         &many,
+        &[],
         &pen("stet"),
         None,
     )

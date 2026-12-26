@@ -69,13 +69,7 @@ fn an_exact_identifier_is_found_by_the_word_leg() {
         common::add_now(&conn, &embedder, &mem(k, k, body)).expect("add");
     }
 
-    let bundle = search::run(
-        &conn,
-        Some(&embedder),
-        &ellmephant::store::audience::Reader::everything(),
-        &q("pr53-verification", 5),
-    )
-    .expect("search");
+    let bundle = search::run(&conn, Some(&embedder), &q("pr53-verification", 5)).expect("search");
     assert!(
         !bundle.hits.is_empty(),
         "the identifier must find something"
@@ -98,13 +92,7 @@ fn a_phrase_with_no_lexical_match_still_returns_vector_hits() {
         common::add_now(&conn, &embedder, &mem(k, k, "a body with ordinary words")).expect("add");
     }
 
-    let bundle = search::run(
-        &conn,
-        Some(&embedder),
-        &ellmephant::store::audience::Reader::everything(),
-        &q("zebra calculus", 3),
-    )
-    .expect("search");
+    let bundle = search::run(&conn, Some(&embedder), &q("zebra calculus", 3)).expect("search");
     assert!(
         !bundle.hits.is_empty(),
         "a phrase with no lexical hit must still be answered by the vector leg"
@@ -139,13 +127,7 @@ fn a_document_with_no_vector_is_still_findable_lexically() {
     )
     .expect("write");
 
-    let bundle = search::run(
-        &conn,
-        Some(&embedder),
-        &ellmephant::store::audience::Reader::everything(),
-        &q("lexical-only", 5),
-    )
-    .expect("search");
+    let bundle = search::run(&conn, Some(&embedder), &q("lexical-only", 5)).expect("search");
     let hit = bundle
         .hits
         .iter()
@@ -181,8 +163,8 @@ fn the_two_legs_are_reported_separately_each_in_its_own_order() {
     ] {
         common::add_now(&conn, &embedder, &mem(k, k, body)).expect("add");
     }
-    let reader = ellmephant::store::audience::Reader::everything();
-    let b = search::run(&conn, Some(&embedder), &reader, &q("cargo runner", 5)).expect("run");
+
+    let b = search::run(&conn, Some(&embedder), &q("cargo runner", 5)).expect("run");
 
     let lexical = b.lexical.as_ref().expect("the word leg ran");
     let semantic = b.semantic.as_ref().expect("the phrase leg ran");
@@ -226,10 +208,9 @@ fn a_tag_filter_applies_to_the_leg_lists_too() {
     out_prj.tags = vec!["prj:y".into()];
     common::add_now(&conn, &embedder, &out_prj).expect("add");
 
-    let reader = ellmephant::store::audience::Reader::everything();
     let mut q = q("cargo runner", 5);
     q.tags = vec!["prj:x".into()];
-    let b = search::run(&conn, Some(&embedder), &reader, &q).expect("run");
+    let b = search::run(&conn, Some(&embedder), &q).expect("run");
     assert!(b.semantic.is_some(), "the phrase leg ran");
     assert!(b.lexical.is_some(), "the word leg ran");
     for (name, list) in [("semantic", &b.semantic), ("lexical", &b.lexical)] {
@@ -262,8 +243,8 @@ fn a_row_both_legs_found_appears_in_both_lists() {
     ] {
         common::add_now(&conn, &embedder, &mem(k, k, body)).expect("add");
     }
-    let reader = ellmephant::store::audience::Reader::everything();
-    let b = search::run(&conn, Some(&embedder), &reader, &q("runner cargo", 5)).expect("run");
+
+    let b = search::run(&conn, Some(&embedder), &q("runner cargo", 5)).expect("run");
     let both: Vec<&ellmephant::search::Hit> = b
         .hits
         .iter()

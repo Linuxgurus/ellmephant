@@ -14,14 +14,6 @@ pub(super) fn caller_of(
     }
 }
 
-pub(super) fn reader_of(
-    ctx: &rmcp::service::RequestContext<rmcp::RoleServer>,
-    declared: Option<&str>,
-    paths: &Paths,
-) -> crate::store::audience::Reader {
-    caller_of(ctx, declared, paths).reader()
-}
-
 pub(super) fn pen_name(
     ctx: &rmcp::service::RequestContext<rmcp::RoleServer>,
     declared: Option<&str>,

@@ -3,7 +3,7 @@ use serde::Serialize;
 
 use crate::embed::projection;
 use crate::error::{Error, Result};
-use crate::names::{Audience, Key, Pen};
+use crate::names::{Key, Pen};
 use crate::store::links::Kind;
 
 #[derive(Debug, Clone, Serialize)]
@@ -57,14 +57,6 @@ pub fn append(
         acted_by,
     )?;
     refuse_oversized(&key, &next)?;
-    crate::store::allusion::guard_allusion(
-        &tx,
-        &key,
-        &stored.audience,
-        &next,
-        Some((&stored.audience, stored.body.as_str())),
-    )?;
-
     let version = apply_line(&tx, &stored, &key, line, &next, acted_by)?;
     tx.commit()?;
 
@@ -85,7 +77,6 @@ struct Stored {
     title: String,
     body: String,
     tags: Vec<String>,
-    audience: Audience,
 }
 
 fn checked_line(line: &str) -> Result<&str> {
@@ -108,7 +99,7 @@ fn checked_line(line: &str) -> Result<&str> {
 fn load_stored(tx: &Connection, key: &str) -> Result<Option<Stored>> {
     Ok(tx
         .query_row(
-            "SELECT id, title, body, tags, audience FROM memory
+            "SELECT id, title, body, tags FROM memory
               WHERE key = ?1 AND (keep_until IS NULL OR keep_until > datetime('now'))",
             params![key],
             |r| {
@@ -117,7 +108,6 @@ fn load_stored(tx: &Connection, key: &str) -> Result<Option<Stored>> {
                     title: r.get(1)?,
                     body: r.get(2)?,
                     tags: crate::store::tags::decode(&r.get::<_, String>(3)?),
-                    audience: r.get(4)?,
                 })
             },
         )

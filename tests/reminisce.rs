@@ -11,9 +11,8 @@ use ellmephant::embed::{Embedder as _, HashEmbedder};
 use ellmephant::http::{HttpState, LockWatch};
 use ellmephant::mcp::{MemoryServer, http_router};
 use ellmephant::model::Spec;
-use ellmephant::names::{Audience, Key, Pen};
+use ellmephant::names::Key;
 use ellmephant::store::Memory;
-use ellmephant::store::audience::Reader;
 use ellmephant::store::reminisce::{DEFAULT_LIMIT, Reply};
 use ellmephant::store::session::{Encoder, Session};
 use rusqlite::Connection;
@@ -38,30 +37,26 @@ fn open_session(paths: &Paths) -> Session {
         .with_embedder(Box::new(HashEmbedder::new(DIM)))
 }
 
-fn read_session(paths: &Paths, pen: Option<&str>) -> Session {
+fn read_session(paths: &Paths, _pen: Option<&str>) -> Session {
     let cfg = config();
     let spec = Spec::from_config(&cfg, paths);
     let encoder = Encoder::new(spec, cfg.clone());
     encoder.inject(Box::new(HashEmbedder::new(DIM)));
-    let reader = match pen {
-        Some(name) => Reader::pen(&Pen::new(name).expect("pen")),
-        None => Reader::anonymous(),
-    };
-    Session::read_only_as(paths, cfg, encoder, reader).expect("read session")
+    Session::read_only(paths, cfg, encoder).expect("read session")
 }
 
 fn enqueue(
     conn: &Connection,
     information: &str,
     pen: &str,
-    audience: Option<&str>,
+    _audience: Option<&str>,
     status: &str,
     expiration: Option<&str>,
 ) -> i64 {
     conn.execute(
-        "INSERT INTO short_term (information, pen, audience, status, expiration)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params![information, pen, audience, status, expiration],
+        "INSERT INTO short_term (information, pen, status, expiration)
+         VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![information, pen, status, expiration],
     )
     .expect("enqueue");
     conn.last_insert_rowid()
@@ -81,40 +76,6 @@ fn seed_memory(paths: &Paths, key: &str, title: &str, body: &str) {
         },
     )
     .expect("add memory");
-}
-
-fn seed_memory_with_audience(
-    paths: &Paths,
-    key: &str,
-    title: &str,
-    body: &str,
-    author: &str,
-    audience: &str,
-) {
-    let conn = db::open(paths).expect("open");
-    let embedder = HashEmbedder::new(DIM);
-    common::add_now(
-        &conn,
-        &embedder,
-        &Memory {
-            key: Key::new(key).expect("key"),
-            title: title.to_string(),
-            body: body.to_string(),
-            asserted_by: Some(Pen::new(author).expect("pen")),
-            audience: Audience::new(audience).expect("audience"),
-            ..Default::default()
-        },
-    )
-    .expect("add memory");
-}
-
-fn seed_pen(conn: &Connection, name: &str, parent: Option<&str>) {
-    conn.execute(
-        "INSERT OR IGNORE INTO pen (name, kind, parent_id)
-         VALUES (?1, 'self', (SELECT id FROM pen WHERE name = ?2))",
-        rusqlite::params![name, parent],
-    )
-    .expect("seed pen");
 }
 
 #[test]
@@ -191,10 +152,8 @@ fn short_term_semantic_hits_arrive_through_reminisce() {
     );
 
     let query = "gateway";
-    let stet = Reader::pen(&Pen::new("stet").expect("pen"));
     let lexical_items =
-        ellmephant::store::reminisce::short_term(&conn, &stet, query, DEFAULT_LIMIT)
-            .expect("lexical leg");
+        ellmephant::store::reminisce::short_term(&conn, query, DEFAULT_LIMIT).expect("lexical leg");
     let lexical_ids: Vec<i64> = lexical_items.iter().map(|item| item.id).collect();
     assert_eq!(
         lexical_ids,
@@ -247,91 +206,6 @@ fn expired_items_are_excluded_and_future_expiration_is_included() {
 }
 
 #[test]
-fn null_audience_is_private_to_its_author_pen() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let paths = Paths::from_root(dir.path());
-    let conn = db::open(&paths).expect("open");
-    let james = enqueue(&conn, "secretword james", "james", None, "pending", None);
-    let stet = enqueue(&conn, "secretword stet", "stet", None, "pending", None);
-
-    let seen_by_stet =
-        read_session(&paths, Some("stet")).reminisce("secretword", DEFAULT_LIMIT, None);
-    let ids: Vec<i64> = seen_by_stet.short_term.items.iter().map(|i| i.id).collect();
-    assert_eq!(ids, vec![stet]);
-    assert!(!ids.contains(&james));
-
-    let seen_by_james =
-        read_session(&paths, Some("james")).reminisce("secretword", DEFAULT_LIMIT, None);
-    let ids: Vec<i64> = seen_by_james
-        .short_term
-        .items
-        .iter()
-        .map(|i| i.id)
-        .collect();
-    assert_eq!(ids, vec![james]);
-    assert!(!ids.contains(&stet));
-}
-
-#[test]
-fn explicit_pen_and_subtree_audiences_are_enforced() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let paths = Paths::from_root(dir.path());
-    let conn = db::open(&paths).expect("open");
-    seed_pen(&conn, "james", Some("estate"));
-    seed_pen(&conn, "stet", Some("james"));
-    seed_pen(&conn, "cline", Some("james"));
-    let pen_only = enqueue(
-        &conn,
-        "audienceprobe pen only",
-        "james",
-        Some("pen:james"),
-        "pending",
-        None,
-    );
-    let stet_subtree = enqueue(
-        &conn,
-        "audienceprobe stet subtree",
-        "stet",
-        Some("subtree:stet"),
-        "pending",
-        None,
-    );
-    let james_subtree = enqueue(
-        &conn,
-        "audienceprobe james subtree",
-        "james",
-        Some("subtree:james"),
-        "pending",
-        None,
-    );
-
-    let seen = |pen: &str| {
-        read_session(&paths, Some(pen))
-            .reminisce("audienceprobe", DEFAULT_LIMIT, None)
-            .short_term
-            .items
-            .into_iter()
-            .map(|item| item.id)
-            .collect::<Vec<_>>()
-    };
-
-    let james = seen("james");
-    assert!(james.contains(&pen_only));
-    assert!(james.contains(&james_subtree));
-    assert!(!james.contains(&stet_subtree));
-
-    let stet = seen("stet");
-    assert!(!stet.contains(&pen_only));
-    assert!(stet.contains(&stet_subtree));
-    assert!(stet.contains(&james_subtree));
-
-    let cline = seen("cline");
-    assert!(!cline.contains(&pen_only));
-    assert!(!cline.contains(&stet_subtree));
-    assert!(cline.contains(&james_subtree));
-}
-
-#[test]
 fn long_term_memory_appears_after_short_term_section() {
     let dir = tempfile::tempdir().expect("tempdir");
     let paths = Paths::from_root(dir.path());
@@ -365,49 +239,6 @@ fn long_term_memory_appears_after_short_term_section() {
     let short_pos = wire.find("\"short_term\"").expect("short_term field");
     let long_pos = wire.find("\"long_term\"").expect("long_term field");
     assert!(short_pos < long_pos, "{wire}");
-}
-
-#[test]
-fn hidden_long_term_hits_are_omitted() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let paths = Paths::from_root(dir.path());
-    let conn = db::open(&paths).expect("open");
-    seed_pen(&conn, "james", Some("estate"));
-    seed_memory(
-        &paths,
-        "visible-probe",
-        "Hiddenprobe visible",
-        "hiddenprobe visible to stet",
-    );
-    seed_memory_with_audience(
-        &paths,
-        "hidden-probe",
-        "Hiddenprobe secret",
-        "hiddenprobe only for james",
-        "james",
-        "pen:james",
-    );
-
-    let reply = read_session(&paths, Some("stet")).reminisce("hiddenprobe", DEFAULT_LIMIT, None);
-    assert!(reply.long_term.error.is_none());
-    assert!(
-        reply
-            .long_term
-            .hits
-            .iter()
-            .any(|hit| hit.key == "visible-probe"),
-        "{:?}",
-        reply.long_term.hits
-    );
-    assert!(
-        !reply
-            .long_term
-            .hits
-            .iter()
-            .any(|hit| hit.key == "hidden-probe"),
-        "{:?}",
-        reply.long_term.hits
-    );
 }
 
 #[test]
@@ -511,9 +342,6 @@ fn reminisce_bumps_no_visits_and_writes_no_audit() {
             |r| r.get(0),
         )
         .expect("visits");
-    let before_audit: i64 = conn
-        .query_row("SELECT count(*) FROM private_read", [], |r| r.get(0))
-        .expect("audit count");
     assert_eq!(before_visits, 0);
 
     let reply = read_session(&paths, Some("stet")).reminisce("gateway", DEFAULT_LIMIT, Some(5));
@@ -527,11 +355,7 @@ fn reminisce_bumps_no_visits_and_writes_no_audit() {
             |r| r.get(0),
         )
         .expect("visits after");
-    let after_audit: i64 = conn
-        .query_row("SELECT count(*) FROM private_read", [], |r| r.get(0))
-        .expect("audit count after");
     assert_eq!(after_visits, before_visits);
-    assert_eq!(after_audit, before_audit);
 }
 
 #[tokio::test]

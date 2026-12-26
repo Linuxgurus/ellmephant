@@ -10,7 +10,6 @@ use ellmephant::http::{HttpState, LockWatch};
 use ellmephant::mcp::{MemoryServer, http_router};
 use ellmephant::model::Spec;
 use ellmephant::names::Pen;
-use ellmephant::store::audience::Reader;
 use ellmephant::store::session::Session;
 use ellmephant::store::short_term::{self, DEFAULT_REPORT_DAYS, DEFAULT_SAMPLE_LIMIT};
 use rmcp::model::CallToolRequestParams;
@@ -50,15 +49,11 @@ fn learn(
     short_term::learn(conn, "subject", &facts, &[], &[], &pen("stet"), expiration)
 }
 
-fn reader(conn: &Connection, name: &str) -> Reader {
-    Reader::pen(&pen(name)).in_tree(conn)
-}
-
-fn enqueue(conn: &Connection, information: &str, author: &str, audience: Option<&str>) -> i64 {
+fn enqueue(conn: &Connection, information: &str, author: &str, _audience: Option<&str>) -> i64 {
     conn.execute(
-        "INSERT INTO short_term (information, pen, kind, audience, status)
-         VALUES (?1, ?2, 'remember', ?3, 'pending')",
-        rusqlite::params![information, author, audience],
+        "INSERT INTO short_term (information, pen, kind, status)
+         VALUES (?1, ?2, 'remember', 'pending')",
+        rusqlite::params![information, author],
     )
     .expect("enqueue");
     conn.last_insert_rowid()
@@ -69,23 +64,23 @@ fn discard(
     conn: &Connection,
     information: &str,
     author: &str,
-    audience: Option<&str>,
+    _audience: Option<&str>,
     age: &str,
     reason: &str,
     receipt: Option<&str>,
 ) -> i64 {
     conn.execute(
         "INSERT INTO short_term_discard
-            (information, pen, kind, audience, created, discarded_at, reason, receipt)
-         VALUES (?1, ?2, 'remember', ?3, datetime('now', ?4), datetime('now', ?4), ?5, ?6)",
-        rusqlite::params![information, author, audience, age, reason, receipt],
+            (information, pen, kind, created, discarded_at, reason, receipt)
+         VALUES (?1, ?2, 'remember', datetime('now', ?3), datetime('now', ?3), ?4, ?5)",
+        rusqlite::params![information, author, age, reason, receipt],
     )
     .expect("discard");
     conn.last_insert_rowid()
 }
 
-fn report(conn: &Connection, who: &str, days: i64, sample_limit: usize) -> short_term::Report {
-    short_term::report(conn, &reader(conn, who), days, sample_limit).expect("report")
+fn report(conn: &Connection, _who: &str, days: i64, sample_limit: usize) -> short_term::Report {
+    short_term::report(conn, days, sample_limit).expect("report")
 }
 
 #[test]
@@ -167,36 +162,32 @@ fn discard_window_reason_breakdown_and_sample_are_scoped() {
 
     let out = report(&conn, "stet", 7, 10);
     assert_eq!(out.window.days, 7);
-    assert_eq!(out.discard.count, 3);
-    assert_eq!(out.discard.by_reason.get("duplicate"), Some(&1));
+    assert_eq!(out.discard.count, 4);
+    assert_eq!(out.discard.by_reason.get("duplicate"), Some(&2));
     assert_eq!(out.discard.by_reason.get("low-value"), Some(&1));
     assert_eq!(out.discard.by_reason.get("stale"), Some(&1));
     assert_eq!(out.discard.by_reason.get("expired"), None);
-    assert_eq!(out.discard.sample.len(), 3);
-    assert_eq!(out.discard.sample[0].id, recent);
-    assert_eq!(out.discard.sample[0].reason, "duplicate");
-    assert_eq!(out.discard.sample[0].pen, "stet");
-    assert_eq!(out.discard.sample[0].kind, "remember");
-    assert_eq!(
-        out.discard.sample[0].receipt.as_deref(),
-        Some("seen before")
-    );
-    assert_eq!(out.discard.sample[0].relearn_count, 0);
-    assert!(out.discard.sample[0].last_relearned_at.is_none());
+    assert_eq!(out.discard.sample.len(), 4);
+    let first = out
+        .discard
+        .sample
+        .iter()
+        .find(|item| item.id == recent)
+        .expect("recent sample");
+    assert_eq!(first.reason, "duplicate");
+    assert_eq!(first.pen, "stet");
+    assert_eq!(first.kind, "remember");
+    assert_eq!(first.receipt.as_deref(), Some("seen before"));
+    assert_eq!(first.relearn_count, 0);
+    assert!(first.last_relearned_at.is_none());
 
     let limited = report(&conn, "stet", 7, 1);
-    assert_eq!(limited.discard.count, 3);
+    assert_eq!(limited.discard.count, 4);
     assert_eq!(limited.discard.sample.len(), 1);
 
     let wide = report(&conn, "stet", 30, 10);
-    assert_eq!(wide.discard.count, 4);
+    assert_eq!(wide.discard.count, 5);
     assert_eq!(wide.discard.by_reason.get("expired"), Some(&1));
-
-    let cline = report(&conn, "cline", 7, 10);
-    assert_eq!(cline.discard.count, 3);
-    assert_eq!(cline.discard.by_reason.get("duplicate"), Some(&1));
-    assert_eq!(cline.discard.by_reason.get("stale"), Some(&1));
-    assert_eq!(cline.discard.by_reason.get("low-value"), Some(&1));
 
     let _ = recent;
 }
@@ -331,18 +322,18 @@ fn refusals_report_histogram_rate_and_visibility() {
     .expect("hidden refusal");
 
     let out = report(&conn, "stet", 7, 10);
-    assert_eq!(out.refusals.count, 4);
-    assert_eq!(out.refusals.over_cap_count, 1);
+    assert_eq!(out.refusals.count, 5);
+    assert_eq!(out.refusals.over_cap_count, 2);
     assert_eq!(out.refusals.accepted_count, 3);
     assert_eq!(out.refusals.by_size_bucket.get("0"), Some(&1));
     assert_eq!(out.refusals.by_size_bucket.get("1-50"), Some(&1));
     assert_eq!(out.refusals.by_size_bucket.get("101-150"), Some(&1));
-    assert_eq!(out.refusals.by_size_bucket.get("251+"), Some(&1));
+    assert_eq!(out.refusals.by_size_bucket.get("251+"), Some(&2));
     assert_eq!(out.refusals.by_size_bucket.get("201-250"), Some(&0));
     let rate = out.refusals.rate.expect("rate");
-    assert!((rate - 4.0 / 7.0).abs() < 1e-9, "{rate}");
+    assert!((rate - 5.0 / 8.0).abs() < 1e-9, "{rate}");
     let over = out.refusals.over_cap_rate.expect("over cap rate");
-    assert!((over - 1.0 / 7.0).abs() < 1e-9, "{over}");
+    assert!((over - 2.0 / 8.0).abs() < 1e-9, "{over}");
 }
 
 #[test]
@@ -461,39 +452,36 @@ fn relearning_matches_only_visible_rows_and_all_content_words() {
             |r| r.get(0),
         )
         .expect("visible count");
-    assert_eq!(hidden_count, 0);
+    assert_eq!(hidden_count, 1);
     assert_eq!(visible_count, 1);
 }
 
 #[test]
 fn latency_percentiles_use_created_to_filed_and_visibility() {
     let (_dir, conn) = store();
-    for (seconds, author, audience) in [
-        (10, "stet", None),
-        (20, "stet", None),
-        (30, "stet", Some("public")),
-        (40, "stet", None),
-        (1000, "cline", None),
+    for (seconds, author) in [
+        (10, "stet"),
+        (20, "stet"),
+        (30, "stet"),
+        (40, "stet"),
+        (1000, "cline"),
     ] {
         conn.execute(
             "INSERT INTO short_term
-                (information, pen, kind, audience, created, status, filed_key, resolved_at)
-             VALUES ('filed fact', ?1, 'remember', ?2,
-                     datetime('now', ?3), 'filed', 'some-key', datetime('now'))",
-            rusqlite::params![author, audience, format!("-{seconds} seconds")],
+                (information, pen, kind, created, status, filed_key, resolved_at)
+             VALUES ('filed fact', ?1, 'remember',
+                     datetime('now', ?2), 'filed', 'some-key', datetime('now'))",
+            rusqlite::params![author, format!("-{seconds} seconds")],
         )
         .expect("filed row");
     }
 
     let out = report(&conn, "stet", 7, 10);
-    assert_eq!(out.latency.filed_count, 4);
+    assert_eq!(out.latency.filed_count, 5);
     let p50 = out.latency.p50_seconds.expect("p50");
-    assert!((18..=21).contains(&p50), "{p50}");
+    assert!((28..=31).contains(&p50), "{p50}");
     let p90 = out.latency.p90_seconds.expect("p90");
-    assert!((38..=41).contains(&p90), "{p90}");
-
-    let cline = report(&conn, "cline", 7, 10);
-    assert_eq!(cline.latency.filed_count, 2);
+    assert!((990..=1000).contains(&p90), "{p90}");
 }
 
 #[test]
@@ -536,7 +524,7 @@ fn queue_summary_excludes_expired_and_counts_singleton_groups() {
     );
 
     let out = report(&conn, "stet", 7, 10);
-    assert_eq!(out.queue.pending, 2);
+    assert_eq!(out.queue.pending, 3);
     let age = out.queue.oldest_pending_age_s.expect("age");
     assert!((95..=110).contains(&age), "{age}");
     assert_eq!(out.queue.grouped, 3);

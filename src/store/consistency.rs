@@ -3,8 +3,6 @@ use serde::Serialize;
 
 use crate::error::{Error, Result};
 use crate::names::Key;
-use crate::store::audience::Reader;
-use crate::store::{clock, visibility};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DiffLine {
@@ -87,23 +85,13 @@ fn line_diff(old: &str, new: &str) -> Vec<DiffLine> {
     out
 }
 
-pub fn state_vs_record(
-    conn: &Connection,
-    reader: &Reader,
-    key: &Key,
-    limit: usize,
-) -> Result<StateVsRecord> {
+pub fn state_vs_record(conn: &Connection, key: &Key, limit: usize) -> Result<StateVsRecord> {
     let key = Key::slug(key.as_str());
     let Some(mem) = crate::store::get(conn, &key)? else {
         return Err(Error::NotFound(key.to_string()));
     };
-    let now = clock::now(conn)?;
-    let resolver = visibility::AudienceResolver::new(reader);
-    let row = visibility::AudienceRow {
-        audience: mem.audience.clone(),
-        keep_until: mem.keep_until.clone(),
-    };
-    if !resolver.sees(&row, &now) {
+    let now = crate::store::clock::now(conn)?;
+    if !crate::store::clock::live(mem.keep_until.as_deref(), &now) {
         return Err(Error::NotFound(key.to_string()));
     }
     let current = CurrentState {

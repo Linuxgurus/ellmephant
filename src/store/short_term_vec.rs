@@ -7,8 +7,6 @@ use crate::db::meta;
 use crate::embed::Embedder;
 use crate::error::{Error, Result};
 use crate::index;
-use crate::names::Audience;
-use crate::store::audience::{self, Reader};
 use crate::store::clock;
 
 pub const TABLE: &str = "short_term_vec";
@@ -385,30 +383,20 @@ pub fn recreate(conn: &Connection, dim: usize) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn visible(reader: &Reader, audience: Option<&str>, pen: &str) -> bool {
-    let spec = match audience {
-        Some(value) => value.to_string(),
-        None => audience::pen(pen),
-    };
-    Audience::new(&spec).is_ok_and(|audience| reader.sees(&audience))
-}
-
 pub fn short_term_semantic(
     conn: &Connection,
     embedder: &dyn Embedder,
     query: &str,
     limit: usize,
-    reader: &Reader,
 ) -> Result<Vec<ShortTermItem>> {
     let vector = embedder.embed_query(query)?;
-    short_term_semantic_with_vector(conn, &vector, limit, reader)
+    short_term_semantic_with_vector(conn, &vector, limit)
 }
 
 pub fn short_term_semantic_with_vector(
     conn: &Connection,
     query_vector: &[f32],
     limit: usize,
-    reader: &Reader,
 ) -> Result<Vec<ShortTermItem>> {
     if limit == 0 || !table_exists(conn)? {
         return Ok(Vec::new());
@@ -420,7 +408,7 @@ pub fn short_term_semantic_with_vector(
     let hits = knn_all(conn, query_vector, &ids)?;
     let now = clock::now(conn)?;
     let mut stmt = conn.prepare(
-        "SELECT id, information, about, facts, tags, created, expiration, status, pen, audience \
+        "SELECT id, information, about, facts, tags, created, expiration, status, pen \
            FROM short_term \
           WHERE id = ?1 AND status IN ('pending', 'grouped')",
     )?;
@@ -438,29 +426,15 @@ pub fn short_term_semantic_with_vector(
                     r.get::<_, Option<String>>(6)?,
                     r.get::<_, String>(7)?,
                     r.get::<_, String>(8)?,
-                    r.get::<_, Option<String>>(9)?,
                 ))
             })
             .optional()?;
-        let Some((
-            id,
-            information,
-            about,
-            facts_raw,
-            tags_raw,
-            created,
-            expiration,
-            status,
-            pen,
-            stored_audience,
-        )) = row
+        let Some((id, information, about, facts_raw, tags_raw, created, expiration, status, pen)) =
+            row
         else {
             continue;
         };
         if !clock::live(expiration.as_deref(), &now) {
-            continue;
-        }
-        if !visible(reader, stored_audience.as_deref(), &pen) {
             continue;
         }
         let facts = crate::store::short_term::parse_facts(&facts_raw, &information);

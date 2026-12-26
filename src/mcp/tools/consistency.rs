@@ -1,4 +1,3 @@
-use crate::mcp::context::reader_of;
 use crate::mcp::*;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{tool, tool_router};
@@ -23,16 +22,13 @@ impl MemoryServer {
     )]
     async fn memory_diff(
         &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<DiffParams>,
     ) -> std::result::Result<String, String> {
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let key = crate::names::Key::new(&p.key).map_err(|e| e.to_string())?;
         let limit = p.n.unwrap_or(5).clamp(1, 50);
         let view = self
-            .with_read("memory_diff", reader, move |s| {
-                s.state_vs_record(&key, limit)
-            })
+            .with_read("memory_diff", move |s| s.state_vs_record(&key, limit))
             .await
             .map_err(|e| e.to_string())?;
         Ok(json_ok(

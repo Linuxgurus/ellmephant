@@ -64,7 +64,7 @@ find rot; there is no replacement queue.
    the promise depend on the tool call succeeding.
 2. **Set by the writer, changed by re-asserting.** `keep_until` is a parameter of the write that
    creates the row. There is no separate gate: changing it is a write, so the store's existing
-   ownership rules govern it, and the old date survives in the version the rewrite snapshots.
+   the live row still needs a writable pen, and the old date survives in the version the rewrite snapshots.
    *Extending* means upserting the memory again with a later date — which is philosophically right:
    you keep it because you are still asserting it. *Shortening* is allowed by the same authority;
    it takes a row away sooner, and it does so visibly.
@@ -106,10 +106,10 @@ Expiry takes effect at the instant, not at the next maintenance pass. The filter
 `keep_until IS NULL OR keep_until > datetime('now')`, and it is added to the two places every read
 already passes through, not to each tool:
 
-- `audience::Reader` / `Reader::sees` — so `memory_get`, `memory_history`, and every key-addressed
+- **Removed (`#485`):** the audience/Reader tier no longer exists; `memory_get`, `memory_history`, and every key-addressed
   read answer `NotFound`, including a read of a past version by key (a version is not a loophole:
   while the row is expired-but-unswept its key is dead, and after the sweep its versions are gone);
-- `audience::Scope`'s predicate and `Reader::visible_ids` — so search, stats, backlinks, unowned and
+- **Removed (`#485`):** `Scope` now only filters expired rows; search, stats, backlinks and
   every count inherit it in one place. A vector hit is filtered by `visible_ids` even before the
   vector is purged, so a lagging sweep cannot disclose through search.
 
@@ -133,7 +133,7 @@ it for at most 6 hours and is itself inside the volume Velero copies.
 
 Below Velero this store makes no promise: the Longhorn replica/snapshot layer and the object store's
 own lifecycle are not the ellmephant's to speak for, and neither is the fact that the row is
-plaintext in every copy (the `private` audience says the same thing). That is why the guarantee
+plaintext in every copy. That is why the guarantee
 sentence names the two tiers it can see and stops.
 
 ## 7. The guarantee, verbatim
@@ -152,9 +152,9 @@ description, as the contrast):
 | # | question | answer | why |
 |---|---|---|---|
 | 1 | field or verb; may it be extended? | **field**, set at write, extended by re-asserting before the date | the deadline must outlive the writer; after the date the key is free and a new row starts with no history |
-| 2 | who may set it | the writer at creation; afterwards anyone the existing write rules allow (owner, ancestor) | it is part of an assertion, not a separate act; no new gate |
+| 2 | who may set it | the writer at creation; afterwards any proven pen (protected rows need their live lease) | it is part of an assertion, not a separate act; no new gate |
 | 3 | date or timestamp | **timestamp**, UTC, `datetime('now')` format | a date has a midnight and a timezone, and both are wrong somewhere |
-| 4 | does usage save it | **no** | expiry is intent, not popularity; the pre-expiry report shows `visits`/`times_useful` so the owner can still extend it |
+| 4 | does usage save it | **no** | expiry is intent, not popularity; the pre-expiry report shows `visits`/`times_useful` so a writer can still extend it |
 | 5 | project-tagged memories and mail | **no** to both | a project must not dissolve its members' home; mail already has `keep_days` and a promise to a person |
 | 6 | what `/health` and `memory_stats` report | `memory_stats`: `expiring_7d` (live rows inside the window), `expired_unswept` (past the date, physically present); `/health`: `expired_unswept` | a non-zero `expired_unswept` is the sweep being behind — a health fact, and invisible to readers because of §5; per-row `keep_until` rides in `memory_get` |
 | 7 | a default for a retiring self | **no default** | retirement already offers `rows: delete` + `history: purge`, which is the deliberate hard path; a timer would destroy the memorial before anyone could read it |
@@ -180,5 +180,5 @@ addressable to `memory_history`, `memory_get version=N`, `memory_diff` and
 `memory_history_search`. An orphaned key (memory row gone) keeps its newest snapshot, which is the
 only copy of its last state. `memory_stats`, `memory_health` and the `/health` probe report the
 retained version rows/bytes (and `memory_stats`/`doctor` also report the `history_fts` mirror).
-Manual `memory_history_erase keep=N` remains available and still enforces per-row ownership and
+Manual `memory_history_erase keep=N` remains available and still enforces protected leases and
 protected leases; the configured sweep is a store-housekeeping policy, not a pen write.

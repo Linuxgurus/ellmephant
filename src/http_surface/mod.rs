@@ -151,8 +151,6 @@ struct FrontMatter {
     source: Option<String>,
     origin: Option<String>,
     version_note: Option<String>,
-    private: Option<bool>,
-    audience: Option<String>,
     keep_until: Option<String>,
     from_record: Option<i64>,
     force: Option<bool>,
@@ -189,14 +187,6 @@ fn front_matter(text: &str) -> Result<FrontMatter, String> {
             "Source" => out.source = Some(value.to_string()),
             "Origin" => out.origin = Some(value.to_string()),
             "Note" => out.version_note = Some(value.to_string()),
-            "Private" => {
-                out.private = Some(match value.to_ascii_lowercase().as_str() {
-                    "true" | "yes" | "1" => true,
-                    "false" | "no" | "0" | "" => false,
-                    other => return Err(format!("`Private: {other}` is not true|false")),
-                })
-            }
-            "Audience" => out.audience = Some(value.to_string()),
             "Keep-Until" => out.keep_until = Some(value.to_string()),
             "From-Record" => {
                 out.from_record =
@@ -232,10 +222,6 @@ fn memory_patch_text(text: &str) -> Result<(store::Patch, Option<String>), Strin
     let Some(key) = fm.key else {
         return Err("missing `Key:` front-matter field".to_string());
     };
-    let audience = fm
-        .audience
-        .map(|a| crate::names::Audience::new(&a).map_err(|e| e.to_string()))
-        .transpose()?;
     Ok((
         store::Patch {
             acted_by: None,
@@ -246,8 +232,6 @@ fn memory_patch_text(text: &str) -> Result<(store::Patch, Option<String>), Strin
             asserted_by: None,
             origin: fm.origin,
             tags: fm.tags,
-            private: fm.private,
-            audience,
             keep_until: fm.keep_until,
             from_record: fm.from_record,
             version_note: fm.version_note,
@@ -269,8 +253,6 @@ struct MemoryJson {
     version_note: Option<String>,
     #[serde(default, rename = "as")]
     as_pen: Option<String>,
-    private: Option<bool>,
-    audience: Option<String>,
     keep_until: Option<String>,
     #[serde(default)]
     from_record: Option<i64>,
@@ -281,10 +263,6 @@ struct MemoryJson {
 fn memory_patch_json(bytes: &[u8]) -> Result<(store::Patch, Option<String>), String> {
     let m: MemoryJson = serde_json::from_slice(bytes).map_err(|e| format!("bad JSON: {e}"))?;
     let as_pen = m.as_pen;
-    let audience = m
-        .audience
-        .map(|a| crate::names::Audience::new(&a).map_err(|e| e.to_string()))
-        .transpose()?;
     Ok((
         store::Patch {
             acted_by: None,
@@ -295,8 +273,6 @@ fn memory_patch_json(bytes: &[u8]) -> Result<(store::Patch, Option<String>), Str
             asserted_by: None,
             origin: m.origin,
             tags: m.tags,
-            private: m.private,
-            audience,
             keep_until: m.keep_until,
             from_record: m.from_record,
             version_note: m.version_note,
@@ -376,10 +352,6 @@ fn body_str(doc: &serde_json::Value, name: &str, json: bool) -> ApiResult<String
         .and_then(|v| v.as_str())
         .map(ToString::to_string)
         .ok_or_else(|| ApiError::bad(json, format!("missing `{name}`")))
-}
-
-fn reader_from(caller: &crate::identity::Caller) -> crate::store::audience::Reader {
-    caller.reader()
 }
 
 fn search_params(p: &Params) -> Result<SearchParams, String> {

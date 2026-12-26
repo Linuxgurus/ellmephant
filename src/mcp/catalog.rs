@@ -23,7 +23,6 @@ impl ToolSpec {
 pub const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("tool_sets", "core", true),
     ToolSpec::new("whoami", "core", true),
-    ToolSpec::new("memory_unowned", "hygiene", false),
     ToolSpec::new("whois", "identity", false),
     ToolSpec::new("pen_freeze", "identity", false),
     ToolSpec::new("pen_unfreeze", "identity", false),
@@ -40,7 +39,6 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("memory_fold", "hygiene", false),
     ToolSpec::new("memory_split", "hygiene", false),
     ToolSpec::new("memory_rebalance", "hygiene", false),
-    ToolSpec::new("memory_adopt", "hygiene", false),
     ToolSpec::new("memory_search", "core", true),
     ToolSpec::new("reminisce", "core", true),
     ToolSpec::new("semantic_search", "hygiene", false),
@@ -164,7 +162,6 @@ pub const SETS: &[ToolSet] = &[
         "maintenance and repair of existing memories: history, merge, split, hygiene finders, direct memory_upsert",
         &[
             "memory_upsert",
-            "memory_unowned",
             "memory_delete",
             "memory_history_erase",
             "memory_history_search",
@@ -173,7 +170,6 @@ pub const SETS: &[ToolSet] = &[
             "memory_fold",
             "memory_split",
             "memory_rebalance",
-            "memory_adopt",
             "memory_history",
             "memory_backlinks",
             "memory_garbage",
@@ -239,7 +235,7 @@ pub const SETS: &[ToolSet] = &[
     ),
     ToolSet::new(
         "config",
-        "stored configuration items and their audiences",
+        "stored configuration items",
         &[
             "config_get",
             "config_set",

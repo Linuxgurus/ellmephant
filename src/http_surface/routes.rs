@@ -66,11 +66,6 @@ pub const ROUTES: &[Route] = &[
         tool: "memory_history_search",
     },
     Route {
-        method: "GET",
-        path: "/unowned",
-        tool: "memory_unowned",
-    },
-    Route {
         method: "POST",
         path: "/memory/{key}/merge",
         tool: "memory_merge",
@@ -99,11 +94,6 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/memory/{key}/rebalance",
         tool: "memory_rebalance",
-    },
-    Route {
-        method: "POST",
-        path: "/memory/{key}/adopt",
-        tool: "memory_adopt",
     },
     Route {
         method: "GET",

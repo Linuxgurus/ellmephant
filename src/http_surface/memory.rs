@@ -2,11 +2,10 @@ use super::*;
 
 pub async fn memory_get(
     server: Server,
-    caller: crate::identity::Caller,
+    _caller: crate::identity::Caller,
     Path(key): Path<String>,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
-    let reader = reader_from(&caller);
     let params = Params::parse(raw.as_deref());
     let json = params.json();
     let version = match params.parse_as::<i64>("version") {
@@ -21,7 +20,7 @@ pub async fn memory_get(
     if let Some(n) = version {
         let lookup = lookup.clone();
         return match server
-            .with_read("memory_get", reader.clone(), move |s| s.version(&lookup, n))
+            .with_read("memory_get", move |s| s.version(&lookup, n))
             .await
         {
             Ok(Some(past)) => present(
@@ -29,7 +28,6 @@ pub async fn memory_get(
                 json,
                 &MemoryCard {
                     mem: &past,
-                    relation: None,
                     version: Some(n),
                 },
             ),
@@ -41,14 +39,10 @@ pub async fn memory_get(
         };
     }
     match server
-        .with_read("memory_get", reader, move |s| {
-            let mem = s.show(&lookup)?;
-            let relation = s.owner_relation(&mem);
-            Ok((mem, relation))
-        })
+        .with_read("memory_get", move |s| s.show(&lookup))
         .await
     {
-        Ok((mut mem, relation)) => {
+        Ok(mut mem) => {
             if !audit && let Some(seen) = server.bump_visit(&key) {
                 mem.visits = seen;
             }
@@ -57,7 +51,6 @@ pub async fn memory_get(
                 json,
                 &MemoryCard {
                     mem: &mem,
-                    relation: relation.as_deref(),
                     version: None,
                 },
             )
@@ -66,62 +59,16 @@ pub async fn memory_get(
     }
 }
 
-pub async fn unowned(
-    server: Server,
-    caller: crate::identity::Caller,
-    RawQuery(raw): RawQuery,
-) -> ApiResult<Response> {
-    let params = Params::parse(raw.as_deref());
-    let json = params.json();
-    let limit = params
-        .parse_as::<i64>("limit")
-        .map(|v| v.unwrap_or(50))
-        .unwrap_or(50)
-        .clamp(1, 500);
-    match server
-        .with_read("memory_unowned", reader_from(&caller), move |s| {
-            Ok((s.unowned(limit)?, s.scope_info()?))
-        })
-        .await
-    {
-        Ok((rows, scope_info)) => present(
-            StatusCode::OK,
-            json,
-            &report(
-                (rows, scope_info),
-                |(rows, scope_info)| {
-                    serde_json::json!({ "scope_info": scope_info, "rows": rows }).to_string()
-                },
-                |(rows, scope_info)| {
-                    let mut out = format!("scope — {}\n", scope_info.statement);
-                    for r in rows {
-                        out.push_str(&format!(
-                            "  {}  {:<12} {:<10} {}\n",
-                            r.key, r.why, r.asserted_by, r.created
-                        ));
-                    }
-                    if rows.is_empty() {
-                        out.push_str("  (no ownerless rows)\n");
-                    }
-                    out
-                },
-            ),
-        ),
-        Err(e) => Err(ApiError::store(json, e)),
-    }
-}
-
 pub async fn backlinks(
     server: Server,
-    caller: crate::identity::Caller,
+    _caller: crate::identity::Caller,
     Path(key): Path<String>,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
-    let reader = reader_from(&caller);
     let json = Params::parse(raw.as_deref()).json();
     let lookup = crate::names::Key::new(&key).map_err(|e| ApiError::store(json, e))?;
     match server
-        .with_read("memory_backlinks", reader, move |s| s.backlinks(&lookup))
+        .with_read("memory_backlinks", move |s| s.backlinks(&lookup))
         .await
     {
         Ok(rows) => {
@@ -134,15 +81,11 @@ pub async fn backlinks(
 
 pub async fn dangling(
     server: Server,
-    caller: crate::identity::Caller,
+    _caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
     let json = Params::parse(raw.as_deref()).json();
-    let reader = reader_from(&caller);
-    match server
-        .with_read("memory_dangling", reader, |s| s.dangling())
-        .await
-    {
+    match server.with_read("memory_dangling", |s| s.dangling()).await {
         Ok(audit) => {
             let wire = dangling_to_wire_json(&audit).map_err(|e| ApiError::store(json, e))?;
             present(StatusCode::OK, json, &Table::new("dangling", wire))
@@ -153,10 +96,9 @@ pub async fn dangling(
 
 pub async fn history(
     server: Server,
-    caller: crate::identity::Caller,
+    _caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
-    let reader = reader_from(&caller);
     let params = Params::parse(raw.as_deref());
     let json = params.json();
     let cap = match params.parse_as::<u32>("limit") {
@@ -168,9 +110,7 @@ pub async fn history(
         Some(key) => {
             let lookup = crate::names::Key::new(key).map_err(|e| ApiError::store(json, e))?;
             match server
-                .with_read("memory_history", reader.clone(), move |s| {
-                    s.versions(&lookup)
-                })
+                .with_read("memory_history", move |s| s.versions(&lookup))
                 .await
             {
                 Ok(rows) => {
@@ -187,9 +127,7 @@ pub async fn history(
             }
         }
         None => match server
-            .with_read("memory_history", reader, move |s| {
-                s.version_index(orphans_only)
-            })
+            .with_read("memory_history", move |s| s.version_index(orphans_only))
             .await
         {
             Ok(rows) => {
@@ -208,17 +146,16 @@ pub async fn history(
 
 pub async fn search(
     server: Server,
-    caller: crate::identity::Caller,
+    _caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
-    let reader = reader_from(&caller);
     let params = Params::parse(raw.as_deref());
     let json = params.json();
     let search = match search_params(&params) {
         Ok(p) => p,
         Err(e) => return Err(ApiError::bad(json, e)),
     };
-    match server.run_search(search, reader).await {
+    match server.run_search(search).await {
         Ok(wire) => present(StatusCode::OK, json, &Table::new("hits", wire)),
         Err(e) => Err(ApiError::store(json, e)),
     }
@@ -226,10 +163,9 @@ pub async fn search(
 
 pub async fn reminisce(
     server: Server,
-    caller: crate::identity::Caller,
+    _caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
-    let reader = reader_from(&caller);
     let params = Params::parse(raw.as_deref());
     let json = params.json();
     let limit = match params.parse_as::<usize>("limit") {
@@ -246,7 +182,7 @@ pub async fn reminisce(
         .unwrap_or("")
         .to_string();
     let p = ReminisceParams { query, limit, k };
-    match server.run_reminisce(p, reader).await {
+    match server.run_reminisce(p).await {
         Ok(reply) => present(
             StatusCode::OK,
             json,
@@ -287,10 +223,9 @@ pub async fn reminisce(
 
 pub async fn semantic_search(
     server: Server,
-    caller: crate::identity::Caller,
+    _caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
-    let reader = reader_from(&caller);
     let params = Params::parse(raw.as_deref());
     let json = params.json();
     let mut fields = Vec::new();
@@ -322,7 +257,7 @@ pub async fn semantic_search(
         max_distance: params.maybe("max_distance").and_then(|v| v.parse().ok()),
         fields,
     };
-    match server.run_semantic(p, reader).await {
+    match server.run_semantic(p).await {
         Ok(wire) => present(StatusCode::OK, json, &Table::new("hits", wire)),
         Err(e) => Err(ApiError::store(json, e)),
     }
@@ -330,10 +265,9 @@ pub async fn semantic_search(
 
 pub async fn garbage(
     server: Server,
-    caller: crate::identity::Caller,
+    _caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
-    let reader = reader_from(&caller);
     let params = Params::parse(raw.as_deref());
     let json = params.json();
     let args = match garbage_args(&params) {
@@ -341,7 +275,7 @@ pub async fn garbage(
         Err(e) => return Err(ApiError::bad(json, e)),
     };
     match server
-        .with_read("memory_garbage", reader, move |s| s.garbage(&args))
+        .with_read("memory_garbage", move |s| s.garbage(&args))
         .await
     {
         Ok(report) => {
@@ -389,10 +323,9 @@ fn garbage_args(p: &Params) -> Result<crate::store::garbage::Args, String> {
 
 pub async fn dupes(
     server: Server,
-    caller: crate::identity::Caller,
+    _caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
-    let reader = reader_from(&caller);
     let params = Params::parse(raw.as_deref());
     let json = params.json();
     let max_distance = match params.parse_as::<f32>("max_distance") {
@@ -405,13 +338,11 @@ pub async fn dupes(
     };
     if params.flag("plan") {
         return match server
-            .with_read("memory_dupes", reader, move |s| {
-                Ok((s.dupes_plan(max_distance, limit)?, s.scope_info()?))
-            })
+            .with_read("memory_dupes", move |s| s.dupes_plan(max_distance, limit))
             .await
         {
-            Ok((plan, scope)) => {
-                let wire = crate::wire::dupes::plan_to_wire_json_scoped(&plan, Some(&scope))
+            Ok(plan) => {
+                let wire = crate::wire::dupes::plan_to_wire_json(&plan)
                     .map_err(|e| ApiError::store(json, e))?;
                 present(StatusCode::OK, json, &Table::new("merge plan", wire))
             }
@@ -419,14 +350,12 @@ pub async fn dupes(
         };
     }
     match server
-        .with_read("memory_dupes", reader, move |s| {
-            Ok((s.dupes(max_distance, limit)?, s.scope_info()?))
-        })
+        .with_read("memory_dupes", move |s| s.dupes(max_distance, limit))
         .await
     {
-        Ok((pairs, scope)) => {
-            let wire = crate::wire::dupes::to_wire_json_scoped(&pairs, Some(&scope))
-                .map_err(|e| ApiError::store(json, e))?;
+        Ok(pairs) => {
+            let wire =
+                crate::wire::dupes::to_wire_json(&pairs).map_err(|e| ApiError::store(json, e))?;
             present(StatusCode::OK, json, &Table::new("dupes", wire))
         }
         Err(e) => Err(ApiError::store(json, e)),
@@ -435,14 +364,13 @@ pub async fn dupes(
 
 pub async fn tag_collisions(
     server: Server,
-    caller: crate::identity::Caller,
+    _caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
     let params = Params::parse(raw.as_deref());
     let json = params.json();
-    let reader = reader_from(&caller);
     match server
-        .with_read("memory_tag_collisions", reader, move |s| s.tag_collisions())
+        .with_read("memory_tag_collisions", move |s| s.tag_collisions())
         .await
     {
         Ok(collisions) => present(
@@ -452,7 +380,7 @@ pub async fn tag_collisions(
                 collisions,
                 |r| serde_json::to_string(r).unwrap_or_default(),
                 |r| {
-                    let mut out = format!("scope — {}\n", r.scope_info.statement);
+                    let mut out = String::new();
                     for p in &r.pairs {
                         out.push_str(&format!(
                             "{} <-> {} ({}) counts {}:{}\n",

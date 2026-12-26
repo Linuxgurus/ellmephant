@@ -241,7 +241,6 @@ pub fn split(
             tags: Some(part.tags.clone().unwrap_or_else(|| source_mem.tags.clone())),
             acted_by: acted_by.cloned(),
             asserted_by: acted_by.cloned(),
-            audience: Some(source_mem.audience.clone()),
             origin: source_mem.origin.clone(),
             version_note: Some(format!("split from {source}")),
             ..Default::default()

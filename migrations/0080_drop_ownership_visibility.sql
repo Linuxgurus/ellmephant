@@ -1,0 +1,14 @@
+DROP INDEX IF EXISTS memory_audience;
+DROP INDEX IF EXISTS memory_owner;
+ALTER TABLE memory DROP COLUMN audience;
+ALTER TABLE memory DROP COLUMN owner;
+DROP TABLE IF EXISTS pen_event;
+DROP TABLE IF EXISTS private_read;
+ALTER TABLE short_term DROP COLUMN audience;
+ALTER TABLE short_term_discard DROP COLUMN audience;
+DROP INDEX IF EXISTS config_set_audience;
+DROP INDEX IF EXISTS config_read_audience;
+ALTER TABLE config DROP COLUMN set_audience;
+ALTER TABLE config DROP COLUMN read_audience;
+ALTER TABLE config DROP COLUMN owner;
+DELETE FROM pen WHERE kind = 'sentinel' AND lower(name) = 'commons';

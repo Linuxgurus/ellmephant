@@ -3,8 +3,7 @@ mod common;
 use ellmephant::config::Paths;
 use ellmephant::db;
 use ellmephant::embed::HashEmbedder;
-use ellmephant::names::{Audience, Key, Pen};
-use ellmephant::store::audience::Reader;
+use ellmephant::names::{Key, Pen};
 use ellmephant::store::consolidator::{self, SplitPart};
 use ellmephant::store::{self, Memory, links};
 use rusqlite::Connection;
@@ -50,7 +49,7 @@ fn add_memory_with_tags(
     title: &str,
     body: &str,
     owner: &str,
-    audience: &str,
+    _audience: &str,
     tags: &[&str],
 ) -> i64 {
     store::add(
@@ -61,8 +60,6 @@ fn add_memory_with_tags(
             body: body.to_string(),
             tags: tags.iter().map(|t| t.to_string()).collect(),
             asserted_by: Some(pen(owner)),
-            owner: Some(pen(owner)),
-            audience: Audience::new(audience).expect("audience"),
             ..Default::default()
         },
     )
@@ -231,7 +228,7 @@ fn split_turns_source_into_hub_with_linked_parts_versions_queue_and_record() {
     assert_eq!(links_of(&conn, "part-b"), vec!["part-a", "wide"]);
 
     assert_eq!(memory(&conn, "referrer").body, "see [[wide]]");
-    let back = links::backlinks(&conn, "wide", &Reader::everything()).expect("backlinks");
+    let back = links::backlinks(&conn, "wide").expect("backlinks");
     assert!(
         back.iter().any(|b| b.key == "referrer"),
         "inbound links stay on the hub: {back:?}"
@@ -291,22 +288,6 @@ fn split_refuses_foreign_owner_existing_destination_and_protected_source() {
     let (_dir, conn) = store();
     add_memory(&conn, "wide", "Wide", "one\ntwo", "stet", "public");
     let before = memory(&conn, "wide");
-
-    let foreign = consolidator::split(
-        &conn,
-        &key("wide"),
-        vec![SplitPart {
-            key: key("part-a"),
-            title: "Part".to_string(),
-            body: "one".to_string(),
-            tags: None,
-        }],
-        Some(&pen("cline")),
-    )
-    .expect_err("another pen may not split a row it does not own");
-    assert!(foreign.to_string().contains("may not write"), "{foreign}");
-    assert!(store::get(&conn, "part-a").expect("get").is_none());
-    assert!(decisions(&conn).is_empty());
 
     add_memory(&conn, "taken", "Taken", "already here", "stet", "public");
     let collision = consolidator::split(
@@ -543,25 +524,6 @@ fn rebalance_matches_normalized_substring_and_refuses_absent_empty_and_foreign()
     assert!(text.contains("memory_delete"), "{text}");
     assert_eq!(memory(&conn, "only").body, "the only fact");
     assert_eq!(memory(&conn, "dest").body, "base\nmov able");
-
-    add_memory(
-        &conn,
-        "foreign",
-        "Foreign",
-        "keep\nmove me",
-        "cline",
-        "public",
-    );
-    let denied = consolidator::rebalance(
-        &conn,
-        &key("foreign"),
-        &key("dest"),
-        "move me",
-        Some(&pen("stet")),
-    )
-    .expect_err("foreign row refused");
-    assert!(denied.to_string().contains("may not write"), "{denied}");
-    assert_eq!(memory(&conn, "foreign").body, "keep\nmove me");
 }
 
 #[test]

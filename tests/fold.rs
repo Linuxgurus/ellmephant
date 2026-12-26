@@ -26,20 +26,12 @@ fn pen(conn: &Connection, name: &str) {
     .expect("pen");
 }
 
-fn own(conn: &Connection, key: &str, pen_name: &str) {
-    conn.execute(
-        "UPDATE memory SET owner = (SELECT id FROM pen WHERE name = ?2) WHERE key = ?1",
-        rusqlite::params![key, pen_name],
-    )
-    .expect("owner");
-}
-
 fn seed(conn: &Connection, embedder: &HashEmbedder, key: &str, body: &str) {
     common::add_now(conn, embedder, &memory(key, body)).expect("add");
 }
 
 #[test]
-fn a_peer_folds_without_write_authority_and_the_source_survives() {
+fn a_fold_appends_the_source_lines_and_the_source_survives() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");
     let embedder = HashEmbedder::new(DIM);
@@ -48,20 +40,6 @@ fn a_peer_folds_without_write_authority_and_the_source_survives() {
 
     seed(&conn, &embedder, "keeper", "line one\nline two");
     seed(&conn, &embedder, "duplicate", "line two\nline three");
-    own(&conn, "keeper", "pen-a");
-    own(&conn, "duplicate", "pen-b");
-
-    let refused = links::merge_into(
-        &conn,
-        &ellmephant::names::Key::new("duplicate").unwrap(),
-        &ellmephant::names::Key::new("keeper").unwrap(),
-        Some(&ellmephant::names::Pen::new("pen-b").unwrap()),
-    )
-    .expect_err("a peer has no write authority on the survivor");
-    assert!(
-        format!("{refused}").contains("owner") || format!("{refused}").contains("may not"),
-        "{refused}"
-    );
 
     let out = links::fold_into(
         &conn,
@@ -79,14 +57,12 @@ fn a_peer_folds_without_write_authority_and_the_source_survives() {
     assert_eq!(keeper.body, "line one\nline two\nline three");
     assert_eq!(keeper.title, "keeper title");
     assert_eq!(keeper.tags, vec!["keep-this-tag".to_string()]);
-    assert_eq!(keeper.audience, "public");
     assert_eq!(keeper.edited_by.as_deref(), Some("pen-b"));
 
     let source = store::get(&conn, "duplicate")
         .unwrap()
         .expect("source survives");
     assert_eq!(source.body, "line two\nline three");
-    assert!(source.owner.is_some(), "the source keeps its owner");
 
     let (absorbed, actor): (String, Option<String>) = conn
         .query_row(
@@ -109,8 +85,6 @@ fn the_fold_works_in_both_directions() {
 
     seed(&conn, &embedder, "a", "alpha\nshared");
     seed(&conn, &embedder, "b", "beta\nshared");
-    own(&conn, "a", "pen-a");
-    own(&conn, "b", "pen-b");
 
     links::fold_into(
         &conn,
@@ -155,8 +129,7 @@ fn a_fold_that_has_nothing_to_add_writes_nothing() {
 
     seed(&conn, &embedder, "keeper", "the same line");
     seed(&conn, &embedder, "duplicate", "the same line");
-    own(&conn, "keeper", "pen-a");
-    own(&conn, "duplicate", "pen-b");
+
     let before = store::get(&conn, "keeper").unwrap().unwrap();
     let out = links::fold_into(
         &conn,
@@ -180,38 +153,6 @@ fn a_fold_that_has_nothing_to_add_writes_nothing() {
 }
 
 #[test]
-fn you_may_not_fold_a_row_you_cannot_read() {
-    let (_dir, paths) = temp_store();
-    let conn = db::open(&paths).expect("open");
-    let embedder = HashEmbedder::new(DIM);
-    pen(&conn, "pen-a");
-    pen(&conn, "pen-b");
-
-    seed(&conn, &embedder, "keeper", "private words");
-    seed(&conn, &embedder, "duplicate", "other words");
-    own(&conn, "keeper", "pen-a");
-    own(&conn, "duplicate", "pen-b");
-    conn.execute(
-        "UPDATE memory SET audience = 'pen:pen-a' WHERE key = 'keeper'",
-        [],
-    )
-    .unwrap();
-
-    let err = links::fold_into(
-        &conn,
-        &ellmephant::names::Key::new("duplicate").unwrap(),
-        &ellmephant::names::Key::new("keeper").unwrap(),
-        Some(&ellmephant::names::Pen::new("pen-b").unwrap()),
-    )
-    .expect_err("cannot append to a row you cannot read");
-    assert!(format!("{err}").contains("audience"), "{err}");
-    assert_eq!(
-        store::get(&conn, "keeper").unwrap().unwrap().body,
-        "private words"
-    );
-}
-
-#[test]
 fn an_unproven_caller_cannot_fold_even_a_public_row() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");
@@ -219,7 +160,6 @@ fn an_unproven_caller_cannot_fold_even_a_public_row() {
     pen(&conn, "pen-a");
     seed(&conn, &embedder, "keeper", "public words");
     seed(&conn, &embedder, "duplicate", "other words");
-    own(&conn, "keeper", "pen-a");
 
     let err = links::fold_into(
         &conn,

@@ -7,7 +7,7 @@ use crate::db;
 use crate::embed::{Embedder, VecSpec};
 use crate::error::{Error, Result};
 use crate::model;
-use crate::names::{Audience, Key, Pen};
+use crate::names::{Key, Pen};
 use crate::search::{self, Bundle, Query};
 use crate::store::{self, Memory, claim, encode, links, maintain};
 
@@ -89,9 +89,6 @@ pub struct Session {
     cfg: Config,
     conn: Connection,
     encoder: Arc<Encoder>,
-    reader: store::audience::Reader,
-    audit_conn: std::cell::RefCell<Option<Connection>>,
-    read_only: bool,
 }
 
 impl Session {
@@ -103,44 +100,17 @@ impl Session {
             cfg,
             conn,
             encoder,
-            reader: store::audience::Reader::anonymous(),
-            audit_conn: std::cell::RefCell::new(None),
-            read_only: false,
         })
     }
 
     pub fn read_only(paths: &Paths, cfg: Config, encoder: Arc<Encoder>) -> Result<Self> {
-        Self::read_only_as(paths, cfg, encoder, store::audience::Reader::anonymous())
-    }
-
-    pub fn read_only_as(
-        paths: &Paths,
-        cfg: Config,
-        encoder: Arc<Encoder>,
-        reader: store::audience::Reader,
-    ) -> Result<Self> {
         let conn = db::open_read_only(paths)?;
-        let reader = reader.in_tree(&conn);
         Ok(Self {
             paths: paths.clone(),
             cfg,
             conn,
             encoder,
-            audit_conn: std::cell::RefCell::new(None),
-            read_only: true,
-            reader,
         })
-    }
-
-    pub fn reader(&self) -> &store::audience::Reader {
-        &self.reader
-    }
-    pub fn scope_info(&self) -> Result<store::audience::ReportScope> {
-        store::audience::ReportScope::of(&self.conn, &self.reader)
-    }
-
-    pub(crate) fn resolver(&self) -> store::visibility::AudienceResolver<'_> {
-        store::visibility::AudienceResolver::new(&self.reader)
     }
 
     pub fn with_embedder(self, embedder: Box<dyn Embedder>) -> Self {
@@ -181,15 +151,8 @@ impl Session {
             return Err(Error::NotFound(key.to_string()));
         };
         let now = store::clock::now(&self.conn)?;
-        let row = store::visibility::AudienceRow {
-            audience: mem.audience.clone(),
-            keep_until: mem.keep_until.clone(),
-        };
-        if !self.resolver().sees(&row, &now) {
+        if !store::clock::live(mem.keep_until.as_deref(), &now) {
             return Err(Error::NotFound(key.to_string()));
-        }
-        if self.reader.crosses(&mem.audience) {
-            self.audit(Some(key), store::audit::Why::Subtree, None);
         }
         Ok(mem)
     }
@@ -220,15 +183,6 @@ impl Session {
 
     pub fn unfreeze(&self, caller: &Pen, target: &Pen) -> Result<()> {
         store::unfreeze(&self.conn, target, caller)
-    }
-
-    pub fn owner_relation(&self, mem: &Memory) -> Option<String> {
-        let viewer = Pen::new(self.reader.pen_name()?).ok()?;
-        let owner = mem.owner.as_ref()?;
-        store::relation::relation(&self.conn, &viewer, owner)
-            .ok()
-            .flatten()
-            .map(|k| k.gloss())
     }
 
     pub fn merge_into(
@@ -283,27 +237,15 @@ impl Session {
     }
 
     pub fn dupes(&self, max_distance: f32, limit: usize) -> Result<Vec<store::dupes::DupePair>> {
-        store::dupes::find(&self.conn, &self.reader, max_distance, limit)
+        store::dupes::find(&self.conn, max_distance, limit)
     }
 
     pub fn dupes_plan(&self, max_distance: f32, limit: usize) -> Result<store::dupes::MergePlan> {
-        store::dupes::plan_for(&self.conn, &self.reader, max_distance, limit)
-    }
-
-    pub fn unowned(&self, limit: i64) -> Result<Vec<store::Unowned>> {
-        store::unowned(&self.conn, &self.reader, limit)
+        store::dupes::plan_for(&self.conn, max_distance, limit)
     }
 
     pub fn rm(&self, key: &Key, acted_by: Option<&Pen>) -> Result<bool> {
         store::delete(&self.conn, key, acted_by)
-    }
-
-    pub fn adopt(&self, key: &Key, pen: &Pen, force: bool) -> Result<()> {
-        store::adopt(&self.conn, key, pen, force)
-    }
-
-    pub fn assign(&self, key: &Key, actor: &Pen, to: &Pen, force: bool) -> Result<()> {
-        store::assign(&self.conn, key, actor, to, force)
     }
 
     pub fn versions(&self, key: &Key) -> Result<Vec<store::version::Version>> {
@@ -313,21 +255,12 @@ impl Session {
 
     fn version_guard(&self, key: &Key) -> Result<()> {
         let now = store::clock::now(&self.conn)?;
-        let resolver = self.resolver();
-        match resolver.row(&self.conn, key)? {
-            Some(row) if !resolver.sees(&row, &now) => Err(Error::NotFound(key.to_string())),
-            Some(row) => {
-                if self.reader.crosses(&row.audience) {
-                    self.audit(
-                        Some(key),
-                        store::audit::Why::Subtree,
-                        Some("version/history"),
-                    );
-                }
-                Ok(())
-            }
-            None => Ok(()),
+        if let Some(mem) = store::get(&self.conn, key)?
+            && !store::clock::live(mem.keep_until.as_deref(), &now)
+        {
+            return Err(Error::NotFound(key.to_string()));
         }
+        Ok(())
     }
 
     pub fn version(&self, key: &Key, n: i64) -> Result<Option<Memory>> {
@@ -363,28 +296,8 @@ impl Session {
         Ok(found.is_some())
     }
 
-    pub fn self_facts(&self, key: &Key) -> Result<Option<(Pen, Audience)>> {
-        let row: Option<(Option<i64>, Audience)> = self
-            .conn
-            .query_row(
-                "SELECT owner, audience FROM memory WHERE key = ?1",
-                rusqlite::params![key],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let Some((Some(owner_id), audience)) = row else {
-            return Ok(None);
-        };
-        let name: String = self.conn.query_row(
-            "SELECT name FROM pen WHERE id = ?1",
-            rusqlite::params![owner_id],
-            |r| r.get(0),
-        )?;
-        Ok(Some((Pen::new(&name)?, audience)))
-    }
-
     pub fn miss_facts(&self, key: &Key) -> Result<MissFacts> {
-        let memories = self.reader.scope().count(&self.conn, "memory", "")?;
+        let memories = store::scope::Scope::all_live().count(&self.conn, "memory", "")?;
         let may_see_history = self.version_guard(key).is_ok();
         let versions = if may_see_history {
             store::version::count_for(&self.conn, crate::store::links::Kind::Memory, key)?
@@ -435,14 +348,11 @@ impl Session {
             .as_deref()
             .map(str::trim)
             .is_some_and(|s| !s.is_empty());
-        let bundle = if needs_embedder {
-            self.encoder
-                .with(|e| search::run(&self.conn, Some(e), &self.reader, q))?
+        if needs_embedder {
+            self.encoder.with(|e| search::run(&self.conn, Some(e), q))
         } else {
-            search::run(&self.conn, None, &self.reader, q)?
-        };
-        self.record_search_boundary(&bundle);
-        Ok(bundle)
+            search::run(&self.conn, None, q)
+        }
     }
 
     pub fn reminisce(
@@ -482,65 +392,20 @@ impl Session {
         Ok(self.search(&q)?.hits)
     }
 
-    fn audit(&self, key: Option<&Key>, why: store::audit::Why, detail: Option<&str>) {
-        let Some(pen) = self.reader.pen_name().and_then(|name| Pen::new(name).ok()) else {
-            return;
-        };
-        if !self.read_only {
-            store::audit::record(&self.conn, &pen, key, why, detail);
-            return;
-        }
-        let mut slot = self.audit_conn.borrow_mut();
-        if slot.is_none() {
-            match db::open_with(&self.paths, &self.cfg) {
-                Ok(c) => *slot = Some(c),
-                Err(e) => {
-                    tracing::warn!(error = %e, "could not open a connection to record a boundary read");
-                    return;
-                }
-            }
-        }
-        if let Some(conn) = slot.as_ref() {
-            store::audit::record(conn, &pen, key, why, detail);
-        }
-    }
-
-    fn record_search_boundary(&self, bundle: &Bundle) {
-        if self.reader.pen_name().is_none() || self.reader.down() == 0 || bundle.hits.is_empty() {
-            return;
-        }
-        let keys: Vec<&str> = bundle.hits.iter().map(|h| h.key.as_str()).collect();
-        let crossed = match store::audience::Reader::crossed_keys(&self.conn, &self.reader, &keys) {
-            Ok(k) => k,
-            Err(_) => return,
-        };
-        if crossed.is_empty() {
-            return;
-        }
-        let sample: Vec<&str> = crossed.iter().take(5).map(String::as_str).collect();
-        let detail = format!(
-            "{} of {} hit(s): {}",
-            crossed.len(),
-            keys.len(),
-            sample.join(", ")
-        );
-        self.audit(None, store::audit::Why::Search, Some(&detail));
-    }
-
     pub fn stats(&self, with_tags: bool) -> Result<store::stats::Stats> {
-        store::stats::compute_with(&self.conn, &self.reader, with_tags)
+        store::stats::compute_with(&self.conn, with_tags)
     }
 
     pub fn health(&self) -> Result<store::health::Health> {
-        store::health::compute_seen(&self.conn, &self.reader)
+        store::health::compute(&self.conn)
     }
 
     pub fn garbage(&self, args: &store::garbage::Args) -> Result<store::garbage::Report> {
-        store::garbage::find_seen(&self.conn, &self.reader, args)
+        store::garbage::find(&self.conn, args)
     }
 
     pub fn tag_collisions(&self) -> Result<store::tags::Collisions> {
-        store::tags::collisions(&self.conn, &self.reader)
+        store::tags::collisions(&self.conn)
     }
 
     pub fn tags_merge(
@@ -550,8 +415,7 @@ impl Session {
         to: &str,
         dry_run: bool,
     ) -> Result<store::tags::MergeReport> {
-        let reader = store::audience::Reader::pen(caller).in_tree(&self.conn);
-        store::tags::merge_tags(&self.conn, &reader, caller, from, to, dry_run)
+        store::tags::merge_tags(&self.conn, caller, from, to, dry_run)
     }
 
     pub fn reembed(&self) -> Result<maintain::Report> {
@@ -605,11 +469,11 @@ impl Session {
 
     pub fn backlinks(&self, key: &Key) -> Result<Vec<links::Backlink>> {
         let mem = self.show(key)?;
-        links::backlinks(&self.conn, &mem.key, &self.reader)
+        links::backlinks(&self.conn, &mem.key)
     }
 
     pub fn dangling(&self) -> Result<links::Audit> {
-        links::audit(&self.conn, &self.reader)
+        links::audit(&self.conn)
     }
 
     pub fn note_rebuild_finished(&self) -> Result<()> {

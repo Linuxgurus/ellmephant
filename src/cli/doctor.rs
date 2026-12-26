@@ -34,51 +34,10 @@ pub fn reparse(paths: &Paths, cfg: &Config) -> Result<()> {
         "re-parsed {} document(s); the graph now holds {} edge(s)",
         report.rows, report.edges
     );
-    let reader = crate::store::audience::Reader::maintenance();
-    let audit = links::audit(&conn, &reader)?;
+    let audit = links::audit(&conn)?;
     println!(
         "  dangling targets  {}",
         links::dangling_targets(&audit.dangling)
-    );
-    if let Some(withheld) = &audit.withheld {
-        println!(
-            "  withheld targets  {} (a referrer naming a key with a narrower audience)",
-            links::dangling_targets(withheld)
-        );
-    }
-    Ok(())
-}
-
-pub fn repair(paths: &Paths, cfg: &Config, apply: bool) -> Result<()> {
-    paths.ensure()?;
-    let conn = db::open_with(paths, cfg)?;
-    let reader = crate::store::audience::Reader::maintenance();
-    let audit = links::audit(&conn, &reader)?;
-    let withheld = audit.withheld.unwrap_or_default();
-    if withheld.is_empty() {
-        println!("no withheld links: every link obeys the allusion rule");
-        return Ok(());
-    }
-    for edge in &withheld {
-        println!(
-            "  withheld  {} -> {} ({})",
-            edge.from_key,
-            edge.to_key,
-            edge.to_type.as_str()
-        );
-    }
-    if !apply {
-        println!(
-            "{} withheld edge(s); dry run — rerun with `--apply` to remove the forbidden tokens \
-             from the referrer bodies",
-            withheld.len()
-        );
-        return Ok(());
-    }
-    let report = crate::store::allusion::repair_withheld(&conn)?;
-    println!(
-        "repaired {} body/bodies: removed {} withheld token(s); {} withheld edge(s) remain",
-        report.rows, report.tokens, report.remaining
     );
     Ok(())
 }
@@ -149,22 +108,6 @@ fn print_weights(spec: &model::Spec) -> Result<()> {
 
 fn print_index_health(conn: &Connection) -> Result<()> {
     let memories: i64 = conn.query_row("SELECT count(*) FROM memory", [], |r| r.get(0))?;
-    let (commons, unattributed): (i64, i64) = conn.query_row(
-        "SELECT sum(CASE WHEN owner = (SELECT id FROM pen WHERE lower(name) = 'commons') THEN 1 ELSE 0 END),
-                sum(CASE WHEN owner IS NULL THEN 1 ELSE 0 END)
-           FROM memory",
-        [],
-        |r| {
-            Ok((
-                r.get::<_, Option<i64>>(0)?.unwrap_or(0),
-                r.get::<_, Option<i64>>(1)?.unwrap_or(0),
-            ))
-        },
-    )?;
-    println!(
-        "  commons        {commons} row(s) owned by the commons sentinel — deliberately writable by every pen"
-    );
-    println!("  lost-owner     {unattributed} row(s) with NULL owner — an anomaly; adopt them");
     let dim = index::vec::stored_dim(conn)?;
     let vectors = match dim {
         Some(_) => index::vec::count(conn)?,
@@ -196,22 +139,10 @@ fn print_index_health(conn: &Connection) -> Result<()> {
     }
 
     let edges: i64 = conn.query_row("SELECT count(*) FROM memory_link", [], |r| r.get(0))?;
-    let reader = crate::store::audience::Reader::maintenance();
-    let audit = links::audit(conn, &reader)?;
+    let audit = links::audit(conn)?;
     let dangling = links::dangling_targets(&audit.dangling);
-    let withheld = audit
-        .withheld
-        .as_ref()
-        .map(|edges| links::dangling_targets(edges))
-        .unwrap_or(0);
-    println!("  links          {edges} edge(s), {dangling} dangling, {withheld} withheld");
-    if withheld > 0 {
-        println!(
-            "  allusion       {withheld} withheld target(s): run `ellmephant repair` to list and \
-             `ellmephant repair --apply` to remove the forbidden tokens"
-        );
-    }
-    let tag_count = tags::list(conn, &reader)?.len();
+    println!("  links          {edges} edge(s), {dangling} dangling");
+    let tag_count = tags::list(conn)?.len();
     println!("  tags           {tag_count} tag(s)");
     let (versions, version_bytes) = version::count(conn)?;
     let (fts_rows, fts_bytes) = version::fts_count(conn)?;

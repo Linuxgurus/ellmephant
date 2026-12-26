@@ -1,4 +1,4 @@
-use crate::mcp::context::{pen_name, reader_of};
+use crate::mcp::context::pen_name;
 use crate::mcp::*;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{tool, tool_router};
@@ -142,11 +142,9 @@ impl MemoryServer {
             None => caller,
         };
         let rows = self
-            .with_read(
-                "mail_surrogate_list",
-                reader_of(&ctx, self.declared.as_deref(), &self.paths),
-                move |s| s.mail_surrogates_of(&subject),
-            )
+            .with_read("mail_surrogate_list", move |s| {
+                s.mail_surrogates_of(&subject)
+            })
             .await?;
         Ok(json_ok(
             serde_json::to_value(&rows).map_err(|e| e.to_string())?,
@@ -173,17 +171,13 @@ impl MemoryServer {
         let before = p.before;
         let count = p.count.unwrap_or(10).clamp(1, 500);
         let (rows, head, unread) = self
-            .with_read(
-                "mail_index",
-                reader_of(&ctx, self.declared.as_deref(), &self.paths),
-                move |s| {
-                    Ok((
-                        s.mail_index(&who, before, count)?,
-                        s.mail_head(&who)?,
-                        s.mail_unread(&who)?,
-                    ))
-                },
-            )
+            .with_read("mail_index", move |s| {
+                Ok((
+                    s.mail_index(&who, before, count)?,
+                    s.mail_head(&who)?,
+                    s.mail_unread(&who)?,
+                ))
+            })
             .await?;
         serde_json::to_string(&serde_json::json!({
             "head": head,
@@ -272,17 +266,13 @@ impl MemoryServer {
         let who = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
         let (needle, before, count) = (p.needle, p.before, p.count.unwrap_or(10).clamp(1, 500));
         let (rows, head, unread) = self
-            .with_read(
-                "mail_search",
-                reader_of(&ctx, self.declared.as_deref(), &self.paths),
-                move |s| {
-                    Ok((
-                        s.mail_search(&who, &needle, before, count)?,
-                        s.mail_head(&who)?,
-                        s.mail_unread(&who)?,
-                    ))
-                },
-            )
+            .with_read("mail_search", move |s| {
+                Ok((
+                    s.mail_search(&who, &needle, before, count)?,
+                    s.mail_head(&who)?,
+                    s.mail_unread(&who)?,
+                ))
+            })
             .await?;
         serde_json::to_string(&serde_json::json!({
             "head": head,
@@ -314,12 +304,7 @@ impl MemoryServer {
         }
     }
 
-    pub(crate) async fn explain_miss(
-        &self,
-        key: &str,
-        err: String,
-        reader: crate::store::audience::Reader,
-    ) -> String {
+    pub(crate) async fn explain_miss(&self, key: &str, err: String) -> String {
         if !err.contains("no such memory") {
             return err;
         }
@@ -328,7 +313,7 @@ impl MemoryServer {
             Err(_) => return err,
         };
         let facts = match self
-            .with_read("memory_get", reader.clone(), move |s| s.miss_facts(&lookup))
+            .with_read("memory_get", move |s| s.miss_facts(&lookup))
             .await
         {
             Ok(f) => f,
@@ -366,28 +351,6 @@ impl MemoryServer {
         };
         tracing::warn!(tool = "memory_get", key = %key, writer_sees, "memory_get miss: writer check");
         if writer_sees == "writer-sees-it" {
-            if let Some(caller) = reader.pen_name() {
-                let lookup = match crate::names::Key::new(key) {
-                    Ok(k) => k,
-                    Err(_) => return err,
-                };
-                if let Ok(Some((owner, audience))) = self
-                    .with_read("memory_get", reader.clone(), move |s| s.self_facts(&lookup))
-                    .await
-                {
-                    match Self::own_row_miss(
-                        key,
-                        caller,
-                        owner.as_str(),
-                        audience.as_str(),
-                        reader.sees(&audience),
-                    ) {
-                        OwnRowMiss::ExcludedByItsAudience(msg) => return msg,
-                        OwnRowMiss::Divergence(msg) => return msg,
-                        OwnRowMiss::NotYours => {}
-                    }
-                }
-            }
             return err;
         }
         if facts.versions > 0 {
@@ -412,34 +375,6 @@ impl MemoryServer {
                 facts.memories, facts.store, facts.schema, writer_sees
             )
         }
-    }
-
-    pub(crate) fn own_row_miss(
-        key: &str,
-        caller: &str,
-        owner: &str,
-        audience: &str,
-        reader_can_see: bool,
-    ) -> OwnRowMiss {
-        if !owner.eq_ignore_ascii_case(caller) {
-            return OwnRowMiss::NotYours;
-        }
-        if reader_can_see {
-            return OwnRowMiss::Divergence(format!(
-                "no such memory: {key} — but this process's writer connection sees it and its audience \
-                 ({audience}) DOES include you. That is a real divergence between the reading and \
-                 writing connections: report the store and this sentence rather than re-writing the \
-                 memory."
-            ));
-        }
-        OwnRowMiss::ExcludedByItsAudience(format!(
-            "no such memory: {key} — but it EXISTS, it is YOURS (owner: {owner}), and its audience \
-             ({audience}) does not include you, so a read may not return it. This is not a store fault \
-             and not a deletion. Write it with an audience that includes `pen:{caller}` (or `public`) \
-             and it comes back: that write narrows what the row exposes and is always yours to make. \
-             If the row is PROTECTED, take its lease first (`claim_acquire`) — the audience is not the \
-             only gate on that write."
-        ))
     }
 
     #[tool(

@@ -28,6 +28,7 @@ pub fn serve(
         Arc::clone(&watch),
         std::time::Instant::now(),
     );
+    #[cfg(feature = "encoder")]
     let encode_interval = std::time::Duration::from_millis(cfg.encode_interval_ms);
     let expiry_paths = paths.clone();
     let history_keep = cfg.history_keep;
@@ -148,7 +149,6 @@ fn routes(
             "/memory/{key}/rebalance",
             axum::routing::post(surface::rebalance),
         )
-        .route("/memory/{key}/adopt", axum::routing::post(surface::adopt))
         .route("/memory", axum::routing::post(surface::upsert))
         .route("/search", axum::routing::get(surface::search))
         .route("/reminisce", axum::routing::get(surface::reminisce))

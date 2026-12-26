@@ -13,8 +13,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::error::{Error, Result};
 use crate::names::Pen;
 
-pub const COMMONS: &str = "commons";
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub id: i64,
@@ -76,25 +74,6 @@ pub fn id(conn: &Connection, name: &Pen) -> Result<Option<i64>> {
 /// The exact row named; a missing pen is an error naming it.
 pub fn require(conn: &Connection, name: &Pen) -> Result<i64> {
     id(conn, name)?.ok_or_else(|| Error::Invalid(format!("no pen named {name}")))
-}
-
-pub fn commons_id(conn: &Connection) -> Result<Option<i64>> {
-    id(conn, &Pen::new(COMMONS)?)
-}
-
-/// The pen that ANSWERS for `name`: a finger's parent, or the pen itself. `None` when no name was
-/// given; a missing pen is `None` rather than an error, because an owner may legitimately be gone.
-pub fn owner(conn: &Connection, name: Option<&Pen>) -> Result<Option<i64>> {
-    let Some(name) = name else { return Ok(None) };
-    Ok(conn
-        .query_row(
-            "SELECT CASE WHEN author.kind = 'finger' THEN COALESCE(author.parent_id, author.id)
-                         ELSE author.id END
-               FROM pen author WHERE lower(author.name) = lower(?1)",
-            params![name],
-            |r| r.get(0),
-        )
-        .optional()?)
 }
 
 /// One owner for the pen tree's recursive questions: who is above a row, what is below it, and
@@ -229,24 +208,6 @@ mod tests {
             .to_string();
         assert!(err.contains("nobody"), "{err}");
         assert!(row(&conn, &Pen::new("nobody").unwrap()).is_err());
-    }
-
-    #[test]
-    fn a_finger_answers_as_its_parent() {
-        let conn = conn();
-        assert_eq!(
-            owner(&conn, Some(&Pen::new("finger").unwrap())).unwrap(),
-            Some(4)
-        );
-        assert_eq!(
-            owner(&conn, Some(&Pen::new("stet").unwrap())).unwrap(),
-            Some(3)
-        );
-        assert_eq!(owner(&conn, None).unwrap(), None);
-        assert_eq!(
-            owner(&conn, Some(&Pen::new("nobody").unwrap())).unwrap(),
-            None
-        );
     }
 
     #[test]

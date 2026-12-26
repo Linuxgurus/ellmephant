@@ -9,6 +9,6 @@ impl Session {
         key: &Key,
         limit: usize,
     ) -> Result<store::consistency::StateVsRecord> {
-        store::consistency::state_vs_record(&self.conn, &self.reader, key, limit)
+        store::consistency::state_vs_record(&self.conn, key, limit)
     }
 }

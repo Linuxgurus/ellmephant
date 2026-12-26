@@ -19,10 +19,7 @@ impl Session {
         phrase: &str,
         limit: usize,
     ) -> Result<Vec<store::version::HistoryMatch>> {
-        let resolver = self.resolver();
-        store::version::search_visible(&self.conn, Kind::Memory, phrase, limit, |key| {
-            resolver.allows(&self.conn, key).unwrap_or(false)
-        })
+        store::version::search(&self.conn, Kind::Memory, phrase, limit)
     }
 
     pub fn erase_orphan_history(&self) -> Result<(usize, usize)> {

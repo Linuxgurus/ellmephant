@@ -4,7 +4,6 @@ use common::{count, temp_store};
 use ellmephant::db;
 use ellmephant::embed::HashEmbedder;
 use ellmephant::index::vec;
-use ellmephant::store::audience::Reader;
 use ellmephant::store::{self, Memory, links};
 use rusqlite::Connection;
 
@@ -225,7 +224,7 @@ fn a_body_write_moves_the_link_graph() {
     )
     .expect("merge body");
 
-    let back = links::backlinks(&conn, "target", &Reader::everything()).expect("backlinks");
+    let back = links::backlinks(&conn, "target").expect("backlinks");
     assert!(
         back.iter().any(|b| b.key == key),
         "the link graph moves with the body: {back:?}"
@@ -295,8 +294,6 @@ fn key_is_an_address_not_a_field() {
             asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("James").unwrap()),
             origin: Some("https://example.com/record".into()),
             tags: Some(vec!["moved".into()]),
-            private: None,
-            audience: None,
             version_note: None,
             expected_version: None,
             force: false,
@@ -381,46 +378,6 @@ fn a_patch_that_changes_nothing_re_embeds_nothing() {
         "the document did not move"
     );
     assert_eq!(vec::get(&conn, id).unwrap(), vector_before);
-}
-
-#[test]
-fn private_and_an_explicit_audience_are_refused_together() {
-    let (_dir, paths) = temp_store();
-    let conn = db::open(&paths).expect("open");
-    let embedder = HashEmbedder::new(DIM);
-    let (_id, key) = seed(&conn, &embedder, "ambiguous", "the facts");
-
-    let err = common::merge_now(
-        &conn,
-        &embedder,
-        &store::Patch {
-            keep_until: None,
-            private: Some(true),
-            audience: Some(TryInto::<ellmephant::names::Audience>::try_into("pen:james").unwrap()),
-            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("cline").unwrap()),
-            ..bare(&key)
-        },
-    )
-    .expect_err("two contradictory instructions are refused");
-
-    let msg = err.to_string();
-    assert!(
-        msg.contains("private") && msg.contains("audience"),
-        "the refusal names both instructions: {msg}"
-    );
-    let after = store::get(&conn, &key).unwrap().unwrap();
-    assert_eq!(
-        after.audience, "public",
-        "a refused write changes nothing, in particular not the audience"
-    );
-}
-
-#[test]
-fn an_explicit_empty_audience_is_refused_not_treated_as_public() {
-    let err =
-        ellmephant::names::Audience::new("").expect_err("an explicit empty audience is not public");
-    let msg = err.to_string();
-    assert!(msg.contains("is not an audience"), "{msg}");
 }
 
 #[test]

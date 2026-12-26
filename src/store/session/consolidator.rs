@@ -2,7 +2,6 @@ use super::Session;
 use crate::error::Result;
 use crate::names::Key;
 use crate::names::Pen;
-use crate::store::audience::Reader;
 use crate::store::consolidator::{
     self, ForgetExecution, GroupPull, Item, Neighbours, RebalanceOutcome, Receipt, ReceiptInput,
     SplitOutcome, SplitPart,
@@ -16,19 +15,17 @@ impl Session {
     pub fn short_term_group_peek(&self, limit: usize) -> Result<GroupPull> {
         let max_distance = self.default_max_distance();
         self.encoder.with_optional(|embedder, _embedder_error| {
-            consolidator::group_peek(&self.conn, embedder, &self.reader, limit, max_distance)
+            consolidator::group_peek(&self.conn, embedder, limit, max_distance)
         })
     }
 
     pub fn short_term_group_pull(&self, caller: &Pen, limit: usize) -> Result<GroupPull> {
         let max_distance = self.default_max_distance();
-        let reader = Reader::pen(caller).in_tree(&self.conn);
         self.encoder.with_optional(|embedder, embedder_error| {
             consolidator::group_pull_with(
                 &self.conn,
                 embedder,
                 embedder_error.as_deref(),
-                &reader,
                 caller,
                 limit,
                 max_distance,
@@ -37,7 +34,7 @@ impl Session {
     }
 
     pub fn short_term_group(&self, group_id: &str) -> Result<Vec<Item>> {
-        consolidator::group(&self.conn, &self.reader, group_id)
+        consolidator::group(&self.conn, group_id)
     }
 
     pub fn short_term_receipt(&self, caller: &Pen, input: &ReceiptInput<'_>) -> Result<Receipt> {
@@ -54,7 +51,7 @@ impl Session {
     }
 
     pub fn short_term_list(&self, status: Option<&str>, limit: usize) -> Result<Vec<Item>> {
-        consolidator::list(&self.conn, &self.reader, status, limit)
+        consolidator::list(&self.conn, status, limit)
     }
 
     pub fn split_memory(
@@ -79,14 +76,7 @@ impl Session {
     pub fn short_term_neighbours(&self, id: i64, limit: usize) -> Result<Neighbours> {
         let max_distance = self.default_max_distance();
         self.encoder.with(|embedder| {
-            consolidator::neighbours(
-                &self.conn,
-                Some(embedder),
-                &self.reader,
-                id,
-                limit,
-                max_distance,
-            )
+            consolidator::neighbours(&self.conn, Some(embedder), id, limit, max_distance)
         })
     }
 }

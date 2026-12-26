@@ -5,7 +5,6 @@ use ellmephant::db;
 use ellmephant::embed::{HashEmbedder, VecSpec};
 use ellmephant::search::{self, Query, Via};
 use ellmephant::store::Memory;
-use ellmephant::store::audience::Reader;
 
 const PROBES: [(&str, &str); 20] = [
     (
@@ -141,10 +140,8 @@ fn is_semantic(v: Via) -> bool {
 #[test]
 fn every_hit_reports_which_leg_found_it() {
     let (_dir, conn, embedder) = store_with_probes();
-    let reader = Reader::everything();
     for (question, _answer) in PROBES {
-        let bundle =
-            search::run(&conn, Some(&embedder), &reader, &q(Some(question), 5)).expect("search");
+        let bundle = search::run(&conn, Some(&embedder), &q(Some(question), 5)).expect("search");
         let meta = bundle
             .search
             .as_ref()
@@ -175,10 +172,9 @@ fn every_hit_reports_which_leg_found_it() {
 #[test]
 fn semantic_only_never_returns_a_lexical_hit() {
     let (_dir, conn, embedder) = store_with_probes();
-    let reader = Reader::everything();
     let mut query = q(Some("the thing that wakes a person in the night"), 10);
     query.semantic_only = true;
-    let bundle = search::run(&conn, Some(&embedder), &reader, &query).expect("search");
+    let bundle = search::run(&conn, Some(&embedder), &query).expect("search");
     assert!(
         bundle.hits.iter().all(|h| is_semantic(h.via)),
         "every hit under semantic_only must be one the phrase leg ranked: {:?}",
@@ -193,10 +189,8 @@ fn semantic_only_never_returns_a_lexical_hit() {
 #[test]
 fn semantic_only_is_never_empty_when_the_phrase_leg_found_something() {
     let (_dir, conn, embedder) = store_with_probes();
-    let reader = Reader::everything();
     for (question, _answer) in PROBES {
-        let fused =
-            search::run(&conn, Some(&embedder), &reader, &q(Some(question), 5)).expect("search");
+        let fused = search::run(&conn, Some(&embedder), &q(Some(question), 5)).expect("search");
         let candidates = fused
             .search
             .as_ref()
@@ -204,7 +198,7 @@ fn semantic_only_is_never_empty_when_the_phrase_leg_found_something() {
             .unwrap_or(0);
         let mut only = q(Some(question), 5);
         only.semantic_only = true;
-        let page = search::run(&conn, Some(&embedder), &reader, &only).expect("search");
+        let page = search::run(&conn, Some(&embedder), &only).expect("search");
         if candidates > 0 {
             assert!(
                 !page.hits.is_empty(),
@@ -225,11 +219,10 @@ fn semantic_only_is_never_empty_when_the_phrase_leg_found_something() {
 #[test]
 fn a_crowded_page_does_not_starve_semantic_only() {
     let (_dir, conn, embedder) = store_with_probes();
-    let reader = Reader::everything();
     let question = "the thing that wakes a person in the night when nothing is wrong";
     let mut only = q(Some(question), 1);
     only.semantic_only = true;
-    let page = search::run(&conn, Some(&embedder), &reader, &only).expect("search");
+    let page = search::run(&conn, Some(&embedder), &only).expect("search");
     assert_eq!(page.hits.len(), 1, "k=1 is one row, not zero");
     assert!(is_semantic(page.hits[0].via), "and it is the phrase leg's");
 }
@@ -237,8 +230,7 @@ fn a_crowded_page_does_not_starve_semantic_only() {
 #[test]
 fn a_bare_listing_reports_listing() {
     let (_dir, conn, embedder) = store_with_probes();
-    let reader = Reader::everything();
-    let bundle = search::run(&conn, Some(&embedder), &reader, &q(None, 5)).expect("search");
+    let bundle = search::run(&conn, Some(&embedder), &q(None, 5)).expect("search");
     assert!(!bundle.hits.is_empty(), "a listing has rows");
     assert!(
         bundle.hits.iter().all(|h| h.via == Via::Listing),

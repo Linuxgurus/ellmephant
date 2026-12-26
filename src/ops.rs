@@ -76,19 +76,6 @@ pub fn memory_rebalance(
     session.rebalance_memory(from, to, fact, Some(caller))
 }
 
-pub fn memory_adopt(
-    session: &Session,
-    caller: &Pen,
-    key: &Key,
-    to: Option<&Pen>,
-    force: bool,
-) -> Result<()> {
-    match to {
-        Some(target) => session.assign(key, caller, target, force),
-        None => session.adopt(key, caller, force),
-    }
-}
-
 pub fn memory_tags_merge(
     session: &Session,
     caller: &Pen,

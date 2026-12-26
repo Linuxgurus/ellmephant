@@ -76,7 +76,7 @@ fn fields_report_usage_degree_versions_and_preload() {
 
     let mut q = query(10);
     q.usage = true;
-    let bundle = search::run(&conn, Some(&embedder), &reader(), &q).unwrap();
+    let bundle = search::run(&conn, Some(&embedder), &q).unwrap();
 
     let alpha = find(&bundle, "alpha").usage.as_ref().expect("usage");
     assert_eq!(alpha.out_links, 1, "alpha cites beta");
@@ -105,7 +105,7 @@ fn wire_carries_the_requested_columns() {
     let fields = Fields::selection([Field::InLinks, Field::OutLinks, Field::TimesUseful]);
     let mut q = query(10);
     q.usage = true;
-    let bundle = search::run(&conn, Some(&embedder), &reader(), &q).unwrap();
+    let bundle = search::run(&conn, Some(&embedder), &q).unwrap();
     let json = to_wire_json(&bundle, &fields).unwrap();
     let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
     let cols: Vec<&str> = doc["cols"]
@@ -137,7 +137,7 @@ fn predicates_use_the_tables_and_compose() {
     seed(&conn, &embedder);
 
     let keys = |q: &Query| -> Vec<String> {
-        let mut keys: Vec<String> = search::run(&conn, Some(&embedder), &reader(), q)
+        let mut keys: Vec<String> = search::run(&conn, Some(&embedder), q)
             .unwrap()
             .hits
             .into_iter()
@@ -180,7 +180,7 @@ fn asking_for_usage_does_not_count_a_visit() {
 
     let mut q = query(10);
     q.usage = true;
-    let bundle = search::run(&conn, Some(&embedder), &reader(), &q).unwrap();
+    let bundle = search::run(&conn, Some(&embedder), &q).unwrap();
     assert_eq!(find(&bundle, "alpha").usage.as_ref().unwrap().visits, 7);
 
     let visits: i64 = conn
@@ -201,7 +201,7 @@ fn a_predicate_narrows_instead_of_widening() {
     let mut q = query(50);
     q.never_voted = true;
     q.max_out_links = Some(0);
-    let keys: Vec<String> = search::run(&conn, Some(&embedder), &reader(), &q)
+    let keys: Vec<String> = search::run(&conn, Some(&embedder), &q)
         .unwrap()
         .hits
         .into_iter()
@@ -212,8 +212,4 @@ fn a_predicate_narrows_instead_of_widening() {
         vec!["beta"],
         "alpha has an outbound edge, gamma is voted"
     );
-}
-
-fn reader() -> ellmephant::store::audience::Reader {
-    ellmephant::store::audience::Reader::everything()
 }

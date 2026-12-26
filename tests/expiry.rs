@@ -6,7 +6,6 @@ use ellmephant::config::{Config, Paths};
 use ellmephant::db;
 use ellmephant::embed::HashEmbedder;
 use ellmephant::model::Spec;
-use ellmephant::store::audience::Reader;
 use ellmephant::store::session::Session;
 use ellmephant::store::{self, Memory, Patch};
 use ellmephant::{Error, Result};
@@ -21,7 +20,6 @@ fn memory(key: &str, body: &str, keep_until: Option<&str>) -> Memory {
         title: key.to_string(),
         body: body.to_string(),
         asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("stet").unwrap()),
-        audience: TryInto::<ellmephant::names::Audience>::try_into("public").unwrap(),
         keep_until: keep_until.map(str::to_string),
         ..Default::default()
     }
@@ -65,24 +63,24 @@ fn an_expired_row_is_absent_at_the_instant_not_at_the_sweep() -> Result<()> {
         "the row is still physically present — the filter, not the sweep, hides it"
     );
 
-    let stats = store::stats::compute(&conn, &Reader::everything())?;
+    let stats = store::stats::compute(&conn)?;
     assert_eq!(stats.expired_unswept, 1, "the sweep is behind, visibly");
     assert_eq!(
         stats.expiring_7d, 0,
         "the future deadline is not in the window"
     );
 
-    let reader = Reader::everything();
-    let visible = reader
-        .visible_ids(&conn)?
-        .expect("an expired row makes the set partial");
-    assert!(!visible.contains(&doomed), "invisible by meaning");
-    assert!(visible.contains(&keeper), "the live row remains");
     assert_eq!(
-        reader.scope().count(&conn, "memory", "")?,
+        store::scope::Scope::all_live().count(&conn, "memory", "")?,
         1,
         "counts inherit the filter"
     );
+    assert_eq!(
+        store::get(&conn, "keeper")?.map(|m| m.key),
+        Some(Key::new("keeper")?)
+    );
+    assert!(store::get(&conn, "doomed")?.is_some());
+    let _ = (doomed, keeper);
 
     drop(conn);
     let session = session(&paths);
@@ -132,10 +130,7 @@ fn an_expired_row_is_absent_at_the_instant_not_at_the_sweep() -> Result<()> {
         |r| r.get(0),
     )?;
     assert_eq!(fts, 0, "the word index does not remember it");
-    assert_eq!(
-        store::stats::compute(&conn, &Reader::everything())?.expired_unswept,
-        0
-    );
+    assert_eq!(store::stats::compute(&conn)?.expired_unswept, 0);
     Ok(())
 }
 

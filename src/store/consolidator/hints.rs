@@ -2,19 +2,15 @@ use rusqlite::Connection;
 
 use crate::error::Result;
 use crate::search;
-use crate::store::audience::Reader;
-use crate::store::visibility::AudienceResolver;
 
 use super::{Item, Neighbour};
 
 pub(super) fn append_affects_hints(
     conn: &Connection,
-    reader: &Reader,
     item: &Item,
     neighbours: &mut Vec<Neighbour>,
     now: &str,
 ) -> Result<()> {
-    let resolver = AudienceResolver::new(reader);
     for key in &item.affects {
         if neighbours.iter().any(|n| &n.key == key) {
             continue;
@@ -22,7 +18,7 @@ pub(super) fn append_affects_hints(
         let Some(memory) = crate::store::get(conn, key)? else {
             continue;
         };
-        if !resolver.allows_at(conn, key, now)? {
+        if !crate::store::clock::live(memory.keep_until.as_deref(), now) {
             continue;
         }
         neighbours.push(Neighbour {

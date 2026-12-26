@@ -148,13 +148,6 @@ impl Caller {
         }
     }
 
-    pub fn reader(&self) -> crate::store::audience::Reader {
-        match self.proven() {
-            Some(name) => crate::store::audience::Reader::pen(name),
-            None => crate::store::audience::Reader::anonymous(),
-        }
-    }
-
     /// Lease policy for this caller under the process's `ELLMEPHANT_LEASERS`.
     pub fn may_lease(&self) -> Result<(), String> {
         self.may_lease_with(&LeasePolicy::from_env())
@@ -301,14 +294,12 @@ mod tests {
         let absent = Caller::from_headers(&paths, &headers(None, None));
         assert_eq!(absent.proven(), None);
         assert!(matches!(absent.pen(), Err(Refusal::Missing(_))));
-        assert_eq!(absent.reader().pen_name(), None);
 
         let forged = Caller::from_headers(&paths, &headers(Some("James"), Some("wrong")));
         assert!(matches!(
             forged.pen(),
             Err(Refusal::Denied(Denied::Forged(_)))
         ));
-        assert_eq!(forged.reader().pen_name(), None);
 
         let proved = Caller::from_headers(&paths, &headers(Some("James"), Some(&secret)));
         assert_eq!(proved.pen().unwrap().as_str(), "James");
@@ -341,7 +332,6 @@ mod tests {
                 Some("James"),
                 None,
                 PenOutcome::Pen,
-                Some("james"),
             ),
             (
                 "declared",
@@ -349,7 +339,6 @@ mod tests {
                 Some("James"),
                 None,
                 PenOutcome::Pen,
-                Some("james"),
             ),
             (
                 "denied",
@@ -357,7 +346,6 @@ mod tests {
                 None,
                 Some(&denied),
                 PenOutcome::Denied,
-                None,
             ),
             (
                 "anonymous",
@@ -365,10 +353,9 @@ mod tests {
                 None,
                 None,
                 PenOutcome::Missing,
-                None,
             ),
         ];
-        for (state, caller, proven, expected_denied, pen_outcome, reader_pen) in cases {
+        for (state, caller, proven, expected_denied, pen_outcome) in cases {
             assert_eq!(
                 caller.proven().map(Pen::as_str),
                 proven,
@@ -388,7 +375,6 @@ mod tests {
                     assert!(matches!(caller.pen(), Err(Refusal::Denied(_))), "{state}")
                 }
             }
-            assert_eq!(caller.reader().pen_name(), reader_pen, "{state}: reader()");
         }
     }
 
@@ -404,7 +390,6 @@ mod tests {
             Err(Refusal::Denied(Denied::Forged(_)))
         ));
         assert_eq!(forged.proven(), None);
-        assert_eq!(forged.reader().pen_name(), None);
 
         // Empty/blank transport declarations collapse to Anonymous, not a named state.
         assert!(matches!(Caller::transport(None), Caller::Anonymous));

@@ -320,9 +320,8 @@ fn read_store(paths: &Paths, report: &mut HealthReport) -> crate::error::Result<
     };
     let stale = index::vec::projection_stale(&conn)?;
     report.links = conn.query_row("SELECT count(*) FROM memory_link", [], |r| r.get(0))?;
-    let reader = crate::store::audience::Reader::maintenance();
-    report.links_dangling = links::dangling(&conn, &reader)?.len();
-    report.tags = tags::list(&conn, &reader)?.len();
+    report.links_dangling = links::dangling(&conn)?.len();
+    report.tags = tags::list(&conn)?.len();
     let (versions, version_bytes) = crate::store::version::count(&conn)?;
     report.versions = versions;
     report.version_bytes = version_bytes;

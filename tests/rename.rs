@@ -23,10 +23,7 @@ fn add(conn: &Connection, key: &str, body: &str, owner: Option<&str>) {
         key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
         title: key.to_string(),
         body: body.to_string(),
-        asserted_by: (owner.map(str::to_string))
-            .map(|v| TryInto::<ellmephant::names::Pen>::try_into(v).unwrap()),
-        owner: (owner.map(str::to_string))
-            .map(|v| TryInto::<ellmephant::names::Pen>::try_into(v).unwrap()),
+        asserted_by: owner.map(|v| TryInto::<ellmephant::names::Pen>::try_into(v).unwrap()),
         ..Default::default()
     };
     let embedder = HashEmbedder::new(DIM);
@@ -93,33 +90,14 @@ fn rename_refuses_an_existing_target_and_keeps_the_source() {
 }
 
 #[test]
-fn rename_requires_the_same_authority_as_delete() {
+fn rename_requires_a_live_lease_for_a_protected_row() {
     let (_dir, conn) = open();
-    conn.execute(
-        "INSERT INTO pen (name, kind, parent_id)
-         VALUES ('other', 'self', (SELECT id FROM pen WHERE name = 'estate'))",
-        [],
-    )
-    .unwrap();
     conn.execute(
         "INSERT INTO pen (name, kind, parent_id)
          VALUES ('tester', 'self', (SELECT id FROM pen WHERE name = 'estate'))",
         [],
     )
     .unwrap();
-    add(&conn, "theirs", "owned by another pen", Some("other"));
-    let err = links::rename_by(
-        &conn,
-        &Pen::new("tester").unwrap(),
-        &Key::new("theirs").unwrap(),
-        &Key::new("mine").unwrap(),
-    )
-    .unwrap_err();
-    assert!(err.to_string().contains("may not write"), "{err}");
-    assert!(err.to_string().contains("other"), "names the owner: {err}");
-    assert!(store::get(&conn, "theirs").unwrap().is_some());
-    assert!(store::get(&conn, "mine").unwrap().is_none());
-
     add(&conn, "locked", "protected body", Some("tester"));
     conn.execute(
         "UPDATE memory SET tags = 'protected' WHERE key = 'locked'",

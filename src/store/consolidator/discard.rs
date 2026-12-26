@@ -14,8 +14,8 @@ pub(super) fn move_forget_to_discard(
     tx.execute(
         "INSERT INTO short_term_discard
             (information, about, facts, tags, affects, pen, kind, target_key, target_hash,
-             audience, expiration, created, discarded_at, reason, group_id, receipt)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+             expiration, created, discarded_at, reason, group_id, receipt)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             item.information,
             item.about,
@@ -26,7 +26,6 @@ pub(super) fn move_forget_to_discard(
             item.kind,
             item.target_key.as_deref(),
             item.target_hash.as_deref(),
-            item.audience.as_deref(),
             item.expiration.as_deref(),
             item.created,
             now,

@@ -1,7 +1,6 @@
 use rusqlite::Connection;
 
 use crate::error::Result;
-use crate::store::audience::Reader;
 use crate::store::tags;
 
 pub const PROJECT_TAG: &str = "project";
@@ -15,7 +14,6 @@ pub struct ProjectDoc {
     pub status: String,
     pub goal: String,
     pub state: String,
-    pub owner: Vec<String>,
     pub start_date: String,
     pub end_date: String,
 }
@@ -24,7 +22,6 @@ pub struct ProjectDoc {
 pub struct Fields {
     pub goal: String,
     pub state: String,
-    pub owner: Vec<String>,
     pub start_date: String,
     pub end_date: String,
 }
@@ -34,9 +31,6 @@ pub fn render_body(fields: &Fields) -> String {
         "## Goal\n{}\n\n## State\n{}\n\n## Fields",
         fields.goal, fields.state
     );
-    if !fields.owner.is_empty() {
-        out.push_str(&format!("\nowner: {}", fields.owner.join(", ")));
-    }
     if !fields.start_date.is_empty() {
         out.push_str(&format!("\nstart_date: {}", fields.start_date));
     }
@@ -77,14 +71,6 @@ pub fn parse_body(body: &str) -> Fields {
         };
         let value = value.trim();
         match name.trim() {
-            "owner" => {
-                fields.owner = value
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .collect();
-            }
             "start_date" => fields.start_date = value.to_string(),
             "end_date" => fields.end_date = value.to_string(),
             _ => {}
@@ -110,14 +96,13 @@ pub fn parse(key: &str, title: &str, tags_raw: &str, body: &str) -> Option<Proje
         status,
         goal: fields.goal,
         state: fields.state,
-        owner: fields.owner,
         start_date: fields.start_date,
         end_date: fields.end_date,
     })
 }
 
-pub fn list_open(conn: &Connection, reader: &Reader) -> Result<Vec<ProjectDoc>> {
-    let scope = reader.scope();
+pub fn list_open(conn: &Connection) -> Result<Vec<ProjectDoc>> {
+    let scope = crate::store::scope::Scope::all_live();
     let rows = scope.rows(
         conn,
         "SELECT key, title, tags, body FROM memory \
@@ -144,8 +129,8 @@ pub fn list_open(conn: &Connection, reader: &Reader) -> Result<Vec<ProjectDoc>> 
     Ok(out)
 }
 
-pub fn count(conn: &Connection, reader: &Reader) -> Result<i64> {
-    let scope = reader.scope();
+pub fn count(conn: &Connection) -> Result<i64> {
+    let scope = crate::store::scope::Scope::all_live();
     let rows = scope.rows(
         conn,
         "SELECT tags FROM memory \

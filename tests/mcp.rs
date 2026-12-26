@@ -1094,97 +1094,6 @@ async fn mail_index_search_next_and_get_are_one_queue_and_one_view() {
 }
 
 #[tokio::test]
-async fn adopt_takes_responsibility_and_refuses_what_it_should() {
-    let dir = tempfile::tempdir().unwrap();
-    drop(session(dir.path()));
-    {
-        let conn = ellmephant::db::open(&Paths::from_root(dir.path())).expect("open");
-        for pen in ["tester", "other"] {
-            conn.execute(
-                "INSERT OR IGNORE INTO pen (name, kind) VALUES (?1, 'self')",
-                rusqlite::params![pen],
-            )
-            .expect("seed pen");
-        }
-        let mem = |key: &str| ellmephant::store::Memory {
-            key: TryInto::<ellmephant::names::Key>::try_into(key.to_string()).unwrap(),
-            title: key.to_string(),
-            body: "a fact".to_string(),
-            asserted_by: Some(TryInto::<ellmephant::names::Pen>::try_into("other").unwrap()),
-            ..Default::default()
-        };
-        ellmephant::store::add(&conn, &mem("claimable")).expect("add");
-        ellmephant::store::disclaim(
-            &conn,
-            &ellmephant::names::Key::new("claimable").unwrap(),
-            &ellmephant::names::Pen::new("other").unwrap(),
-            false,
-        )
-        .expect("disclaim");
-        ellmephant::store::add(&conn, &mem("owned")).expect("add");
-        ellmephant::store::add(&conn, &mem("secret")).expect("add");
-        conn.execute(
-            "UPDATE memory SET audience = 'pen:other' WHERE key = 'secret'",
-            [],
-        )
-        .expect("private");
-        ellmephant::store::encode::drain(&conn, &HashEmbedder::new(DIM), 64).expect("drain");
-    }
-
-    let server = MemoryServer::new(session(dir.path())).with_identity("tester");
-    let (server_io, client_io) = tokio::io::duplex(64 * 1024);
-    let handle = tokio::spawn(async move {
-        server
-            .serve(server_io)
-            .await
-            .expect("serve")
-            .waiting()
-            .await
-            .expect("wait");
-    });
-    let client = ().serve(client_io).await.expect("client handshake");
-
-    let ok = call(
-        &client,
-        "memory_adopt",
-        serde_json::json!({ "key": "claimable" }),
-    )
-    .await;
-    assert!(!ok.is_error.unwrap_or(false), "{}", text(&ok));
-    let body: serde_json::Value = serde_json::from_str(&text(&ok)).expect("json");
-    assert_eq!(body["owner"], "tester");
-
-    let no_force = call(
-        &client,
-        "memory_adopt",
-        serde_json::json!({ "key": "owned" }),
-    )
-    .await;
-    assert!(no_force.is_error.unwrap_or(false), "{}", text(&no_force));
-    assert!(text(&no_force).contains("ancestor"), "{}", text(&no_force));
-    let forced = call(
-        &client,
-        "memory_adopt",
-        serde_json::json!({ "key": "owned", "force": true }),
-    )
-    .await;
-    assert!(forced.is_error.unwrap_or(false), "{}", text(&forced));
-    assert!(text(&forced).contains("ancestor"), "{}", text(&forced));
-
-    let secret = call(
-        &client,
-        "memory_adopt",
-        serde_json::json!({ "key": "secret" }),
-    )
-    .await;
-    assert!(secret.is_error.unwrap_or(false), "{}", text(&secret));
-    assert!(text(&secret).contains("cannot read"), "{}", text(&secret));
-
-    client.cancel().await.expect("cancel");
-    handle.await.expect("join");
-}
-
-#[tokio::test]
 async fn config_round_trips_with_its_written_acl() {
     let dir = tempfile::tempdir().unwrap();
     {
@@ -1217,8 +1126,6 @@ async fn config_round_trips_with_its_written_acl() {
         serde_json::json!({
             "key": "recess_daily_time",
             "value": "2h",
-            "set_audience": "pen:james",
-            "read_audience": "pen:james,pen:stet",
             "source": "James raised the daily recess",
         }),
     )
@@ -1226,7 +1133,6 @@ async fn config_round_trips_with_its_written_acl() {
     assert!(!defined.is_error.unwrap_or(false), "{}", text(&defined));
     let row: serde_json::Value = serde_json::from_str(&text(&defined)).expect("json");
     assert_eq!(row["value"], "2h");
-    assert_eq!(row["owner"], "james");
 
     let set = call(
         &client,

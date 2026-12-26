@@ -26,6 +26,7 @@ impl<'a> Options<'a> {
 #[cfg(feature = "encoder")]
 pub use real::Qwen3Embedder;
 
+#[cfg(any(feature = "encoder", test))]
 fn chunk_ranges(len: usize, window: usize, overlap: usize) -> Vec<(usize, usize)> {
     if window == 0 || len <= window {
         return vec![(0, len)];

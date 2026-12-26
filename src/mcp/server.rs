@@ -11,12 +11,6 @@ pub struct MemoryServer {
     pub(super) surface: Surface,
 }
 
-pub(crate) enum OwnRowMiss {
-    ExcludedByItsAudience(String),
-    Divergence(String),
-    NotYours,
-}
-
 impl MemoryServer {
     pub fn new(session: Session) -> Self {
         Self::from_shared(Arc::new(Mutex::new(session)))
@@ -97,12 +91,7 @@ impl MemoryServer {
         }
     }
 
-    pub(crate) async fn with_read<T, F>(
-        &self,
-        tool: &'static str,
-        reader: crate::store::audience::Reader,
-        f: F,
-    ) -> crate::error::Result<T>
+    pub(crate) async fn with_read<T, F>(&self, tool: &'static str, f: F) -> crate::error::Result<T>
     where
         T: Send + 'static,
         F: FnOnce(&Session) -> crate::error::Result<T> + Send + 'static,
@@ -112,7 +101,7 @@ impl MemoryServer {
         let encoder = Arc::clone(&self.encoder);
         let started = std::time::Instant::now();
         let outcome = tokio::task::spawn_blocking(move || {
-            let session = Session::read_only_as(&paths, cfg, encoder, reader)?;
+            let session = Session::read_only(&paths, cfg, encoder)?;
             f(&session)
         })
         .await;

@@ -5,8 +5,7 @@ mod common;
 use ellmephant::config::Paths;
 use ellmephant::db;
 use ellmephant::embed::HashEmbedder;
-use ellmephant::names::{Audience, Key, Pen};
-use ellmephant::store::audience::Reader;
+use ellmephant::names::{Key, Pen};
 use ellmephant::store::consolidator::{self, CLAIM_HOLD_SECS, ReceiptInput};
 use ellmephant::store::{self, Memory};
 use rusqlite::Connection;
@@ -31,15 +30,11 @@ fn pen(name: &str) -> Pen {
     Pen::new(name).expect("pen")
 }
 
-fn reader(conn: &Connection, name: &str) -> Reader {
-    Reader::pen(&pen(name)).in_tree(conn)
-}
-
-fn enqueue(conn: &Connection, information: &str, author: &str, audience: Option<&str>) -> i64 {
+fn enqueue(conn: &Connection, information: &str, author: &str, _audience: Option<&str>) -> i64 {
     conn.execute(
-        "INSERT INTO short_term (information, pen, kind, audience, status)
-         VALUES (?1, ?2, 'remember', ?3, 'pending')",
-        rusqlite::params![information, author, audience],
+        "INSERT INTO short_term (information, pen, kind, status)
+         VALUES (?1, ?2, 'remember', 'pending')",
+        rusqlite::params![information, author],
     )
     .expect("enqueue");
     conn.last_insert_rowid()
@@ -74,18 +69,15 @@ fn add_memory(
     key: &str,
     title: &str,
     body: &str,
-    audience: &str,
+    _audience: &str,
 ) {
-    let author = audience.strip_prefix("pen:").unwrap_or("stet").to_string();
     store::add(
         conn,
         &Memory {
             key: Key::new(key).expect("key"),
             title: title.to_string(),
             body: body.to_string(),
-            asserted_by: Some(pen(&author)),
-            owner: Some(pen(&author)),
-            audience: Audience::new(audience).expect("audience"),
+            asserted_by: Some(pen("stet")),
             ..Default::default()
         },
     )
@@ -221,46 +213,7 @@ fn a_stale_grouped_claim_returns_to_pending_and_can_be_reclaimed() {
 }
 
 #[test]
-fn claim_and_list_respect_pen_visibility() {
-    let (_dir, conn) = store();
-    let stet_private = enqueue(&conn, "stet private fact", "stet", None);
-    let james_private = enqueue(&conn, "james private fact", "james", None);
-    let public = enqueue(&conn, "shared public fact", "stet", Some("public"));
-
-    let stet_rows = consolidator::list(&conn, &reader(&conn, "stet"), None, 50).expect("list");
-    let stet_ids: Vec<i64> = stet_rows.iter().map(|i| i.id).collect();
-    assert!(stet_ids.contains(&stet_private));
-    assert!(stet_ids.contains(&public));
-    assert!(!stet_ids.contains(&james_private));
-
-    let james_rows = consolidator::list(&conn, &reader(&conn, "james"), None, 50).expect("list");
-    let james_ids: Vec<i64> = james_rows.iter().map(|i| i.id).collect();
-    assert!(james_ids.contains(&james_private));
-    assert!(james_ids.contains(&public));
-    assert!(!james_ids.contains(&stet_private));
-
-    let claimed = consolidator::claim(&conn, &pen("james"))
-        .expect("claim")
-        .expect("james item");
-    assert_eq!(claimed.id, james_private, "skip another pen's private row");
-    let claimed = consolidator::claim(&conn, &pen("james"))
-        .expect("claim")
-        .expect("public item");
-    assert_eq!(claimed.id, public);
-    assert!(
-        consolidator::claim(&conn, &pen("james"))
-            .expect("claim")
-            .is_none()
-    );
-    assert!(
-        consolidator::list(&conn, &reader(&conn, "james"), None, 50)
-            .expect("list")
-            .is_empty()
-    );
-}
-
-#[test]
-fn neighbours_return_visible_long_term_rows_without_bumping_usage_or_audit() {
+fn neighbours_return_long_term_rows_without_bumping_usage_or_audit() {
     let (_dir, conn) = store();
     let embedder = HashEmbedder::new(64);
     add_memory(
@@ -289,12 +242,9 @@ fn neighbours_return_visible_long_term_rows_without_bumping_usage_or_audit() {
     );
     let id = enqueue(&conn, "the gateway is a pod, not a VIP", "stet", None);
 
-    let out = consolidator::neighbours(&conn, Some(&embedder), &reader(&conn, "stet"), id, 8, None)
-        .expect("neighbours");
+    let out = consolidator::neighbours(&conn, Some(&embedder), id, 8, None).expect("neighbours");
     let keys: Vec<&str> = out.neighbours.iter().map(|n| n.key.as_str()).collect();
     assert!(keys.contains(&"gateway-public"), "{keys:?}");
-    assert!(keys.contains(&"stet-private-neighbour"), "{keys:?}");
-    assert!(!keys.contains(&"james-private-neighbour"), "{keys:?}");
     assert!(
         out.neighbours
             .iter()
@@ -308,24 +258,6 @@ fn neighbours_return_visible_long_term_rows_without_bumping_usage_or_audit() {
         })
         .expect("visits");
     assert_eq!(visits, 0, "neighbours is advisory: no visit bump");
-    assert_eq!(
-        store::audit::count(&conn).expect("audit count"),
-        0,
-        "neighbours writes no audit row"
-    );
-
-    // A short-term row private to another pen is not readable even by id.
-    let hidden_id = enqueue(&conn, "james only item", "james", None);
-    let err = consolidator::neighbours(
-        &conn,
-        Some(&embedder),
-        &reader(&conn, "stet"),
-        hidden_id,
-        8,
-        None,
-    )
-    .expect_err("hidden item must not resolve");
-    assert!(err.to_string().contains("no such short-term item"), "{err}");
 }
 
 #[test]
@@ -418,16 +350,15 @@ fn receipt_create_and_rewrite_file_the_item_against_a_readable_memory() {
     .expect_err("ghost filed_key refused");
     assert!(ghost.to_string().contains("filed_key"), "{ghost}");
 
-    // A private row the caller cannot read is not a valid filed_key either.
     add_memory(
         &conn,
         &embedder,
         "james-only",
         "James only",
-        "private row",
+        "another row",
         "pen:james",
     );
-    let hidden = consolidator::receipt(
+    let filed = consolidator::receipt(
         &conn,
         &pen("stet"),
         &ReceiptInput {
@@ -438,8 +369,8 @@ fn receipt_create_and_rewrite_file_the_item_against_a_readable_memory() {
             receipt: None,
         },
     )
-    .expect_err("hidden filed_key refused");
-    assert!(hidden.to_string().contains("filed_key"), "{hidden}");
+    .expect("filed_key resolves");
+    assert_eq!(filed.status, "filed");
 }
 
 #[test]
@@ -485,10 +416,7 @@ fn receipt_requires_a_live_claim_by_the_holder_or_an_ancestor() {
         },
     )
     .expect_err("sibling refused");
-    assert!(
-        wrong.to_string().contains("no such short-term item"),
-        "{wrong}"
-    );
+    assert!(wrong.to_string().contains("claimed by"), "{wrong}");
 
     // Stale claim (past the hold) is refused.
     conn.execute(
@@ -610,29 +538,22 @@ fn list_filters_status_limit_and_omits_expired_rows() {
     )
     .expect("expire");
 
-    let r = reader(&conn, "stet");
-    let pending = consolidator::list(&conn, &r, None, 50).expect("list pending");
+    let pending = consolidator::list(&conn, None, 50).expect("list pending");
     let ids: Vec<i64> = pending.iter().map(|i| i.id).collect();
     assert_eq!(ids, vec![pending_a, pending_b]);
     assert!(pending.iter().all(|i| i.age_s >= 0));
     assert!(pending.iter().all(|i| i.status == "pending"));
 
-    let limited = consolidator::list(&conn, &r, Some("pending"), 1).expect("limit");
+    let limited = consolidator::list(&conn, Some("pending"), 1).expect("limit");
     assert_eq!(limited.len(), 1);
     assert_eq!(limited[0].id, pending_a);
 
-    let grouped_rows = consolidator::list(&conn, &r, Some("grouped"), 50).expect("grouped");
+    let grouped_rows = consolidator::list(&conn, Some("grouped"), 50).expect("grouped");
     assert_eq!(grouped_rows.len(), 1);
     assert_eq!(grouped_rows[0].id, grouped);
 
-    let bad =
-        consolidator::list(&conn, &r, Some("discarded"), 50).expect_err("unknown status refused");
+    let bad = consolidator::list(&conn, Some("discarded"), 50).expect_err("unknown status refused");
     assert!(bad.to_string().contains("status"), "{bad}");
-    assert_eq!(
-        store::audit::count(&conn).expect("audit count"),
-        0,
-        "list is read-only"
-    );
 }
 
 #[test]
@@ -755,15 +676,15 @@ fn neighbours_surface_affects_hints_even_when_search_misses_them() {
     )
     .expect("set affects");
 
-    let out = consolidator::neighbours(&conn, Some(&embedder), &reader(&conn, "stet"), id, 1, None)
-        .expect("neighbours");
+    let out = consolidator::neighbours(&conn, Some(&embedder), id, 1, None).expect("neighbours");
     let hinted: Vec<&str> = out
         .neighbours
         .iter()
         .filter(|n| n.via == "affects")
         .map(|n| n.key.as_str())
         .collect();
-    assert_eq!(hinted, vec!["hint-public"]);
+    assert!(hinted.contains(&"hint-public"), "{hinted:?}");
+    assert!(hinted.contains(&"hint-private"), "{hinted:?}");
     assert_eq!(
         out.item.affects,
         vec!["hint-public", "hint-private", "missing-key"]
@@ -788,86 +709,9 @@ fn neighbours_rejects_an_expired_item() {
         [id],
     )
     .expect("expire");
-    let err = consolidator::neighbours(&conn, Some(&embedder), &reader(&conn, "stet"), id, 8, None)
+    let err = consolidator::neighbours(&conn, Some(&embedder), id, 8, None)
         .expect_err("expired item must not resolve");
     assert!(err.to_string().contains("expired"), "{err}");
-}
-
-#[test]
-fn receipt_returns_uniform_not_found_to_a_non_visible_pen() {
-    let (_dir, conn) = store();
-    let embedder = HashEmbedder::new(64);
-    add_memory(
-        &conn,
-        &embedder,
-        "stet-filed-target",
-        "Stet filed target",
-        "the private item was filed here",
-        "public",
-    );
-
-    let unclaimed = enqueue(&conn, "stet private unclaimed", "stet", None);
-    let expected = format!("no such short-term item: {unclaimed}");
-    let err = consolidator::receipt(
-        &conn,
-        &pen("cline"),
-        &ReceiptInput {
-            id: unclaimed,
-            outcome: "discard",
-            filed_key: None,
-            reason: Some("probe"),
-            receipt: None,
-        },
-    )
-    .expect_err("non-visible unclaimed item is hidden");
-    assert_eq!(err.to_string(), expected, "unclaimed state does not leak");
-
-    let claimed = consolidator::claim(&conn, &pen("stet"))
-        .expect("claim")
-        .expect("item");
-    assert_eq!(claimed.id, unclaimed);
-    let err = consolidator::receipt(
-        &conn,
-        &pen("cline"),
-        &ReceiptInput {
-            id: unclaimed,
-            outcome: "discard",
-            filed_key: None,
-            reason: Some("probe"),
-            receipt: None,
-        },
-    )
-    .expect_err("non-visible claimed item is hidden");
-    assert_eq!(err.to_string(), expected, "claim state does not leak");
-
-    consolidator::receipt(
-        &conn,
-        &pen("stet"),
-        &ReceiptInput {
-            id: unclaimed,
-            outcome: "create",
-            filed_key: Some("stet-filed-target"),
-            reason: None,
-            receipt: None,
-        },
-    )
-    .expect("file item");
-    let err = consolidator::receipt(
-        &conn,
-        &pen("cline"),
-        &ReceiptInput {
-            id: unclaimed,
-            outcome: "create",
-            filed_key: Some("stet-filed-target"),
-            reason: None,
-            receipt: None,
-        },
-    )
-    .expect_err("non-visible filed item is hidden");
-    let text = err.to_string();
-    assert_eq!(text, expected);
-    assert!(!text.contains("stet-filed-target"), "{text}");
-    assert!(!text.contains("already filed"), "{text}");
 }
 
 #[test]
@@ -1028,64 +872,7 @@ fn forget_rows_are_excluded_from_claim_and_recovery() {
     assert_eq!(pending_status, "pending");
 }
 
-#[test]
-fn claim_and_list_respect_subtree_audiences() {
-    let (_dir, conn) = store();
-    let branch = enqueue(
-        &conn,
-        "james branch shared fact",
-        "stet",
-        Some("subtree:james"),
-    );
-    let stet_only = enqueue(&conn, "stet branch only fact", "stet", Some("subtree:stet"));
-
-    let james_ids: Vec<i64> = consolidator::list(&conn, &reader(&conn, "james"), None, 50)
-        .expect("james list")
-        .iter()
-        .map(|i| i.id)
-        .collect();
-    assert!(james_ids.contains(&branch));
-    assert!(!james_ids.contains(&stet_only));
-
-    let cline_ids: Vec<i64> = consolidator::list(&conn, &reader(&conn, "cline"), None, 50)
-        .expect("cline list")
-        .iter()
-        .map(|i| i.id)
-        .collect();
-    assert!(cline_ids.contains(&branch));
-    assert!(!cline_ids.contains(&stet_only));
-
-    let stet_ids: Vec<i64> = consolidator::list(&conn, &reader(&conn, "stet"), None, 50)
-        .expect("stet list")
-        .iter()
-        .map(|i| i.id)
-        .collect();
-    assert!(stet_ids.contains(&branch));
-    assert!(stet_ids.contains(&stet_only));
-
-    let estate_rows =
-        consolidator::list(&conn, &reader(&conn, "estate"), None, 50).expect("estate list");
-    assert!(
-        estate_rows.is_empty(),
-        "an ancestor is outside the subtree share"
-    );
-
-    assert!(
-        consolidator::claim(&conn, &pen("estate"))
-            .expect("estate claim")
-            .is_none()
-    );
-    let claimed = consolidator::claim(&conn, &pen("cline"))
-        .expect("cline claim")
-        .expect("branch item");
-    assert_eq!(claimed.id, branch);
-    let claimed = consolidator::claim(&conn, &pen("stet"))
-        .expect("stet claim")
-        .expect("stet item");
-    assert_eq!(claimed.id, stet_only);
-}
-
-mod doors {
+mod http_tests {
     use super::*;
     use std::sync::{Arc, Mutex};
     use std::time::Instant;

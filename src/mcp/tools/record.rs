@@ -1,4 +1,4 @@
-use crate::mcp::context::{pen_name, reader_of};
+use crate::mcp::context::pen_name;
 use crate::mcp::*;
 use crate::store::record;
 use rmcp::handler::server::wrapper::Parameters;
@@ -195,12 +195,11 @@ impl MemoryServer {
     )]
     async fn record_list(
         &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<RecordListParams>,
     ) -> std::result::Result<String, String> {
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let rows = self
-            .with_read("record_list", reader, move |s| {
+            .with_read("record_list", move |s| {
                 let filter = record::Filter {
                     source: p.source.as_deref(),
                     kind: p.kind.as_deref(),
@@ -235,12 +234,11 @@ impl MemoryServer {
     )]
     async fn record_search(
         &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<RecordSearchParams>,
     ) -> std::result::Result<String, String> {
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let rows = self
-            .with_read("record_search", reader, move |s| {
+            .with_read("record_search", move |s| {
                 s.record_search(
                     &p.query,
                     p.limit.unwrap_or(20),
@@ -268,12 +266,11 @@ impl MemoryServer {
     )]
     async fn record_latest(
         &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
         Parameters(p): Parameters<RecordLatestParams>,
     ) -> std::result::Result<String, String> {
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let rows = self
-            .with_read("record_latest", reader, move |s| {
+            .with_read("record_latest", move |s| {
                 s.record_latest(
                     p.source.as_deref(),
                     p.subject.as_deref(),

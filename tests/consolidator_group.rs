@@ -7,8 +7,7 @@ use ellmephant::db;
 use ellmephant::embed::{Embedder, HashEmbedder};
 use ellmephant::error::Result as EResult;
 use ellmephant::index;
-use ellmephant::names::{Audience, Key, Pen};
-use ellmephant::store::audience::Reader;
+use ellmephant::names::{Key, Pen};
 use ellmephant::store::consolidator;
 use ellmephant::store::{self, Memory};
 use rusqlite::Connection;
@@ -33,15 +32,11 @@ fn pen(name: &str) -> Pen {
     Pen::new(name).expect("pen")
 }
 
-fn reader(conn: &Connection, name: &str) -> Reader {
-    Reader::pen(&pen(name)).in_tree(conn)
-}
-
-fn enqueue(conn: &Connection, information: &str, author: &str, audience: Option<&str>) -> i64 {
+fn enqueue(conn: &Connection, information: &str, author: &str, _audience: Option<&str>) -> i64 {
     conn.execute(
-        "INSERT INTO short_term (information, pen, kind, audience, status)
-         VALUES (?1, ?2, 'remember', ?3, 'pending')",
-        rusqlite::params![information, author, audience],
+        "INSERT INTO short_term (information, pen, kind, status)
+         VALUES (?1, ?2, 'remember', 'pending')",
+        rusqlite::params![information, author],
     )
     .expect("enqueue");
     conn.last_insert_rowid()
@@ -51,13 +46,13 @@ fn enqueue_kind(
     conn: &Connection,
     information: &str,
     author: &str,
-    audience: Option<&str>,
+    _audience: Option<&str>,
     kind: &str,
 ) -> i64 {
     conn.execute(
-        "INSERT INTO short_term (information, pen, kind, audience, status)
-         VALUES (?1, ?2, ?3, ?4, 'pending')",
-        rusqlite::params![information, author, kind, audience],
+        "INSERT INTO short_term (information, pen, kind, status)
+         VALUES (?1, ?2, ?3, 'pending')",
+        rusqlite::params![information, author, kind],
     )
     .expect("enqueue");
     conn.last_insert_rowid()
@@ -77,8 +72,7 @@ fn pull(
     who: &str,
     limit: usize,
 ) -> consolidator::GroupPull {
-    consolidator::group_pull(conn, embedder, &reader(conn, who), &pen(who), limit, None)
-        .expect("group_pull")
+    consolidator::group_pull(conn, embedder, &pen(who), limit, None).expect("group_pull")
 }
 
 fn create_vec_table(conn: &Connection) {
@@ -115,24 +109,14 @@ impl Embedder for FixedEmbedder {
     }
 }
 
-fn add_memory(
-    conn: &Connection,
-    embedder: &HashEmbedder,
-    key: &str,
-    title: &str,
-    body: &str,
-    audience: &str,
-) {
-    let author = audience.strip_prefix("pen:").unwrap_or("stet").to_string();
+fn add_memory(conn: &Connection, embedder: &HashEmbedder, key: &str, title: &str, body: &str) {
     store::add(
         conn,
         &Memory {
             key: Key::new(key).expect("key"),
             title: title.to_string(),
             body: body.to_string(),
-            asserted_by: Some(pen(&author)),
-            owner: Some(pen(&author)),
-            audience: Audience::new(audience).expect("audience"),
+            asserted_by: Some(pen("stet")),
             ..Default::default()
         },
     )
@@ -173,11 +157,10 @@ fn seed_with_no_neighbours_files_alone_and_marks_the_group() {
     assert_eq!(claimed_by.as_deref(), Some("stet"));
     assert_eq!(stored_group.as_deref(), Some(group_id.as_str()));
 
-    let rows = consolidator::group(&conn, &reader(&conn, "stet"), &group_id).expect("group");
+    let rows = consolidator::group(&conn, &group_id).expect("group");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, seed);
     assert_eq!(rows[0].group_id.as_deref(), Some(group_id.as_str()));
-    assert_eq!(store::audit::count(&conn).expect("audit"), 0);
 }
 
 #[test]
@@ -294,15 +277,8 @@ fn semantic_max_distance_filters_candidates() {
         vector: vec![1.0, 0.0, 0.0, 0.0],
     };
 
-    let out = consolidator::group_pull(
-        &conn,
-        Some(&embedder),
-        &reader(&conn, "stet"),
-        &pen("stet"),
-        8,
-        Some(0.5),
-    )
-    .expect("group_pull");
+    let out = consolidator::group_pull(&conn, Some(&embedder), &pen("stet"), 8, Some(0.5))
+        .expect("group_pull");
     assert!(out.semantic_error.is_none(), "{:?}", out.semantic_error);
     let ids: Vec<i64> = out.items.iter().map(|i| i.id).collect();
     assert_eq!(ids, vec![seed, near]);
@@ -539,8 +515,7 @@ fn group_peek_reports_the_due_group_without_claiming_anything() {
         &[],
     );
 
-    let peek =
-        consolidator::group_peek(&conn, None, &reader(&conn, "stet"), 8, None).expect("group_peek");
+    let peek = consolidator::group_peek(&conn, None, 8, None).expect("group_peek");
     assert_eq!(peek.group_id, None, "peek does not create a group");
     assert_eq!(peek.items.len(), 2);
     assert_eq!(peek.items[0].id, seed);
@@ -596,8 +571,7 @@ fn group_peek_reports_stale_claims_and_expired_without_sweeping() {
     )
     .expect("expire item");
 
-    let peek =
-        consolidator::group_peek(&conn, None, &reader(&conn, "stet"), 8, None).expect("group_peek");
+    let peek = consolidator::group_peek(&conn, None, 8, None).expect("group_peek");
     assert!(peek.items.is_empty(), "no pending seed yet");
     assert_eq!(peek.stale_claims, 1);
     assert_eq!(peek.expired, 1);
@@ -638,28 +612,6 @@ fn group_peek_reports_stale_claims_and_expired_without_sweeping() {
 }
 
 #[test]
-fn private_items_are_visible_only_to_their_pen() {
-    let (_dir, conn) = store();
-    let seed = enqueue(&conn, "zanzibar stet private", "stet", None);
-    age(&conn, seed, "-2 hours");
-    let stet_only = enqueue(&conn, "zanzibar stet hidden", "stet", None);
-    let james_only = enqueue(&conn, "zanzibar james hidden", "james", None);
-    let public = enqueue(&conn, "zanzibar public fact", "james", Some("public"));
-
-    let out = pull(&conn, None, "stet", 8);
-    let ids: Vec<i64> = out.items.iter().map(|i| i.id).collect();
-    assert_eq!(ids, vec![seed, stet_only, public]);
-    assert!(!ids.contains(&james_only));
-    let group_id = out.group_id.expect("group");
-
-    let stet_rows = consolidator::group(&conn, &reader(&conn, "stet"), &group_id).expect("stet");
-    assert_eq!(stet_rows.len(), 3);
-    let james_rows = consolidator::group(&conn, &reader(&conn, "james"), &group_id).expect("james");
-    let james_ids: Vec<i64> = james_rows.iter().map(|i| i.id).collect();
-    assert_eq!(james_ids, vec![public]);
-}
-
-#[test]
 fn hold_blocks_seed_until_past_and_config_overrides_it() {
     let (_dir, conn) = store();
     let item = enqueue(&conn, "held koala note", "stet", None);
@@ -678,8 +630,8 @@ fn hold_blocks_seed_until_past_and_config_overrides_it() {
     let second = enqueue(&conn, "held wombat note", "stet", None);
     age(&conn, second, "-20 seconds");
     conn.execute(
-        "INSERT INTO config (key, value, set_audience, read_audience, source)
-         VALUES ('short_term_hold_secs', '10', 'pen:stet', 'public', 'test')",
+        "INSERT INTO config (key, value, source)
+         VALUES ('short_term_hold_secs', '10', 'test')",
         [],
     )
     .expect("config");
@@ -734,7 +686,7 @@ fn failure_rolls_back_the_whole_group() {
     )
     .expect("trigger");
 
-    let err = consolidator::group_pull(&conn, None, &reader(&conn, "stet"), &pen("stet"), 8, None)
+    let err = consolidator::group_pull(&conn, None, &pen("stet"), 8, None)
         .expect_err("group update aborted");
     assert!(
         err.to_string().contains("blocked by test") || err.to_string().contains("constraint"),
@@ -924,14 +876,7 @@ mod doors {
         age(&conn, seed, "-2 hours");
         let neighbour = enqueue(&conn, "http zanzibar neighbour", "stet", Some("public"));
         let embedder = HashEmbedder::new(64);
-        add_memory(
-            &conn,
-            &embedder,
-            "target-note",
-            "Target",
-            "target body",
-            "public",
-        );
+        add_memory(&conn, &embedder, "target-note", "Target", "target body");
         let paths = Paths::from_root(conn_path(&conn));
         drop(conn);
         let s = session(&paths);

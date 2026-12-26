@@ -31,7 +31,6 @@ pub fn open_with(paths: &Paths, cfg: &crate::config::Config) -> Result<Connectio
     crate::store::ensure_name_uniqueness(&conn)?;
 
     let _ = crate::store::credential::import_env(&conn);
-    let _ = crate::store::audit::prune(&conn, crate::store::audit::KEEP_DAYS);
     match crate::store::version::sweep(&conn, cfg.history_keep) {
         Ok(report) if report.versions_erased > 0 => tracing::info!(
             keep = report.keep,

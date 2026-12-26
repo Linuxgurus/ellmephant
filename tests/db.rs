@@ -118,6 +118,28 @@ fn pre_v65(conn: &Connection) {
     )
     .unwrap();
     conn.execute("DROP TABLE channel_read", []).unwrap();
+    let _ = conn.execute(
+        "ALTER TABLE config ADD COLUMN set_audience TEXT NOT NULL DEFAULT 'public'",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE config ADD COLUMN read_audience TEXT NOT NULL DEFAULT 'public'",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE config ADD COLUMN owner INTEGER REFERENCES pen(id)",
+        [],
+    );
+    let _ = conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS private_read (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             at TEXT NOT NULL DEFAULT (datetime('now')),
+             pen TEXT NOT NULL,
+             key TEXT,
+             reason TEXT NOT NULL,
+             detail TEXT
+         );",
+    );
     for column in [
         "members TEXT NOT NULL DEFAULT 'open'",
         "gate TEXT NOT NULL DEFAULT 'none'",
@@ -154,10 +176,8 @@ fn strip_legacy_schema(conn: &Connection) {
             .unwrap();
     }
     conn.execute("DROP TABLE memory_fts", []).unwrap();
-    conn.execute("DROP INDEX IF EXISTS memory_audience", [])
-        .unwrap();
-    conn.execute("ALTER TABLE memory DROP COLUMN audience", [])
-        .unwrap();
+    let _ = conn.execute("DROP INDEX IF EXISTS memory_audience", []);
+    let _ = conn.execute("ALTER TABLE memory DROP COLUMN audience", []);
     conn.execute("ALTER TABLE memory DROP COLUMN edited_by", [])
         .unwrap();
     conn.execute("DROP TABLE IF EXISTS config", []).unwrap();
@@ -165,13 +185,10 @@ fn strip_legacy_schema(conn: &Connection) {
     conn.execute("DROP TABLE IF EXISTS active_sudo", [])
         .unwrap();
     conn.execute("DROP TABLE IF EXISTS sudoers", []).unwrap();
-    conn.execute("DROP INDEX IF EXISTS memory_owner", [])
-        .unwrap();
-    conn.execute("ALTER TABLE memory DROP COLUMN owner", [])
-        .unwrap();
-    conn.execute("DROP TABLE pen_event", []).unwrap();
-    conn.execute("DROP TABLE IF EXISTS private_read", [])
-        .unwrap();
+    let _ = conn.execute("DROP INDEX IF EXISTS memory_owner", []);
+    let _ = conn.execute("ALTER TABLE memory DROP COLUMN owner", []);
+    let _ = conn.execute("DROP TABLE pen_event", []);
+    let _ = conn.execute("DROP TABLE IF EXISTS private_read", []);
     conn.execute_batch(
         "DROP TABLE IF EXISTS channel_boundary;
          DROP TABLE IF EXISTS channel_boundary_event;
@@ -210,10 +227,10 @@ fn fresh_store_is_at_latest_schema_with_every_object() {
     }
     assert!(!object_exists(&conn, "index", "idx_project_link_to"));
     assert!(!object_exists(&conn, "trigger", "project_link_cleanup"));
-    for column in ["set_audience", "read_audience"] {
+    for column in ["set_audience", "read_audience", "owner"] {
         assert!(
-            column_exists(&conn, "config", column),
-            "config.{column} is missing"
+            !column_exists(&conn, "config", column),
+            "config.{column} should have been dropped by 0080"
         );
     }
     assert!(
@@ -376,14 +393,14 @@ fn a_pre_0072_store_retires_short_term_enabled_pens_and_keeps_other_config_rows(
     let conn = db::open(&paths).unwrap();
     ensure_legacy_project(&conn);
     conn.execute(
-        "INSERT INTO config (key, value, set_audience, read_audience, source)
-         VALUES ('short_term_enabled_pens', 'stet', 'pen:estate', 'public', 'before 0072')",
+        "INSERT INTO config (key, value, source)
+         VALUES ('short_term_enabled_pens', 'stet', 'before 0072')",
         [],
     )
     .unwrap();
     conn.execute(
-        "INSERT INTO config (key, value, set_audience, read_audience, source)
-         VALUES ('kept', 'v', 'pen:estate', 'public', 'before 0072')",
+        "INSERT INTO config (key, value, source)
+         VALUES ('kept', 'v', 'before 0072')",
         [],
     )
     .unwrap();
@@ -694,12 +711,9 @@ fn a_v5_store_gets_bare_keys_and_typed_edges() {
         "0007 dropped the one-home table on the way through"
     );
     assert!(
-        ellmephant::store::links::dangling(
-            &conn,
-            &ellmephant::store::audience::Reader::everything()
-        )
-        .unwrap()
-        .is_empty(),
+        ellmephant::store::links::dangling(&conn)
+            .unwrap()
+            .is_empty(),
         "the target exists, so nothing dangles"
     );
 }
@@ -803,13 +817,14 @@ fn a_v20_store_gains_the_pen_registry_on_open() {
     conn.execute("DROP TABLE IF EXISTS active_sudo", [])
         .unwrap();
     conn.execute("DROP TABLE IF EXISTS sudoers", []).unwrap();
-    conn.execute("DROP INDEX IF EXISTS memory_owner", [])
-        .unwrap();
-    conn.execute("ALTER TABLE memory DROP COLUMN owner", [])
-        .unwrap();
-    conn.execute("DROP TABLE pen_event", []).unwrap();
-    conn.execute("DROP TABLE IF EXISTS private_read", [])
-        .unwrap();
+    let _ = conn.execute("DROP INDEX IF EXISTS memory_owner", []);
+    let _ = conn.execute("ALTER TABLE memory DROP COLUMN owner", []);
+    let _ = conn.execute("DROP TABLE pen_event", []);
+    let _ = conn.execute("DROP TABLE IF EXISTS private_read", []);
+    let _ = conn.execute(
+        "ALTER TABLE memory ADD COLUMN audience TEXT NOT NULL DEFAULT 'public'",
+        [],
+    );
     conn.execute_batch(
         "DROP TABLE IF EXISTS channel_boundary;
          DROP TABLE IF EXISTS channel_boundary_event;
@@ -914,189 +929,6 @@ fn a_store_ahead_of_this_binary_can_only_be_entered_deliberately() {
 
     migrate::run_with(&conn, true).expect("the rollback override must work");
     assert_eq!(migrate::version(&conn).unwrap(), 99, "untouched");
-}
-
-#[test]
-fn a_ghost_pen_called_anonymous_is_repaired_not_preserved() {
-    let (_dir, paths) = temp_store();
-
-    let conn = db::open(&paths).expect("open");
-    ensure_legacy_project(&conn);
-    conn.execute(
-        "INSERT INTO memory (key, title, body, created, updated, asserted_by, owner, audience)
-         VALUES ('ghosted', 't', 'b', datetime('now'), datetime('now'), 'anonymous',
-                 (SELECT id FROM pen WHERE name = 'anonymous'), 'public')",
-        [],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO pen_event (key, action, pen_id) VALUES ('ghosted', 'adopt',
-            (SELECT id FROM pen WHERE name = 'anonymous'))",
-        [],
-    )
-    .unwrap();
-    conn.execute("DROP TABLE IF EXISTS private_read", [])
-        .unwrap();
-    conn.execute_batch(
-        "DROP TABLE IF EXISTS channel_boundary;
-         DROP TABLE IF EXISTS channel_boundary_event;
-         DROP TABLE IF EXISTS channel_event;
-         DROP TABLE IF EXISTS channel_delivery;
-         DROP TABLE IF EXISTS channel_read;
-         DROP TABLE IF EXISTS channel_message;
-         DROP TABLE IF EXISTS channel_member;
-         DROP TABLE IF EXISTS channel;
-         DROP TABLE IF EXISTS mail_surrogate;
-         DROP TABLE IF EXISTS claim_release_log;
-         DROP TABLE IF EXISTS pen_credential;
-         DROP TABLE IF EXISTS memory_fold;
-
-         DROP TABLE IF EXISTS config;",
-    )
-    .unwrap();
-    drop_sent_under(&conn);
-    ensure_legacy_project(&conn);
-    conn.execute("DROP TABLE IF EXISTS pen_external_id", [])
-        .unwrap();
-    conn.execute("ALTER TABLE pen DROP COLUMN frozen_by", [])
-        .unwrap();
-    conn.execute("ALTER TABLE pen DROP COLUMN frozen_at", [])
-        .unwrap();
-    conn.execute_batch(
-        "CREATE TABLE sudoers (
-             id                INTEGER PRIMARY KEY AUTOINCREMENT,
-             powerful          INTEGER NOT NULL REFERENCES pen(id),
-             weak              INTEGER NOT NULL REFERENCES pen(id),
-             max_duration_secs INTEGER NOT NULL CHECK (max_duration_secs > 0 AND max_duration_secs <= 86400),
-             source            TEXT NOT NULL,
-             granted_at        TEXT NOT NULL DEFAULT (datetime('now')),
-             CHECK (powerful <> weak),
-             UNIQUE (powerful, weak)
-         );
-         CREATE TABLE active_sudo (
-             id         INTEGER PRIMARY KEY AUTOINCREMENT,
-             powerful   INTEGER NOT NULL REFERENCES pen(id),
-             weak       INTEGER NOT NULL REFERENCES pen(id),
-             started_at TEXT NOT NULL DEFAULT (datetime('now')),
-             expires_at TEXT NOT NULL,
-             via        INTEGER REFERENCES active_sudo(id),
-             source     TEXT NOT NULL CHECK (source IN ('policy', 'lend')),
-             CHECK (powerful <> weak)
-         );",
-    )
-    .unwrap();
-    conn.pragma_update(None, "user_version", 24).unwrap();
-    drop(conn);
-
-    let conn = db::open(&paths).expect("reopen");
-    assert_eq!(db::migrate::version(&conn).unwrap(), db::migrate::latest());
-    let ghost: i64 = conn
-        .query_row(
-            "SELECT count(*) FROM pen WHERE lower(name) = 'anonymous'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        ghost, 0,
-        "`anonymous` is a value meaning nobody, never a pen"
-    );
-
-    let owner: Option<i64> = conn
-        .query_row("SELECT owner FROM memory WHERE key = 'ghosted'", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    assert_eq!(
-        owner, None,
-        "un-owning restores the question rather than answering it"
-    );
-
-    let dangling: i64 = conn
-        .query_row("SELECT count(*) FROM pen_event WHERE pen_id IS NOT NULL AND pen_id NOT IN (SELECT id FROM pen)", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(dangling, 0);
-}
-
-#[test]
-fn a_v65_store_drops_borrowed_authority_tables_and_borrowed_read_rows() {
-    let (_dir, paths) = temp_store();
-    let conn = db::open(&paths).unwrap();
-    pre_v65(&conn);
-    conn.execute_batch(
-        "DROP TABLE private_read;
-         CREATE TABLE private_read (
-             id     INTEGER PRIMARY KEY AUTOINCREMENT,
-             at     TEXT NOT NULL DEFAULT (datetime('now')),
-             pen    TEXT NOT NULL,
-             key    TEXT,
-             reason TEXT NOT NULL CHECK (reason IN ('subtree', 'search', 'forensic', 'borrowed')),
-             detail TEXT
-         );
-         CREATE INDEX private_read_at ON private_read(at);
-         CREATE INDEX private_read_pen ON private_read(pen, at);
-         INSERT INTO private_read (pen, key, reason) VALUES ('james', 'k1', 'subtree');
-         INSERT INTO private_read (pen, key, reason) VALUES ('james', 'k2', 'borrowed');
-         CREATE TABLE sudoers (
-             id                INTEGER PRIMARY KEY AUTOINCREMENT,
-             powerful          INTEGER NOT NULL REFERENCES pen(id),
-             weak              INTEGER NOT NULL REFERENCES pen(id),
-             max_duration_secs INTEGER NOT NULL CHECK (max_duration_secs > 0 AND max_duration_secs <= 86400),
-             source            TEXT NOT NULL,
-             granted_at        TEXT NOT NULL DEFAULT (datetime('now')),
-             CHECK (powerful <> weak),
-             UNIQUE (powerful, weak)
-         );
-         CREATE TABLE active_sudo (
-             id         INTEGER PRIMARY KEY AUTOINCREMENT,
-             powerful   INTEGER NOT NULL REFERENCES pen(id),
-             weak       INTEGER NOT NULL REFERENCES pen(id),
-             started_at TEXT NOT NULL DEFAULT (datetime('now')),
-             expires_at TEXT NOT NULL,
-             via        INTEGER REFERENCES active_sudo(id),
-             source     TEXT NOT NULL CHECK (source IN ('policy', 'lend')),
-             CHECK (powerful <> weak)
-         );
-         CREATE TABLE pen_external_id (
-             id        INTEGER PRIMARY KEY AUTOINCREMENT,
-             pen_id    INTEGER NOT NULL REFERENCES pen(id) ON DELETE CASCADE,
-             namespace TEXT NOT NULL CHECK (length(trim(namespace)) > 0),
-             name      TEXT NOT NULL CHECK (length(trim(name)) > 0),
-             declared  TEXT NOT NULL DEFAULT (datetime('now')),
-             UNIQUE(namespace, name)
-         );
-         PRAGMA user_version = 65;",
-    )
-    .unwrap();
-    drop(conn);
-
-    let conn = db::open(&paths).expect("reopen and migrate");
-    assert_eq!(db::migrate::version(&conn).unwrap(), db::migrate::latest());
-    for table in ["active_sudo", "sudoers", "pen_external_id"] {
-        assert!(
-            !object_exists(&conn, "table", table),
-            "{table} should be dropped by 0067"
-        );
-    }
-    assert_eq!(
-        count(&conn, "SELECT count(*) FROM private_read"),
-        1,
-        "borrowed read rows are deleted, other audit rows stay"
-    );
-    let reason: String = conn
-        .query_row("SELECT reason FROM private_read", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(reason, "subtree");
-    let err = conn
-        .execute(
-            "INSERT INTO private_read (pen, key, reason) VALUES ('james', 'k3', 'borrowed')",
-            [],
-        )
-        .unwrap_err();
-    assert!(
-        err.to_string().contains("CHECK"),
-        "the rebuilt table refuses borrowed again: {err}"
-    );
 }
 
 #[test]

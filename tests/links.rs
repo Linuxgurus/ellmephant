@@ -3,7 +3,6 @@ mod common;
 use common::temp_store;
 use ellmephant::db;
 use ellmephant::embed::{Embedder, HashEmbedder, VecSpec};
-use ellmephant::store::audience::Reader;
 use ellmephant::store::{self, Memory, links};
 use rusqlite::Connection;
 
@@ -62,11 +61,7 @@ fn rename_rewrites_bodies_and_repoints_edges() {
         .collect::<rusqlite::Result<_>>()
         .unwrap();
     assert_eq!(keys, vec!["renamed", "renamed"]);
-    assert!(
-        links::dangling(&conn, &Reader::everything())
-            .unwrap()
-            .is_empty()
-    );
+    assert!(links::dangling(&conn).unwrap().is_empty());
 }
 
 #[test]
@@ -153,7 +148,7 @@ fn dangling_audit_groups_unresolved_targets() {
         "also links [[ghost]] and [[phantom]]",
     );
 
-    let dangling = links::dangling(&conn, &Reader::everything()).expect("dangling");
+    let dangling = links::dangling(&conn).expect("dangling");
     assert_eq!(dangling.len(), 2, "two unresolved targets: {dangling:?}");
     assert_eq!(dangling[0].to_key, "ghost");
     assert_eq!(
@@ -172,10 +167,7 @@ fn renaming_clears_a_dangling_edge() {
     let _spec = VecSpec::of(&embedder);
 
     seed(&conn, &embedder, "a", "forward [[later]]");
-    assert_eq!(
-        links::dangling(&conn, &Reader::everything()).unwrap().len(),
-        1
-    );
+    assert_eq!(links::dangling(&conn).unwrap().len(), 1);
 
     seed(&conn, &embedder, "stub", "placeholder");
     links::rename(
@@ -184,11 +176,7 @@ fn renaming_clears_a_dangling_edge() {
         &ellmephant::names::Key::new("later").unwrap(),
     )
     .expect("rename");
-    assert!(
-        links::dangling(&conn, &Reader::everything())
-            .unwrap()
-            .is_empty()
-    );
+    assert!(links::dangling(&conn).unwrap().is_empty());
 }
 
 #[test]
@@ -234,9 +222,7 @@ fn merge_into_repoints_every_reference_and_deletes_the_source() {
         assert!(!body.contains("[[old]]"), "{key}: {body}");
     }
     assert!(
-        links::dangling(&conn, &Reader::everything())
-            .unwrap()
-            .is_empty(),
+        links::dangling(&conn).unwrap().is_empty(),
         "nothing left dangling"
     );
     let to: Vec<String> = conn
@@ -389,11 +375,7 @@ fn merge_rewrites_prose_but_not_a_token_inside_a_code_span() {
         .collect::<rusqlite::Result<_>>()
         .unwrap();
     assert_eq!(to, vec!["new"], "the link table follows only the edge");
-    assert!(
-        links::dangling(&conn, &Reader::everything())
-            .unwrap()
-            .is_empty()
-    );
+    assert!(links::dangling(&conn).unwrap().is_empty());
 }
 
 #[test]
@@ -416,11 +398,7 @@ fn merge_into_drops_the_self_link_the_rewrite_would_create() {
         .query_row("SELECT count(*) FROM memory_link", [], |r| r.get(0))
         .unwrap();
     assert_eq!(edges, 0, "a self-link carries no navigation value");
-    assert!(
-        links::dangling(&conn, &Reader::everything())
-            .unwrap()
-            .is_empty()
-    );
+    assert!(links::dangling(&conn).unwrap().is_empty());
 }
 
 #[test]
@@ -485,9 +463,7 @@ fn merge_integrates_what_the_survivor_lacks_and_is_no_paste_gate() {
         "the weaker memory is gone"
     );
     assert!(
-        links::dangling(&conn, &Reader::everything())
-            .unwrap()
-            .is_empty(),
+        links::dangling(&conn).unwrap().is_empty(),
         "nothing left dangling"
     );
 }
@@ -553,7 +529,7 @@ fn the_dangling_finder_names_every_edge_not_every_target() {
         "and at [[kept]] — one edge that resolves",
     );
 
-    let edges = links::dangling_edges(&conn, &Reader::everything()).expect("finder");
+    let edges = links::dangling_edges(&conn).expect("finder");
     assert_eq!(edges.len(), 2, "one row per REFERRER: {edges:?}");
     assert_eq!(
         links::dangling_targets(&edges),
@@ -562,9 +538,7 @@ fn the_dangling_finder_names_every_edge_not_every_target() {
     );
     assert_eq!(
         links::dangling_targets(&edges) as i64,
-        store::stats::compute(&conn, &Reader::everything())
-            .expect("stats")
-            .dangling,
+        store::stats::compute(&conn).expect("stats").dangling,
         "the finder and the count cannot disagree"
     );
     let referrers: Vec<&str> = edges.iter().map(|e| e.from_key.as_str()).collect();
@@ -577,15 +551,11 @@ fn the_dangling_finder_names_every_edge_not_every_target() {
         "the missing memory, written at last",
     );
     assert!(
-        links::dangling_edges(&conn, &Reader::everything())
-            .expect("finder")
-            .is_empty(),
+        links::dangling_edges(&conn).expect("finder").is_empty(),
         "no edges left"
     );
     assert_eq!(
-        store::stats::compute(&conn, &Reader::everything())
-            .expect("stats")
-            .dangling,
+        store::stats::compute(&conn).expect("stats").dangling,
         0,
         "and the count agrees"
     );
@@ -606,9 +576,7 @@ fn reparse_makes_the_graph_agree_with_the_bodies() {
         "a note that points at [[target]]",
     );
     assert!(
-        links::dangling(&conn, &Reader::everything())
-            .expect("dangling")
-            .is_empty(),
+        links::dangling(&conn).expect("dangling").is_empty(),
         "a live target dangles nothing"
     );
 
@@ -620,9 +588,7 @@ fn reparse_makes_the_graph_agree_with_the_bodies() {
         "the surviving memory is re-parsed (the target is gone)"
     );
     assert_eq!(
-        links::dangling(&conn, &Reader::everything())
-            .expect("dangling")
-            .len(),
+        links::dangling(&conn).expect("dangling").len(),
         1,
         "the body still points at a deleted key"
     );
@@ -633,18 +599,14 @@ fn reparse_makes_the_graph_agree_with_the_bodies() {
     )
     .expect("textual rewrite");
     assert_eq!(
-        links::dangling(&conn, &Reader::everything())
-            .expect("dangling")
-            .len(),
+        links::dangling(&conn).expect("dangling").len(),
         1,
         "the stale edge survives a body rewrite that did not re-derive"
     );
 
     links::reparse(&conn).expect("reparse");
     assert!(
-        links::dangling(&conn, &Reader::everything())
-            .expect("dangling")
-            .is_empty(),
+        links::dangling(&conn).expect("dangling").is_empty(),
         "after a reparse the graph reflects the bodies, and nothing dangles"
     );
     let edges: i64 = conn
@@ -653,9 +615,5 @@ fn reparse_makes_the_graph_agree_with_the_bodies() {
     assert_eq!(edges, 0, "the only edge went with the token");
 
     links::reparse(&conn).expect("reparse again");
-    assert!(
-        links::dangling(&conn, &Reader::everything())
-            .expect("dangling")
-            .is_empty()
-    );
+    assert!(links::dangling(&conn).expect("dangling").is_empty());
 }

@@ -1,7 +1,6 @@
 use ellmephant::config::Paths;
 use ellmephant::db;
-use ellmephant::names::{Audience, Key, Pen};
-use ellmephant::store::audience::Reader;
+use ellmephant::names::{Key, Pen};
 use ellmephant::store::consolidator;
 use ellmephant::store::short_term::{self, NO_SUCH_TARGET};
 use ellmephant::store::{self, Memory, Patch};
@@ -41,10 +40,6 @@ fn pen(name: &str) -> Pen {
     Pen::new(name).expect("pen")
 }
 
-fn reader(conn: &Connection, name: &str) -> Reader {
-    Reader::pen(&pen(name)).in_tree(conn)
-}
-
 fn add_memory(conn: &Connection, key: &str, title: &str, body: &str, owner: &str, audience: &str) {
     add_memory_tags(conn, key, title, body, owner, audience, &[]);
 }
@@ -55,7 +50,7 @@ fn add_memory_tags(
     title: &str,
     body: &str,
     owner: &str,
-    audience: &str,
+    _audience: &str,
     tags: &[&str],
 ) {
     store::add(
@@ -66,8 +61,6 @@ fn add_memory_tags(
             body: body.to_string(),
             tags: tags.iter().map(ToString::to_string).collect(),
             asserted_by: Some(pen(owner)),
-            owner: Some(pen(owner)),
-            audience: Audience::new(audience).expect("audience"),
             ..Default::default()
         },
     )
@@ -193,33 +186,6 @@ fn forget_free_text_with_multiple_matches_refuses_naming_candidates() {
     assert!(text.contains("beta-capybara"), "{text}");
     assert_eq!(count(&conn, "short_term"), 0);
     assert_eq!(count(&conn, "short_term_discard"), 0);
-}
-
-#[test]
-fn forget_refuses_authority_for_another_pens_owned_and_private_rows() {
-    let (_dir, conn) = store();
-    add_memory(
-        &conn,
-        "stet-public",
-        "Stet public",
-        "public row",
-        "stet",
-        "public",
-    );
-    add_memory(
-        &conn,
-        "stet-private",
-        "Stet private",
-        "private row",
-        "stet",
-        "pen:stet",
-    );
-
-    let err = short_term::forget(&conn, "stet-public", &pen("cline")).expect_err("owned");
-    assert!(format!("{err}").contains("forbidden"), "{err}");
-    let err = short_term::forget(&conn, "stet-private", &pen("cline")).expect_err("private");
-    assert!(format!("{err}").contains("forbidden"), "{err}");
-    assert_eq!(count(&conn, "short_term"), 0);
 }
 
 #[test]
@@ -390,8 +356,7 @@ fn forget_rows_are_excluded_from_claim_and_group_pull() {
             .expect("claim")
             .is_none()
     );
-    let out = consolidator::group_pull(&conn, None, &reader(&conn, "stet"), &pen("stet"), 8, None)
-        .expect("group pull");
+    let out = consolidator::group_pull(&conn, None, &pen("stet"), 8, None).expect("group pull");
     assert!(out.group_id.is_none());
     assert!(out.items.is_empty());
     let (status, group_id): (String, Option<String>) = conn
@@ -416,8 +381,7 @@ fn forget_rows_are_excluded_from_claim_and_group_pull() {
         [remember_id],
     )
     .expect("age remember");
-    let out = consolidator::group_pull(&conn, None, &reader(&conn, "stet"), &pen("stet"), 8, None)
-        .expect("group pull");
+    let out = consolidator::group_pull(&conn, None, &pen("stet"), 8, None).expect("group pull");
     let ids: Vec<i64> = out.items.iter().map(|item| item.id).collect();
     assert_eq!(ids, vec![remember_id]);
     assert!(!ids.contains(&forget.id));

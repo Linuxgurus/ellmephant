@@ -2,14 +2,13 @@ use super::*;
 
 pub async fn config_get(
     server: Server,
-    caller: crate::identity::Caller,
+    _caller: crate::identity::Caller,
     Path(key): Path<String>,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
-    let reader = reader_from(&caller);
     let json = Params::parse(raw.as_deref()).json();
     match server
-        .with_read("config_get", reader, move |s| s.config_get(&key))
+        .with_read("config_get", move |s| s.config_get(&key))
         .await
     {
         Ok(item) => {
@@ -24,17 +23,14 @@ pub async fn config_get(
 
 pub async fn config_list(
     server: Server,
-    caller: crate::identity::Caller,
+    _caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
-    let reader = reader_from(&caller);
     let params = Params::parse(raw.as_deref());
     let json = params.json();
     let prefix = params.maybe("prefix").map(ToString::to_string);
     match server
-        .with_read("config_list", reader, move |s| {
-            s.config_list(prefix.as_deref())
-        })
+        .with_read("config_list", move |s| s.config_list(prefix.as_deref()))
         .await
     {
         Ok(items) => {
@@ -57,7 +53,7 @@ pub async fn config_set(
 ) -> ApiResult<Response> {
     let json = Params::parse(raw.as_deref()).json();
     let scope = authorize(&state, &headers, json)?;
-    let who = proven_pen(&caller, json)?;
+    let _who = proven_pen(&caller, json)?;
     let doc = match json_body(&headers, body).await {
         Ok(Some(v)) => v,
         Ok(None) => return Err(ApiError::bad(json, "a JSON body is required")),
@@ -74,7 +70,7 @@ pub async fn config_set(
     let log_key = key.clone();
     match server
         .with_store("config_set", move |s| {
-            s.config_set(&who, &key, &value, source.as_deref())
+            s.config_set(&key, &value, source.as_deref())
         })
         .await
     {
@@ -98,10 +94,10 @@ pub async fn config_unset(
 ) -> ApiResult<Response> {
     let json = Params::parse(raw.as_deref()).json();
     let scope = authorize(&state, &headers, json)?;
-    let who = proven_pen(&caller, json)?;
+    let _who = proven_pen(&caller, json)?;
     let log_key = key.clone();
     match server
-        .with_store("config_unset", move |s| s.config_unset(&who, &key))
+        .with_store("config_unset", move |s| s.config_unset(&key))
         .await
     {
         Ok(removed) => {
@@ -147,7 +143,7 @@ pub async fn config_define(
 ) -> ApiResult<Response> {
     let json = Params::parse(raw.as_deref()).json();
     let scope = authorize(&state, &headers, json)?;
-    let who = proven_pen(&caller, json)?;
+    let _who = proven_pen(&caller, json)?;
     let doc = match json_body(&headers, body).await {
         Ok(Some(v)) => v,
         Ok(None) => return Err(ApiError::bad(json, "a JSON body is required")),
@@ -155,15 +151,11 @@ pub async fn config_define(
     };
     let key = body_str(&doc, "key", json)?;
     let value = body_str(&doc, "value", json)?;
-    let set_audience = crate::names::Audience::new(&body_str(&doc, "set_audience", json)?)
-        .map_err(|e| ApiError::bad(json, e.to_string()))?;
-    let read_audience = crate::names::Audience::new(&body_str(&doc, "read_audience", json)?)
-        .map_err(|e| ApiError::bad(json, e.to_string()))?;
     let source = body_str(&doc, "source", json)?;
     let log_key = key.clone();
     match server
         .with_store("config_define", move |s| {
-            s.config_define(&who, &key, &value, &set_audience, &read_audience, &source)
+            s.config_define(&key, &value, &source)
         })
         .await
     {

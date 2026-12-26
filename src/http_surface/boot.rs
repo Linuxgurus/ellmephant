@@ -2,7 +2,7 @@ use super::*;
 use crate::store::project_memory::{self, ProjectDoc};
 
 impl BootView {
-    fn read(paths: &Paths, reader: &crate::store::audience::Reader) -> Self {
+    fn read(paths: &Paths, caller: crate::identity::Caller) -> Self {
         let conn = match db::open_read_only(paths) {
             Ok(conn) => conn,
             Err(err) => {
@@ -12,7 +12,7 @@ impl BootView {
                 };
             }
         };
-        match Self::fill(&conn, reader) {
+        match Self::fill(&conn, caller) {
             Ok(view) => view,
             Err(err) => BootView {
                 unreadable: Some(err.to_string()),
@@ -23,10 +23,10 @@ impl BootView {
 
     fn fill(
         conn: &rusqlite::Connection,
-        reader: &crate::store::audience::Reader,
+        caller: crate::identity::Caller,
     ) -> crate::error::Result<Self> {
-        let pen = reader.pen_name();
-        let note = boot_candidates(pen)
+        let pen = caller.proven().map(|pen| pen.as_str().to_ascii_lowercase());
+        let note = boot_candidates(pen.as_deref())
             .into_iter()
             .find_map(|key| {
                 conn.query_row(
@@ -38,17 +38,17 @@ impl BootView {
                 .transpose()
             })
             .transpose()?;
-        let tag = boot_tag(pen).unwrap_or_default();
-        let self_set = match boot_tag(pen) {
-            Some(tag) => tags::keys_with(conn, &tag, reader)?,
+        let tag = boot_tag(pen.as_deref()).unwrap_or_default();
+        let self_set = match boot_tag(pen.as_deref()) {
+            Some(tag) => tags::keys_with(conn, &tag)?,
             None => Vec::new(),
         };
         Ok(BootView {
             note,
             tag,
             self_set,
-            projects: project_memory::list_open(conn, reader)?,
-            state: Some(state_line(conn, reader)?),
+            projects: project_memory::list_open(conn)?,
+            state: Some(state_line(conn)?),
             unreadable: None,
         })
     }
@@ -92,12 +92,9 @@ pub(super) struct BootView {
     unreadable: Option<String>,
 }
 
-pub(super) fn state_line(
-    conn: &rusqlite::Connection,
-    reader: &crate::store::audience::Reader,
-) -> crate::error::Result<String> {
+pub(super) fn state_line(conn: &rusqlite::Connection) -> crate::error::Result<String> {
     let memories: i64 = conn.query_row("SELECT count(*) FROM memory", [], |r| r.get(0))?;
-    let projects = project_memory::count(conn, reader)?;
+    let projects = project_memory::count(conn)?;
     let schema = db::migrate::version(conn)?;
     let latest = db::migrate::latest();
     let queue = encode::counts(conn)?;
@@ -138,13 +135,12 @@ pub async fn bootstrap(
     RawQuery(raw): RawQuery,
     caller: crate::identity::Caller,
 ) -> ApiResult<Response> {
-    let reader = reader_from(&caller);
     let params = Params::parse(raw.as_deref());
     let json = params.json();
     let with_tools = params.flag("tools");
     let view = tokio::task::spawn_blocking({
         let paths = state.paths.clone();
-        move || BootView::read(&paths, &reader)
+        move || BootView::read(&paths, caller)
     })
     .await
     .unwrap_or_default();
@@ -242,7 +238,7 @@ fn open_work_section(view: &BootView) -> String {
 const STYLE_SECTION: &str = "\n## 4. STYLE — how to work here (the full standing text rides ?tools=true)\n\
      \x20 smart-caveman: big words in, small words out. Upvote any memory that shaped your task.\n\
      \x20 A project is an ordinary memory carrying `project` plus `status:<todo|active|paused|done|aborted>`.\n\
-     \x20 Its body is `## Goal`, `## State`, `## Fields` with `owner:`, `start_date:`, `end_date:` lines.\n\
+     \x20 Its body is `## Goal`, `## State`, `## Fields` with `start_date:` and `end_date:` lines.\n\
      \x20 Members carry `prj:<key>`; links are ordinary `[[key]]` memory links, and the tool descriptions are the spec.\n";
 
 fn tools_section(tools: Option<&[BootTool]>) -> String {

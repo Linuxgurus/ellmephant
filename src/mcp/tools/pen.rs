@@ -1,4 +1,4 @@
-use crate::mcp::context::{caller_of, pen_name, proof_of, reader_of};
+use crate::mcp::context::{caller_of, pen_name, proof_of};
 use crate::mcp::*;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{tool, tool_router};
@@ -65,9 +65,8 @@ impl MemoryServer {
         });
         let pen = p.pen;
         let lookup = crate::names::Pen::new(&pen).map_err(|e| e.to_string())?;
-        let reader = reader_of(&ctx, self.declared.as_deref(), &self.paths);
         let facts = self
-            .with_read("whois", reader, move |s| s.whois(&viewer, &lookup))
+            .with_read("whois", move |s| s.whois(&viewer, &lookup))
             .await?;
         Ok(json_ok(
             serde_json::to_value(&facts).map_err(|e| e.to_string())?,

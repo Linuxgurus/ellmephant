@@ -6,9 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::index;
 use crate::names::Pen;
-use crate::store::audience::Reader;
 use crate::store::clock;
-use crate::store::consolidator::audience_visible;
 
 pub const MAX_ABOUT_CHARS: usize = 200;
 pub const MAX_INFORMATION_CHARS: usize = 250;
@@ -170,8 +168,8 @@ pub fn learn(
     let affects_json = encode_list(&clean_affects);
     conn.execute(
         "INSERT INTO short_term \
-           (information, about, facts, tags, affects, pen, kind, audience, expiration, status) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'remember', 'public', ?7, 'pending')",
+           (information, about, facts, tags, affects, pen, kind, expiration, status) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'remember', ?7, 'pending')",
         params![
             information,
             about,
@@ -189,29 +187,23 @@ pub fn learn(
     Ok(id)
 }
 
-fn record_relearning(conn: &Connection, information: &str, pen: &Pen) -> Result<usize> {
+fn record_relearning(conn: &Connection, information: &str, _pen: &Pen) -> Result<usize> {
     let Some(expr) = index::fts::match_all_expr(information) else {
         return Ok(0);
     };
     let now = clock::now(conn)?;
-    let reader = Reader::pen(pen).in_tree(conn);
-    let candidates: Vec<(i64, String, Option<String>)> = {
+    let ids: Vec<i64> = {
         let mut stmt = conn.prepare(
-            "SELECT id, pen, audience FROM short_term_discard
+            "SELECT id FROM short_term_discard
               WHERE kind = 'remember'
                 AND id IN (
                     SELECT rowid FROM short_term_discard_fts
                      WHERE short_term_discard_fts MATCH ?1
               )",
         )?;
-        let rows = stmt.query_map(params![expr], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let rows = stmt.query_map(params![expr], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    let ids: Vec<i64> = candidates
-        .into_iter()
-        .filter(|(_, author, audience)| audience_visible(&reader, author, audience.as_deref()))
-        .map(|(id, _, _)| id)
-        .collect();
     if ids.is_empty() {
         return Ok(0);
     }
@@ -321,7 +313,6 @@ struct DiscardRow {
     tags: String,
     pen: String,
     kind: String,
-    audience: Option<String>,
     reason: String,
     discarded_at: String,
     relearn_count: i64,
@@ -360,12 +351,7 @@ fn age_seconds(conn: &Connection, now: &str, created: &str) -> Result<i64> {
     Ok(age.unwrap_or(0).max(0))
 }
 
-pub fn report(
-    conn: &Connection,
-    reader: &Reader,
-    days: i64,
-    sample_limit: usize,
-) -> Result<Report> {
+pub fn report(conn: &Connection, days: i64, sample_limit: usize) -> Result<Report> {
     let days = days.clamp(1, MAX_REPORT_DAYS);
     let sample_limit = sample_limit.clamp(1, MAX_SAMPLE_LIMIT);
     let until = clock::now(conn)?;
@@ -377,7 +363,7 @@ pub fn report(
 
     let discard_rows: Vec<DiscardRow> = {
         let mut stmt = conn.prepare(
-            "SELECT id, information, about, facts, tags, pen, kind, audience, reason,
+            "SELECT id, information, about, facts, tags, pen, kind, reason,
                     discarded_at, relearn_count, last_relearned_at, receipt
                FROM short_term_discard
               WHERE discarded_at >= ?1 AND discarded_at <= ?2
@@ -394,12 +380,11 @@ pub fn report(
                 information,
                 pen: r.get(5)?,
                 kind: r.get(6)?,
-                audience: r.get(7)?,
-                reason: r.get(8)?,
-                discarded_at: r.get(9)?,
-                relearn_count: r.get(10)?,
-                last_relearned_at: r.get(11)?,
-                receipt: r.get(12)?,
+                reason: r.get(7)?,
+                discarded_at: r.get(8)?,
+                relearn_count: r.get(9)?,
+                last_relearned_at: r.get(10)?,
+                receipt: r.get(11)?,
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
@@ -408,9 +393,6 @@ pub fn report(
     let mut by_reason = BTreeMap::new();
     let mut sample = Vec::new();
     for row in discard_rows {
-        if !audience_visible(reader, &row.pen, row.audience.as_deref()) {
-            continue;
-        }
         discard_count += 1;
         *by_reason.entry(row.reason.clone()).or_insert(0) += 1;
         if sample.len() < sample_limit {
@@ -432,50 +414,39 @@ pub fn report(
         }
     }
 
-    let relearn_rows: Vec<(i64, String, Option<String>)> = {
+    let relearn_rows: Vec<i64> = {
         let mut stmt = conn.prepare(
-            "SELECT e.discard_id, d.pen, d.audience
+            "SELECT e.discard_id
                FROM short_term_relearn e
                JOIN short_term_discard d ON d.id = e.discard_id
               WHERE e.at >= ?1 AND e.at <= ?2",
         )?;
-        let rows = stmt.query_map(params![since, until], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?;
+        let rows = stmt.query_map(params![since, until], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
     let mut total_relearned = 0i64;
     let mut relearned_ids = HashSet::new();
-    for (id, author, audience) in relearn_rows {
-        if !audience_visible(reader, &author, audience.as_deref()) {
-            continue;
-        }
+    for id in relearn_rows {
         total_relearned += 1;
         relearned_ids.insert(id);
     }
     let relearned_rows = relearned_ids.len() as i64;
 
-    let accepted_in_queue: Vec<(String, Option<String>)> = {
-        let mut stmt = conn.prepare(
-            "SELECT pen, audience FROM short_term
+    let accepted_count: i64 = {
+        let a: i64 = conn.query_row(
+            "SELECT count(*) FROM short_term \
               WHERE kind = 'remember' AND created >= ?1 AND created <= ?2",
+            params![since, until],
+            |r| r.get(0),
         )?;
-        let rows = stmt.query_map(params![since, until], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    let accepted_discarded: Vec<(String, Option<String>)> = {
-        let mut stmt = conn.prepare(
-            "SELECT pen, audience FROM short_term_discard
+        let b: i64 = conn.query_row(
+            "SELECT count(*) FROM short_term_discard \
               WHERE kind = 'remember' AND created >= ?1 AND created <= ?2",
+            params![since, until],
+            |r| r.get(0),
         )?;
-        let rows = stmt.query_map(params![since, until], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
+        a + b
     };
-    let accepted_count = accepted_in_queue
-        .into_iter()
-        .chain(accepted_discarded)
-        .filter(|(pen, audience)| audience_visible(reader, pen, audience.as_deref()))
-        .count() as i64;
 
     let refusal_rows: Vec<(i64, String, String, String, i64, String, String)> = {
         let mut stmt = conn.prepare(
@@ -503,9 +474,6 @@ pub fn report(
     let mut by_size_bucket: BTreeMap<String, i64> =
         SIZE_BUCKETS.iter().map(|b| ((*b).to_string(), 0)).collect();
     for (id, pen, about, facts, size_chars, reason, at) in refusal_rows {
-        if !audience_visible(reader, &pen, None) {
-            continue;
-        }
         refusal_count += 1;
         if size_chars > MAX_INFORMATION_CHARS as i64 {
             over_cap_count += 1;
@@ -529,25 +497,21 @@ pub fn report(
     let rate = (attempts > 0).then(|| refusal_count as f64 / attempts as f64);
     let over_cap_rate = (attempts > 0).then(|| over_cap_count as f64 / attempts as f64);
 
-    let latency_rows: Vec<(String, Option<String>, Option<i64>)> = {
+    let latency_rows: Vec<Option<i64>> = {
         let mut stmt = conn.prepare(
-            "SELECT pen, audience,
-                    CAST(strftime('%s', resolved_at) - strftime('%s', created) AS INTEGER)
+            "SELECT CAST(strftime('%s', resolved_at) - strftime('%s', created) AS INTEGER)
                FROM short_term
               WHERE kind = 'remember'
                 AND status = 'filed'
                 AND resolved_at IS NOT NULL
                 AND resolved_at >= ?1 AND resolved_at <= ?2",
         )?;
-        let rows = stmt.query_map(params![since, until], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?;
+        let rows = stmt.query_map(params![since, until], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
     let mut latencies: Vec<i64> = latency_rows
         .into_iter()
-        .filter(|(pen, audience, _)| audience_visible(reader, pen, audience.as_deref()))
-        .filter_map(|(_, _, secs)| secs)
+        .flatten()
         .map(|s| s.max(0))
         .collect();
     latencies.sort_unstable();
@@ -555,23 +519,19 @@ pub fn report(
     let p50_seconds = percentile(&latencies, 0.5);
     let p90_seconds = percentile(&latencies, 0.9);
 
-    let pending_rows: Vec<(String, Option<String>, String)> = {
+    let pending_rows: Vec<String> = {
         let mut stmt = conn.prepare(
-            "SELECT pen, audience, created FROM short_term
+            "SELECT created FROM short_term
               WHERE kind = 'remember'
                 AND status = 'pending'
                 AND (expiration IS NULL OR expiration > ?1)",
         )?;
-        let rows = stmt.query_map(params![until], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let rows = stmt.query_map(params![until], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    let mut pending = 0i64;
+    let pending = pending_rows.len() as i64;
     let mut oldest_created: Option<String> = None;
-    for (pen, audience, created) in pending_rows {
-        if !audience_visible(reader, &pen, audience.as_deref()) {
-            continue;
-        }
-        pending += 1;
+    for created in pending_rows {
         if oldest_created
             .as_deref()
             .is_none_or(|oldest| created.as_str() < oldest)
@@ -584,39 +544,28 @@ pub fn report(
         None => None,
     };
 
-    let grouped_rows: Vec<(String, Option<String>, Option<String>)> = {
+    let grouped_rows: Vec<Option<String>> = {
         let mut stmt = conn.prepare(
-            "SELECT pen, audience, group_id FROM short_term
+            "SELECT group_id FROM short_term
               WHERE kind = 'remember'
                 AND status = 'grouped'
                 AND (expiration IS NULL OR expiration > ?1)",
         )?;
-        let rows = stmt.query_map(params![until], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let rows = stmt.query_map(params![until], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    let mut grouped = 0i64;
+    let grouped = grouped_rows.len() as i64;
     let mut group_sizes: HashMap<String, i64> = HashMap::new();
-    for (pen, audience, group_id) in grouped_rows {
-        if !audience_visible(reader, &pen, audience.as_deref()) {
-            continue;
-        }
-        grouped += 1;
-        if let Some(group_id) = group_id {
-            *group_sizes.entry(group_id).or_insert(0) += 1;
-        }
+    for group_id in grouped_rows.into_iter().flatten() {
+        *group_sizes.entry(group_id).or_insert(0) += 1;
     }
     let groups_of_one = group_sizes.values().filter(|&&n| n == 1).count() as i64;
 
-    let discarded_rows: Vec<(String, Option<String>)> = {
-        let mut stmt =
-            conn.prepare("SELECT pen, audience FROM short_term_discard WHERE kind = 'remember'")?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    let discarded = discarded_rows
-        .into_iter()
-        .filter(|(pen, audience)| audience_visible(reader, pen, audience.as_deref()))
-        .count() as i64;
+    let discarded: i64 = conn.query_row(
+        "SELECT count(*) FROM short_term_discard WHERE kind = 'remember'",
+        [],
+        |r| r.get(0),
+    )?;
 
     Ok(Report {
         window: ReportWindow { days, since, until },
@@ -673,15 +622,10 @@ fn exact_live_key(conn: &Connection, information: &str) -> Result<Option<String>
     Ok(clock::live(mem.keep_until.as_deref(), &now).then(|| mem.key.to_string()))
 }
 
-fn lexical_targets(conn: &Connection, information: &str, pen: &Pen) -> Result<Vec<String>> {
-    let reader = Reader::pen(pen).in_tree(conn);
-    let visible = reader.visible_ids(conn)?;
+fn lexical_targets(conn: &Connection, information: &str) -> Result<Vec<String>> {
     let hits = crate::index::fts::search(conn, information, 200)?;
     let mut keys = BTreeSet::new();
     for hit in hits {
-        if visible.as_ref().is_some_and(|set| !set.contains(&hit.id)) {
-            continue;
-        }
         if let Some(mem) = crate::store::get_by_id(conn, hit.id)? {
             keys.insert(mem.key.to_string());
         }
@@ -689,12 +633,12 @@ fn lexical_targets(conn: &Connection, information: &str, pen: &Pen) -> Result<Ve
     Ok(keys.into_iter().collect())
 }
 
-fn resolve_target(conn: &Connection, information: &str, pen: &Pen) -> Result<Option<String>> {
+fn resolve_target(conn: &Connection, information: &str) -> Result<Option<String>> {
     let trimmed = information.trim();
     if let Some(key) = exact_live_key(conn, trimmed)? {
         return Ok(Some(key));
     }
-    let targets = lexical_targets(conn, trimmed, pen)?;
+    let targets = lexical_targets(conn, trimmed)?;
     match targets.len() {
         0 => Ok(None),
         1 => Ok(targets.into_iter().next()),
@@ -726,7 +670,7 @@ pub fn forget(conn: &Connection, information: &str, pen: &Pen) -> Result<ForgetQ
             "information is required: forget takes a memory key or words naming one".into(),
         ));
     }
-    let Some(target_key) = resolve_target(conn, information, pen)? else {
+    let Some(target_key) = resolve_target(conn, information)? else {
         let now = clock::now(conn)?;
         let id = record_discard(conn, information, pen, NO_SUCH_TARGET, &now)?;
         return Ok(ForgetQueued {

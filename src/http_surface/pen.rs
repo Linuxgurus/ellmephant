@@ -196,9 +196,7 @@ pub async fn whois(
     };
     let pen = crate::names::Pen::new(&pen).map_err(|e| ApiError::bad(json, e.to_string()))?;
     match server
-        .with_read("whois", reader_from(&caller), move |s| {
-            s.whois(&viewer, &pen)
-        })
+        .with_read("whois", move |s| s.whois(&viewer, &pen))
         .await
     {
         Ok(facts) => present(
@@ -213,7 +211,7 @@ pub async fn whois(
                 },
                 |facts| {
                     format!(
-                        "{}\n  {:<10}{}\n  {:<10}{}\n  {:<10}{}\n  {:<10}{}\n  {:<10}{} row(s)\n  {:<10}{}\n",
+                        "{}\n  {:<10}{}\n  {:<10}{}\n  {:<10}{}\n  {:<10}{}\n  {:<10}{}\n",
                         facts.name,
                         "kind",
                         facts.kind,
@@ -227,8 +225,6 @@ pub async fn whois(
                             .as_deref()
                             .map(|c| format!("retired {c}"))
                             .unwrap_or_else(|| "live".to_string()),
-                        "owns",
-                        facts.owns,
                         "relation",
                         facts.relation.as_deref().unwrap_or("(no common root)"),
                     )
@@ -388,15 +384,12 @@ pub async fn whoami(caller: crate::identity::Caller) -> ApiResult<Response> {
 
 pub async fn memory_health(
     server: Server,
-    caller: crate::identity::Caller,
+    _caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
     let params = Params::parse(raw.as_deref());
     let json = params.json();
-    match server
-        .with_read("memory_health", reader_from(&caller), |s| s.health())
-        .await
-    {
+    match server.with_read("memory_health", |s| s.health()).await {
         Ok(health) => present(StatusCode::OK, json, &viewed(&health, health_text)),
         Err(e) => Err(ApiError::store(json, e)),
     }
@@ -404,15 +397,14 @@ pub async fn memory_health(
 
 pub async fn stats(
     server: Server,
-    caller: crate::identity::Caller,
+    _caller: crate::identity::Caller,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
-    let reader = reader_from(&caller);
     let params = Params::parse(raw.as_deref());
     let json = params.json();
     let with_tags = params.flag("tags");
     match server
-        .with_read("memory_stats", reader, move |s| s.stats(with_tags))
+        .with_read("memory_stats", move |s| s.stats(with_tags))
         .await
     {
         Ok(stats) => present(StatusCode::OK, json, &viewed(&stats, stats_text)),

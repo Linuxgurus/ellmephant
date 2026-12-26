@@ -1,6 +1,6 @@
 //! `keep_until`: the sweep reclaims what the read filter already hides.
 //!
-//! The promise is the filter in `audience` (`LIVE`). This module only reclaims
+//! The promise is the filter in `store::scope` (`LIVE`). This module only reclaims
 //! space, on a timer and from `ellmephant expire`. One transaction per row:
 //! erase every version, delete the row (the FTS trigger follows), purge the
 //! vector — never `index::vec::delete`, which writes the tombstone a forgotten

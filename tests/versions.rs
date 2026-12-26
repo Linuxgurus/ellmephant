@@ -289,7 +289,7 @@ fn retention_refuses_to_drop_keep_zero_or_the_last_state() -> Result<()> {
 }
 
 #[test]
-fn retention_applies_row_ownership_while_orphans_remain_prunable() -> Result<()> {
+fn retention_prunes_live_and_orphan_rows_to_the_window() -> Result<()> {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");
     let embedder = HashEmbedder::new(DIM);
@@ -316,29 +316,21 @@ fn retention_applies_row_ownership_while_orphans_remain_prunable() -> Result<()>
 
     let cline = Pen::new("cline").unwrap();
     let report = store::version::erase_older_than(&conn, 1, Some(&cline))?;
-    assert_eq!(report.keys_pruned, 1, "only the orphan row is pruned");
-    assert_eq!(report.refused.len(), 1);
-    assert_eq!(report.refused[0].key, "owned");
-    assert_eq!(report.refused[0].owner.as_deref(), Some("stet"));
+    assert_eq!(
+        report.keys_pruned, 2,
+        "both live and orphan rows are pruned"
+    );
+    assert!(report.refused.is_empty());
     assert_eq!(
         store::version::history(&conn, ellmephant::store::links::Kind::Memory, "owned")?.len(),
-        3,
-        "the refused live row keeps every version"
+        1,
+        "the live row keeps its newest state"
     );
     assert_eq!(
         store::version::history(&conn, ellmephant::store::links::Kind::Memory, "orphan")?.len(),
         1,
         "an orphan keeps its newest state"
     );
-
-    let stet = Pen::new("stet").unwrap();
-    let report = store::version::erase_older_than(&conn, 1, Some(&stet))?;
-    assert_eq!(report.keys_pruned, 1);
-    assert_eq!(report.versions_erased, 2);
-    assert!(report.refused.is_empty());
-    let hist = store::version::history(&conn, ellmephant::store::links::Kind::Memory, "owned")?;
-    assert_eq!(hist.len(), 1);
-    assert_eq!(hist[0].n, 3, "newest version of the live row is kept");
     Ok(())
 }
 
@@ -489,12 +481,12 @@ fn the_policy_sweep_keeps_the_newest_window_and_cleans_history_fts() -> Result<(
     assert_eq!(fts_after, 4, "history_fts follows memory_version exactly");
     assert!(fts_bytes_after > 0);
 
-    let stats = store::stats::compute(&conn, &store::audience::Reader::everything())?;
+    let stats = store::stats::compute(&conn)?;
     assert_eq!(stats.versions, 2, "live key retains its policy window");
     assert!(stats.version_bytes > 0);
     assert_eq!(stats.version_fts_rows, 4);
     assert_eq!(stats.version_fts_bytes, fts_bytes_after);
-    let health = store::health::compute_seen(&conn, &store::audience::Reader::everything())?;
+    let health = store::health::compute(&conn)?;
     assert_eq!(health.versions, 2);
     assert_eq!(health.version_bytes, stats.version_bytes);
     Ok(())

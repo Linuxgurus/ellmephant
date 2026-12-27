@@ -418,6 +418,61 @@ fn receipt_writes_the_filed_rows_subject_id_onto_every_queue_row() {
 }
 
 #[test]
+fn receipt_keeps_a_learn_time_subject_id_instead_of_overwriting_it() {
+    let (_dir, conn) = store();
+    let embedder = HashEmbedder::new(64);
+    add_memory(&conn, &embedder, "jane-row", "Jane", "jane", "public");
+    add_memory(&conn, &embedder, "other-row", "Other", "other", "public");
+    conn.execute("INSERT INTO subject (key) VALUES ('jane-doe')", [])
+        .unwrap();
+    let jane_id: i64 = conn
+        .query_row("SELECT id FROM subject WHERE key = 'jane-doe'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let other_id: i64 = conn
+        .query_row(
+            "SELECT subject_id FROM memory WHERE key = 'other-row'",
+            [],
+            |r| r.get::<_, Option<i64>>(0),
+        )
+        .unwrap()
+        .expect("other-row minted a subject");
+    assert_ne!(jane_id, other_id);
+    let id = enqueue(&conn, "jane fact filed elsewhere", "stet", None);
+    conn.execute(
+        "UPDATE short_term SET subject_key = 'jane-doe', subject_id = ?1 WHERE id = ?2",
+        rusqlite::params![jane_id, id],
+    )
+    .unwrap();
+    consolidator::claim(&conn, &pen("stet")).expect("claim");
+    consolidator::receipt(
+        &conn,
+        &pen("stet"),
+        &ReceiptInput {
+            id,
+            outcome: "create",
+            filed_key: Some("other-row"),
+            reason: None,
+            receipt: Some("misfiled into another subject"),
+        },
+    )
+    .expect("receipt");
+    let stored: Option<i64> = conn
+        .query_row(
+            "SELECT subject_id FROM short_term WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        stored,
+        Some(jane_id),
+        "learn-time subject survives the receipt (COALESCE), so exact-hit rate is not inflated"
+    );
+}
+
+#[test]
 fn receipt_requires_a_live_claim_by_the_holder_or_an_ancestor() {
     let (_dir, conn) = store();
     let embedder = HashEmbedder::new(64);

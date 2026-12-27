@@ -1414,8 +1414,8 @@ new_subjects_per_day}`: structural actions counted from record `detail.action` o
 (rebalance/split/merge in the window); cross_subject_flags = memory rows receiving filed facts \
 from >1 distinct normalised subject_key in the window (a flag, not a failing invariant — the \
 bin multi-subject row is legitimate); exact-hit rate = light share of remember queue rows in the \
-window whose subject_key matched an existing subject at learn time; new subjects minted in the \
-window and per day. `same_entity` true/false counts are returned by `short_term_neighbours`, \
+window whose subject_key matched an existing subject at learn time; new subjects minted in the window and per day (every mint-on-create + backfill-on-touch, so \
+after rollout this tracks new memory rows, not subjects learned). `same_entity` true/false counts are returned by `short_term_neighbours`, \
 not persisted here. No writes, no visits/audit.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

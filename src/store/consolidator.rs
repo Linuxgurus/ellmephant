@@ -46,15 +46,17 @@ pub const MAX_NEIGHBOURS: usize = 50;
 pub const DEFAULT_LIST_LIMIT: usize = 50;
 pub const MAX_LIST_LIMIT: usize = 500;
 
-const COLUMNS: &str = "id, information, subject_key, facts, tags, affects, pen, kind, target_key, \
-                       expiration, created, status, claimed_at, claimed_by, group_id, \
+const COLUMNS: &str = "id, information, subject_key, subject_id, facts, tags, affects, pen, kind, \
+                       target_key, expiration, created, status, claimed_at, claimed_by, group_id, \
                        receipt, filed_key, resolved_at, encoded_at, target_hash";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Item {
     pub id: i64,
     pub information: String,
-    pub about: String,
+    pub subject_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject_id: Option<i64>,
     pub facts: Vec<String>,
     pub tags: Vec<String>,
     pub affects: Vec<String>,
@@ -133,30 +135,31 @@ pub struct Neighbours {
 
 fn row_to_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     let information: String = r.get(1)?;
-    let facts_raw: String = r.get(3)?;
-    let tags_raw: String = r.get(4)?;
-    let affects_raw: String = r.get(5)?;
+    let facts_raw: String = r.get(4)?;
+    let tags_raw: String = r.get(5)?;
+    let affects_raw: String = r.get(6)?;
     Ok(Item {
         id: r.get(0)?,
         information: information.clone(),
-        about: r.get(2)?,
+        subject_key: r.get(2)?,
+        subject_id: r.get(3)?,
         facts: crate::store::short_term::parse_facts(&facts_raw, &information),
         tags: crate::store::short_term::parse_tags(&tags_raw),
         affects: crate::store::short_term::parse_affects(&affects_raw),
-        pen: r.get(6)?,
-        kind: r.get(7)?,
-        target_key: r.get(8)?,
-        expiration: r.get(9)?,
-        created: r.get(10)?,
-        status: r.get(11)?,
-        claimed_at: r.get(12)?,
-        claimed_by: r.get(13)?,
-        group_id: r.get(14)?,
-        receipt: r.get(15)?,
-        filed_key: r.get(16)?,
-        resolved_at: r.get(17)?,
-        encoded_at: r.get(18)?,
-        target_hash: r.get(19)?,
+        pen: r.get(7)?,
+        kind: r.get(8)?,
+        target_key: r.get(9)?,
+        expiration: r.get(10)?,
+        created: r.get(11)?,
+        status: r.get(12)?,
+        claimed_at: r.get(13)?,
+        claimed_by: r.get(14)?,
+        group_id: r.get(15)?,
+        receipt: r.get(16)?,
+        filed_key: r.get(17)?,
+        resolved_at: r.get(18)?,
+        encoded_at: r.get(19)?,
+        target_hash: r.get(20)?,
         age_s: 0,
     })
 }
@@ -345,7 +348,7 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'expired', ?12, ?13)",
             params![
                 item.information,
-                item.about,
+                item.subject_key,
                 serde_json::to_string(&item.facts).unwrap_or_else(|_| "[]".into()),
                 serde_json::to_string(&item.tags).unwrap_or_else(|_| "[]".into()),
                 serde_json::to_string(&item.affects).unwrap_or_else(|_| "[]".into()),
@@ -409,6 +412,11 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
                      row is a lie"
                 )));
             }
+            let filed_subject_id: Option<i64> = tx.query_row(
+                "SELECT subject_id FROM memory WHERE key = ?1",
+                params![key.as_str()],
+                |r| r.get(0),
+            )?;
             let after = body_chars(&tx, key.as_str())?;
             let before = if outcome == "rewrite" {
                 previous_body_chars(&tx, key.as_str())?.or(after)
@@ -422,9 +430,16 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
             };
             tx.execute(
                 "UPDATE short_term
-                    SET filed_key = ?1, receipt = ?2, status = 'filed', resolved_at = ?3
-                  WHERE id = ?4",
-                params![key.as_str(), receipt_text.as_deref(), now, item.id],
+                    SET filed_key = ?1, receipt = ?2, status = 'filed', resolved_at = ?3,
+                        subject_id = ?4
+                  WHERE id = ?5",
+                params![
+                    key.as_str(),
+                    receipt_text.as_deref(),
+                    now,
+                    filed_subject_id,
+                    item.id
+                ],
             )?;
             record_decision(&tx, &item, action, "filed", before, after, &now)?;
             tx.commit()?;
@@ -458,7 +473,7 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     item.information,
-                    item.about,
+                    item.subject_key,
                     serde_json::to_string(&item.facts).unwrap_or_else(|_| "[]".into()),
                     serde_json::to_string(&item.tags).unwrap_or_else(|_| "[]".into()),
                     serde_json::to_string(&item.affects).unwrap_or_else(|_| "[]".into()),
@@ -708,6 +723,7 @@ pub fn neighbours(
         text: Some(item.information.clone()),
         k: limit,
         max_distance,
+        semantic_only: true,
         ..Default::default()
     };
     let bundle = search::run(conn, embedder, &query)?;

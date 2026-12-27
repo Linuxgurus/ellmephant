@@ -374,6 +374,50 @@ fn receipt_create_and_rewrite_file_the_item_against_a_readable_memory() {
 }
 
 #[test]
+fn receipt_writes_the_filed_rows_subject_id_onto_every_queue_row() {
+    let (_dir, conn) = store();
+    let embedder = HashEmbedder::new(64);
+    add_memory(&conn, &embedder, "jane-row", "Jane", "jane facts", "public");
+    let filed_subject_id: Option<i64> = conn
+        .query_row(
+            "SELECT subject_id FROM memory WHERE key = 'jane-row'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("subject_id");
+    assert!(filed_subject_id.is_some(), "new row minted a subject");
+    let first = enqueue(&conn, "jane fact one", "stet", None);
+    let second = enqueue(&conn, "jane fact two", "stet", None);
+    // Claim both items, then file both against the same subject-bearing row.
+    consolidator::claim(&conn, &pen("stet")).expect("claim one");
+    consolidator::claim(&conn, &pen("stet")).expect("claim two");
+    for id in [first, second] {
+        consolidator::receipt(
+            &conn,
+            &pen("stet"),
+            &ReceiptInput {
+                id,
+                outcome: "create",
+                filed_key: Some("jane-row"),
+                reason: None,
+                receipt: Some("filed into jane-row"),
+            },
+        )
+        .expect("receipt");
+    }
+    let stored: Vec<Option<i64>> = {
+        let mut stmt = conn
+            .prepare("SELECT subject_id FROM short_term WHERE id IN (?1, ?2) ORDER BY id")
+            .unwrap();
+        stmt.query_map(rusqlite::params![first, second], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    };
+    assert_eq!(stored, vec![filed_subject_id, filed_subject_id]);
+}
+
+#[test]
 fn receipt_requires_a_live_claim_by_the_holder_or_an_ancestor() {
     let (_dir, conn) = store();
     let embedder = HashEmbedder::new(64);

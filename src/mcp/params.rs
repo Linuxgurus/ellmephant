@@ -1296,12 +1296,11 @@ with no `filed_key` older than the hold returns to `pending` (crash recovery). R
 `{item: null}` when nothing is claimable).";
 
 pub(super) const SHORT_TERM_NEIGHBOURS_DESCRIPTION: &str = "\
-Advisory long-term context for one short-term item id: the nearest LONG-TERM memories by semantic + \
-lexical search over the item's information (reuses `memory_search`'s path; no \
-visits/audit bump, no writes), plus every memory named in the item's `affects` hints with \
-`via: \"affects\"` even when search missed it. Returns `{item, neighbours}` with each neighbour's \
-`key`, `title`, `snippet`, `via` (semantic/lexical/both/affects), `distance`/`score` — enough to \
-decide create/rewrite/discard, not a verdict. Expired rows are refused by id. Queue neighbours \
+Advisory long-term context for one short-term item id: the nearest LONG-TERM memories by semantic \
+search over the item's information (no lexical leg; no visits/audit bump, no writes), plus every \
+memory named in the item's `affects` hints with `via: \"affects\"` even when search missed it. \
+Returns `{item, neighbours}` with each neighbour's `key`, `title`, `snippet`, `via` \
+(semantic/affects), `distance` — enough to decide create/rewrite/discard, not a verdict. Expired rows are refused by id. Queue neighbours \
 (other short_term rows) are pulled by `short_term_group_pull`. Order: claim → neighbours or \
 group_pull → write the memory row via `memory_upsert`/`memory_fold` (a created row sets \
 `origin = \"short_term:<id>\"`) → receipt. Prefer small, linked rows: write a focused memory (one \
@@ -1313,31 +1312,31 @@ linked, say why in the receipt. Store verb only: no model/key/prompt.";
 pub(super) const SHORT_TERM_GROUP_PULL_DESCRIPTION: &str = "\
 Pull ONE consolidation group: pick the oldest pending `kind = remember` seed past the hold \
 (`short_term_hold_secs` config item, default 3600s since `created`; an item inside the hold is not a \
-seed), pull its pending queue neighbours via lexical `short_term_fts` terms and, when the \
-`short_term_vec` table and an embedder are available, semantic cosine (each neighbour states \
-`via` = lexical | semantic | both plus score/distance). Then mark the seed and every neighbour \
-`status = grouped`, `group_id = stg-<seed id>-<UTC YYYYMMDDHHMMSS>`, `claimed_at = now`, \
-`claimed_by = <proven pen>` in ONE IMMEDIATE transaction. Already claimed/grouped, expired, hidden \
-and `kind = forget` rows are never pulled; the seed always joins alone if no neighbour matches. \
-Returns `{group_id, items, stale_claims, expired, lexical_error, semantic_error}` (counts are 0 after \
-the pull's recovery/sweep); `lexical_error` and `semantic_error` are separate fields so \"no neighbours\" and \"lookup failed\" are distinguishable. An empty group \
-(no eligible seed) is not an error. Items in a group share an anchor or overlap; prefer small, \
-well-linked memory rows: emit several focused rows when the group covers distinct claims/entities \
-rather than one fat row, link related existing memories as `[[key]]`, and record what happened to \
-any `affects` hints in the receipts. Order: `short_term_group_pull` → write memory via \
-`memory_upsert`/`memory_fold` with `origin = \"short_term:<id>\"` → `short_term_receipt` per item. \
-Store verb only: no model/key/prompt/schedule.";
+seed), then take the WHOLE pending bucket with the same subject (partition by `subject_id` when \
+set, else normalised `subject_key`; different subjects never share a group), ordered seed-first \
+then semantic seed-anchored order (`short_term_group_max_distance`, default 0.52; `via` = \
+`same-subject`, distance when within threshold), capped by `short_term_group_bucket_cap` (default \
+40). No lexical/FTS leg. Then mark the seed and every bucket item `status = grouped`, `group_id = \
+stg-<seed id>-<UTC YYYYMMDDHHMMSS>`, `claimed_at = now`, `claimed_by = <proven pen>` in ONE \
+IMMEDIATE transaction. Already claimed/grouped, expired and `kind = forget` rows are never pulled; \
+the seed always joins alone if its bucket has no other pending row. Returns `{group_id, items, \
+stale_claims, expired, semantic_error}` (counts are 0 after the pull's recovery/sweep); an empty \
+group (no eligible seed) is not an error. Items in a group share a subject; the row unit is the \
+subject (facts one per line), and a group produces at most ONE created memory row per run unless \
+the facts genuinely belong to different entities. Order: `short_term_group_pull` → write memory \
+via `memory_upsert`/`memory_fold` with `origin = \"short_term:<id>\"` → `short_term_receipt` per \
+item. Store verb only: no model/key/prompt/schedule.";
 
 pub(super) const SHORT_TERM_GROUP_PEEK_DESCRIPTION: &str = "\
 READ-ONLY gate for the consolidator script: look for ONE due consolidation group exactly as \
-`short_term_group_pull` would pick it (oldest pending `kind = remember` seed past the hold, \
-plus same-`about` / lexical / close-semantic pending neighbours; max_distance is the session \
-default) WITHOUT claiming, recovering, sweeping or changing any row. Returns `{group_id: null, \
-items, stale_claims, expired, lexical_error, semantic_error}`: `items` is empty when no seed is due, \
-while `stale_claims` counts grouped un-filed claims older than the claim hold and `expired` counts \
-expired pending/grouped items — a pull would recover/sweep them. Used by a cheap every-minute gate \
-to decide whether an LLM worker should be woken (items non-empty OR stale_claims>0 OR expired>0); \
-the worker then calls `short_term_group_pull` to recover/sweep, claim and process the group(s).";
+`short_term_group_pull` would pick it (same grouping function: oldest pending `kind = remember` \
+seed past the hold + its whole same-subject bucket; max_distance is the session default) WITHOUT \
+claiming, recovering, sweeping or changing any row. Returns `{group_id: null, items, stale_claims, \
+expired, semantic_error}`: `items` is empty when no seed is due, while `stale_claims` counts \
+grouped un-filed claims older than the claim hold and `expired` counts expired pending/grouped \
+items — a pull would recover/sweep them. Used by a cheap every-minute gate to decide whether an \
+LLM worker should be woken (items non-empty OR stale_claims>0 OR expired>0); the worker then \
+calls `short_term_group_pull` to recover/sweep, claim and process the group(s).";
 
 pub(super) const SHORT_TERM_GROUP_DESCRIPTION: &str = "\
 Read one short-term consolidation group by `group_id`, oldest first (`id ASC`), \
@@ -1362,7 +1361,7 @@ left alone) and why anything related was not linked. Order: claim/group_pull →
 → receipt.";
 
 pub(super) const SHORT_TERM_LIST_DESCRIPTION: &str = "\
-List short-term queue rows, oldest first (`id ASC`), with id, about, facts, tags, \
+List short-term queue rows, oldest first (`id ASC`), with id, subject_key, subject_id, facts, tags, \
 information (derived searchable text), pen, kind, expiration, created, status, claimed_at, \
 claimed_by, encoded_at and age_s. Filter \
 `status` = `pending` (default) | `grouped` | `filed`, and `limit` (default 50, max 500). Expired rows \
@@ -1410,7 +1409,7 @@ pub struct ShortTermClaimsParams {}
 #[serde(deny_unknown_fields)]
 pub struct ShortTermGroupPullParams {
     #[schemars(
-        description = "Maximum queue neighbours to pull beside the seed (default 8, max 50)."
+        description = "Legacy limit parameter (default 40, max 50). Ignored for grouping: the group is the whole same-subject bucket capped by config `short_term_group_bucket_cap` (default 40)."
     )]
     pub limit: Option<usize>,
 }

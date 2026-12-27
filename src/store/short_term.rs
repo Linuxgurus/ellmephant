@@ -8,8 +8,6 @@ use crate::index;
 use crate::names::Pen;
 use crate::store::clock;
 
-pub const MAX_SUBJECT_KEY_CHARS: usize = 100;
-pub const SUBJECT_KEY_HELP: &str = "pass the subject's key; if new, a short slug like jane-doe";
 pub const MAX_INFORMATION_CHARS: usize = 250;
 pub const MAX_FACTS: usize = 20;
 pub const MAX_AFFECTS: usize = 16;
@@ -73,22 +71,6 @@ pub(crate) fn parse_affects(raw: &str) -> Vec<String> {
     serde_json::from_str(raw).unwrap_or_default()
 }
 
-/// One normaliser for legacy values / new keys: lowercase, every run of non-[a-z0-9] -> '-', trim.
-fn normalise_new_key(raw: &str) -> String {
-    let mut out = String::new();
-    let mut dash = false;
-    for ch in raw.trim().to_lowercase().chars() {
-        if ch.is_ascii_lowercase() || ch.is_ascii_digit() {
-            out.push(ch);
-            dash = false;
-        } else if !dash {
-            out.push('-');
-            dash = true;
-        }
-    }
-    out.trim_matches('-').to_string()
-}
-
 fn exact_subject_lookup(conn: &Connection, key: &str) -> Result<(Option<i64>, bool)> {
     // Returns (subject_id, was_known_key). Known key = subject.key hit, or memory.key hit
     // (legacy row: attach its subject_id if any, else null -> backfill-on-touch at filing).
@@ -128,7 +110,8 @@ pub fn learn(
     if raw_key.is_empty() {
         record_refusal(conn, pen, raw_key, facts, size, "subject_key_required")?;
         return Err(Error::Invalid(format!(
-            "subject_key is required: learn takes the key of the subject the facts are about — {SUBJECT_KEY_HELP}"
+            "subject_key is required: learn takes the key of the subject the facts are about — {}",
+            crate::store::subject::SUBJECT_KEY_HELP
         )));
     }
     // Raw-string exact lookup first: reuse of an existing key is always accepted,
@@ -136,29 +119,19 @@ pub fn learn(
     let (mut resolved_subject_id, known_key) = exact_subject_lookup(conn, raw_key)?;
     let mut key = raw_key.to_string();
     if !known_key {
-        let bad_shape = raw_key
-            .chars()
-            .any(|c| !(c.is_ascii_alphanumeric() || c == '-'));
-        if bad_shape {
-            record_refusal(conn, pen, raw_key, facts, size, "subject_key_invalid")?;
-            return Err(Error::Invalid(format!(
-                "subject_key is not a slug: {SUBJECT_KEY_HELP}"
-            )));
-        }
-        if raw_key.chars().count() > MAX_SUBJECT_KEY_CHARS {
-            record_refusal(conn, pen, raw_key, facts, size, "subject_key_too_long")?;
-            return Err(Error::Invalid(format!(
-                "subject_key is too long: keep it to {MAX_SUBJECT_KEY_CHARS} characters or reuse an existing key — {SUBJECT_KEY_HELP}"
-            )));
-        }
-        // Normalise only NEW keys; then look the normalised key up exactly too.
-        key = normalise_new_key(raw_key);
-        if key.is_empty() {
-            record_refusal(conn, pen, raw_key, facts, size, "subject_key_invalid")?;
-            return Err(Error::Invalid(format!(
-                "subject_key is not a slug: {SUBJECT_KEY_HELP}"
-            )));
-        }
+        // One shared rule with #491's subject helpers (no drift between learn and upsert).
+        key = match crate::store::subject::validate_new_key(raw_key) {
+            Ok(key) => key,
+            Err(err) => {
+                let reason = if err.to_string().contains("too long") {
+                    "subject_key_too_long"
+                } else {
+                    "subject_key_invalid"
+                };
+                record_refusal(conn, pen, raw_key, facts, size, reason)?;
+                return Err(err);
+            }
+        };
         let (id, _) = exact_subject_lookup(conn, &key)?;
         resolved_subject_id = id;
     }

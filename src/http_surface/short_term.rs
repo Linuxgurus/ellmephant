@@ -69,9 +69,6 @@ pub async fn short_term_group_pull(
                         item.id, via, item.pen, item.information
                     ));
                 }
-                if let Some(err) = &out.lexical_error {
-                    text.push_str(&format!("  lexical_error: {err}\n"));
-                }
                 if let Some(err) = &out.semantic_error {
                     text.push_str(&format!("  semantic_error: {err}\n"));
                 }
@@ -116,9 +113,6 @@ pub async fn short_term_group_peek(
                         "  #{} [{}] {}  {}\n",
                         item.id, via, item.pen, item.information
                     ));
-                }
-                if let Some(err) = &out.lexical_error {
-                    text.push_str(&format!("  lexical_error: {err}\n"));
                 }
                 if let Some(err) = &out.semantic_error {
                     text.push_str(&format!("  semantic_error: {err}\n"));

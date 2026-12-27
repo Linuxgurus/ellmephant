@@ -228,7 +228,11 @@ struct Legs {
 
 fn legs(conn: &Connection, embedder: Option<&dyn Embedder>, q: &Query) -> Result<Legs> {
     let phrase = phrase_ids(conn, embedder, q)?;
-    let lexical = phrase_ids_lexical(conn, q)?;
+    let lexical = if q.semantic_only {
+        None
+    } else {
+        phrase_ids_lexical(conn, q)?
+    };
     let mut candidates = HashMap::new();
     let semantic = phrase.map(|rows| {
         rows.into_iter()

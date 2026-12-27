@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -8,7 +8,8 @@ use crate::index;
 use crate::names::Pen;
 use crate::store::clock;
 
-pub const MAX_ABOUT_CHARS: usize = 200;
+pub const MAX_SUBJECT_KEY_CHARS: usize = 100;
+pub const SUBJECT_KEY_HELP: &str = "pass the subject's key; if new, a short slug like jane-doe";
 pub const MAX_INFORMATION_CHARS: usize = 250;
 pub const MAX_FACTS: usize = 20;
 pub const MAX_AFFECTS: usize = 16;
@@ -72,47 +73,104 @@ pub(crate) fn parse_affects(raw: &str) -> Vec<String> {
     serde_json::from_str(raw).unwrap_or_default()
 }
 
-pub(crate) fn searchable_information(about: &str, facts: &[String]) -> String {
-    if about.is_empty() {
-        facts.join("\n")
-    } else {
-        format!("{about}\n{}", facts.join("\n"))
+/// One normaliser for legacy values / new keys: lowercase, every run of non-[a-z0-9] -> '-', trim.
+fn normalise_new_key(raw: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for ch in raw.trim().to_lowercase().chars() {
+        if ch.is_ascii_lowercase() || ch.is_ascii_digit() {
+            out.push(ch);
+            dash = false;
+        } else if !dash {
+            out.push('-');
+            dash = true;
+        }
     }
+    out.trim_matches('-').to_string()
+}
+
+fn exact_subject_lookup(conn: &Connection, key: &str) -> Result<(Option<i64>, bool)> {
+    // Returns (subject_id, was_known_key). Known key = subject.key hit, or memory.key hit
+    // (legacy row: attach its subject_id if any, else null -> backfill-on-touch at filing).
+    let subject: Option<i64> = conn
+        .query_row("SELECT id FROM subject WHERE key = ?1", params![key], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    if let Some(id) = subject {
+        return Ok((Some(id), true));
+    }
+    let mem: Option<Option<i64>> = conn
+        .query_row(
+            "SELECT subject_id FROM memory WHERE key = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(subject_id) = mem {
+        return Ok((subject_id, true));
+    }
+    Ok((None, false))
 }
 
 pub fn learn(
     conn: &Connection,
-    about: &str,
+    subject_key: &str,
     facts: &[String],
     tags: &[String],
     affects: &[String],
     pen: &Pen,
     expiration: Option<&str>,
-) -> Result<i64> {
+) -> Result<Vec<i64>> {
     let size = facts.iter().map(|f| f.chars().count()).max().unwrap_or(0);
     let mut clean_facts: Vec<String> = facts.iter().map(|f| f.trim().to_string()).collect();
-    let about = about.trim();
-    if about.is_empty() {
-        record_refusal(conn, pen, about, facts, size, "about_required")?;
-        return Err(Error::Invalid(
-            "about is required: learn takes the thing the facts are about".into(),
-        ));
-    }
-    if about.chars().count() > MAX_ABOUT_CHARS {
-        record_refusal(conn, pen, about, facts, size, "about_too_long")?;
+    let raw_key = subject_key.trim();
+    if raw_key.is_empty() {
+        record_refusal(conn, pen, raw_key, facts, size, "subject_key_required")?;
         return Err(Error::Invalid(format!(
-            "about is too long: keep the subject to {MAX_ABOUT_CHARS} characters"
+            "subject_key is required: learn takes the key of the subject the facts are about — {SUBJECT_KEY_HELP}"
         )));
+    }
+    // Raw-string exact lookup first: reuse of an existing key is always accepted,
+    // never refused by the shape/length cap.
+    let (mut resolved_subject_id, known_key) = exact_subject_lookup(conn, raw_key)?;
+    let mut key = raw_key.to_string();
+    if !known_key {
+        let bad_shape = raw_key
+            .chars()
+            .any(|c| !(c.is_ascii_alphanumeric() || c == '-'));
+        if bad_shape {
+            record_refusal(conn, pen, raw_key, facts, size, "subject_key_invalid")?;
+            return Err(Error::Invalid(format!(
+                "subject_key is not a slug: {SUBJECT_KEY_HELP}"
+            )));
+        }
+        if raw_key.chars().count() > MAX_SUBJECT_KEY_CHARS {
+            record_refusal(conn, pen, raw_key, facts, size, "subject_key_too_long")?;
+            return Err(Error::Invalid(format!(
+                "subject_key is too long: keep it to {MAX_SUBJECT_KEY_CHARS} characters or reuse an existing key — {SUBJECT_KEY_HELP}"
+            )));
+        }
+        // Normalise only NEW keys; then look the normalised key up exactly too.
+        key = normalise_new_key(raw_key);
+        if key.is_empty() {
+            record_refusal(conn, pen, raw_key, facts, size, "subject_key_invalid")?;
+            return Err(Error::Invalid(format!(
+                "subject_key is not a slug: {SUBJECT_KEY_HELP}"
+            )));
+        }
+        let (id, _) = exact_subject_lookup(conn, &key)?;
+        resolved_subject_id = id;
     }
     clean_facts.retain(|f| !f.is_empty());
     if clean_facts.is_empty() {
-        record_refusal(conn, pen, about, facts, size, "facts_required")?;
+        record_refusal(conn, pen, raw_key, facts, size, "facts_required")?;
         return Err(Error::Invalid(
             "facts are required: learn takes one or more facts".into(),
         ));
     }
     if clean_facts.len() > MAX_FACTS {
-        record_refusal(conn, pen, about, facts, size, "too_many_facts")?;
+        record_refusal(conn, pen, raw_key, facts, size, "too_many_facts")?;
         return Err(Error::Invalid(format!(
             "too many facts: learn takes at most {MAX_FACTS} facts at a time"
         )));
@@ -123,7 +181,7 @@ pub fn learn(
         .max()
         .filter(|n| *n > MAX_INFORMATION_CHARS)
     {
-        record_refusal(conn, pen, about, facts, longest, "over_cap")?;
+        record_refusal(conn, pen, raw_key, facts, longest, "over_cap")?;
         return Err(Error::Invalid(OVER_CAP_REFUSAL.into()));
     }
     let mut clean_tags: Vec<String> = Vec::new();
@@ -162,29 +220,39 @@ pub fn learn(
         Some(raw) => Some(clock::canonical(conn, raw)?),
         None => None,
     };
-    let information = searchable_information(about, &clean_facts);
-    let facts_json = encode_list(&clean_facts);
     let tags_json = encode_list(&clean_tags);
     let affects_json = encode_list(&clean_affects);
-    conn.execute(
-        "INSERT INTO short_term \
-           (information, subject_key, facts, tags, affects, pen, kind, expiration, status) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'remember', ?7, 'pending')",
-        params![
-            information,
-            about,
-            facts_json,
-            tags_json,
-            affects_json,
-            pen.as_str(),
-            expiration
-        ],
-    )?;
-    let id = conn.last_insert_rowid();
-    if let Err(err) = record_relearning(conn, &clean_facts.join("\n"), pen) {
-        tracing::warn!(%err, "short-term relearning lookup failed");
+    let mut ids = Vec::with_capacity(clean_facts.len());
+    {
+        let tx = conn.unchecked_transaction()?;
+        for fact in &clean_facts {
+            let information = format!("{key}\n{fact}");
+            let facts_json = encode_list(std::slice::from_ref(fact));
+            tx.execute(
+                "INSERT INTO short_term \
+                   (information, subject_key, subject_id, facts, tags, affects, pen, kind, expiration, status) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'remember', ?8, 'pending')",
+                params![
+                    information,
+                    key,
+                    resolved_subject_id,
+                    facts_json,
+                    tags_json,
+                    affects_json,
+                    pen.as_str(),
+                    expiration
+                ],
+            )?;
+            ids.push(tx.last_insert_rowid());
+        }
+        tx.commit()?;
     }
-    Ok(id)
+    for fact in &clean_facts {
+        if let Err(err) = record_relearning(conn, fact, pen) {
+            tracing::warn!(%err, "short-term relearning lookup failed");
+        }
+    }
+    Ok(ids)
 }
 
 fn record_relearning(conn: &Connection, information: &str, _pen: &Pen) -> Result<usize> {

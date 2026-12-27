@@ -44,7 +44,7 @@ fn learn(
     conn: &Connection,
     fact: &str,
     expiration: Option<&str>,
-) -> Result<i64, ellmephant::Error> {
+) -> Result<Vec<i64>, ellmephant::Error> {
     let facts = vec![fact.to_string()];
     short_term::learn(conn, "subject", &facts, &[], &[], &pen("stet"), expiration)
 }
@@ -342,7 +342,7 @@ fn refusals_keep_their_text_reason_and_shelf_life_and_report_a_sample() {
     let long = "y".repeat(251);
     short_term::learn(
         &conn,
-        "gateway facts",
+        "gateway-facts",
         std::slice::from_ref(&long),
         &[],
         &[],
@@ -357,7 +357,7 @@ fn refusals_keep_their_text_reason_and_shelf_life_and_report_a_sample() {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .expect("refusal row");
-    assert_eq!(about, "gateway facts");
+    assert_eq!(about, "gateway-facts");
     assert_eq!(facts, serde_json::to_string(&vec![long.clone()]).unwrap());
     assert_eq!(reason, "over_cap");
     assert!(!keep_until.is_empty(), "refusal has a shelf life");
@@ -373,7 +373,7 @@ fn refusals_keep_their_text_reason_and_shelf_life_and_report_a_sample() {
     let out = report(&conn, "stet", 7, 10);
     assert_eq!(out.refusals.count, 1, "expired refusal is off the shelf");
     assert_eq!(out.refusals.sample.len(), 1);
-    assert_eq!(out.refusals.sample[0].about, "gateway facts");
+    assert_eq!(out.refusals.sample[0].about, "gateway-facts");
     assert_eq!(out.refusals.sample[0].facts, vec![long]);
     assert_eq!(out.refusals.sample[0].reason, "over_cap");
     assert_eq!(out.refusals.sample[0].size_chars, 251);

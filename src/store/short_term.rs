@@ -133,7 +133,7 @@ pub fn learn(
     }
     // Raw-string exact lookup first: reuse of an existing key is always accepted,
     // never refused by the shape/length cap.
-    let (mut resolved_subject_id, mut known_key) = exact_subject_lookup(conn, raw_key)?;
+    let (mut resolved_subject_id, known_key) = exact_subject_lookup(conn, raw_key)?;
     let mut key = raw_key.to_string();
     if !known_key {
         let bad_shape = raw_key
@@ -159,11 +159,9 @@ pub fn learn(
                 "subject_key is not a slug: {SUBJECT_KEY_HELP}"
             )));
         }
-        let (id, known) = exact_subject_lookup(conn, &key)?;
+        let (id, _) = exact_subject_lookup(conn, &key)?;
         resolved_subject_id = id;
-        known_key = known;
     }
-    let _ = known_key;
     clean_facts.retain(|f| !f.is_empty());
     if clean_facts.is_empty() {
         record_refusal(conn, pen, raw_key, facts, size, "facts_required")?;
@@ -225,25 +223,31 @@ pub fn learn(
     let tags_json = encode_list(&clean_tags);
     let affects_json = encode_list(&clean_affects);
     let mut ids = Vec::with_capacity(clean_facts.len());
+    {
+        let tx = conn.unchecked_transaction()?;
+        for fact in &clean_facts {
+            let information = format!("{key}\n{fact}");
+            let facts_json = encode_list(std::slice::from_ref(fact));
+            tx.execute(
+                "INSERT INTO short_term \
+                   (information, subject_key, subject_id, facts, tags, affects, pen, kind, expiration, status) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'remember', ?8, 'pending')",
+                params![
+                    information,
+                    key,
+                    resolved_subject_id,
+                    facts_json,
+                    tags_json,
+                    affects_json,
+                    pen.as_str(),
+                    expiration
+                ],
+            )?;
+            ids.push(tx.last_insert_rowid());
+        }
+        tx.commit()?;
+    }
     for fact in &clean_facts {
-        let information = format!("{key}\n{fact}");
-        let facts_json = encode_list(std::slice::from_ref(fact));
-        conn.execute(
-            "INSERT INTO short_term \
-               (information, subject_key, subject_id, facts, tags, affects, pen, kind, expiration, status) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'remember', ?8, 'pending')",
-            params![
-                information,
-                key,
-                resolved_subject_id,
-                facts_json,
-                tags_json,
-                affects_json,
-                pen.as_str(),
-                expiration
-            ],
-        )?;
-        ids.push(conn.last_insert_rowid());
         if let Err(err) = record_relearning(conn, fact, pen) {
             tracing::warn!(%err, "short-term relearning lookup failed");
         }

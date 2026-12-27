@@ -87,6 +87,9 @@ async fn stored_response(
         "queued": out.queued,
         "body_chars": out.body_chars,
         "links": out.links,
+        "subject_id": out.subject_id,
+        "subject_key": out.subject_key,
+        "subject_created": out.subject_created,
     });
     if let Some(id) = out.from_record {
         result["from_record"] = serde_json::json!(id);

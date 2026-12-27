@@ -78,6 +78,7 @@ fn add_memory(
             title: title.to_string(),
             body: body.to_string(),
             asserted_by: Some(pen("stet")),
+            subject_key: Some(key.to_string()),
             ..Default::default()
         },
     )
@@ -385,7 +386,7 @@ fn receipt_writes_the_filed_rows_subject_id_onto_every_queue_row() {
             |r| r.get(0),
         )
         .expect("subject_id");
-    assert!(filed_subject_id.is_some(), "new row minted a subject");
+    assert!(filed_subject_id.is_some(), "row has a subject");
     let first = enqueue(&conn, "jane fact one", "stet", None);
     let second = enqueue(&conn, "jane fact two", "stet", None);
     // Claim both items, then file both against the same subject-bearing row.
@@ -437,7 +438,7 @@ fn receipt_keeps_a_learn_time_subject_id_instead_of_overwriting_it() {
             |r| r.get::<_, Option<i64>>(0),
         )
         .unwrap()
-        .expect("other-row minted a subject");
+        .expect("other-row has a subject");
     assert_ne!(jane_id, other_id);
     let id = enqueue(&conn, "jane fact filed elsewhere", "stet", None);
     conn.execute(
@@ -1212,4 +1213,54 @@ mod http_tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(body.contains("target-note"), "{body}");
     }
+}
+
+#[test]
+fn receipt_from_a_filed_row_with_null_subject_leaves_short_term_subject_null() {
+    let (_dir, conn) = store();
+    store::add(
+        &conn,
+        &Memory {
+            key: Key::new("legacy-row").expect("key"),
+            title: "Legacy".into(),
+            body: "legacy facts".into(),
+            asserted_by: Some(pen("stet")),
+            ..Default::default()
+        },
+    )
+    .expect("add legacy row");
+    let id = enqueue(&conn, "legacy fact", "stet", None);
+    consolidator::claim(&conn, &pen("stet")).expect("claim");
+    consolidator::receipt(
+        &conn,
+        &pen("stet"),
+        &ReceiptInput {
+            id,
+            outcome: "create",
+            filed_key: Some("legacy-row"),
+            reason: None,
+            receipt: Some("filed"),
+        },
+    )
+    .expect("receipt");
+    let memory_subject: Option<i64> = conn
+        .query_row(
+            "SELECT subject_id FROM memory WHERE key = 'legacy-row'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let queue_subject: Option<i64> = conn
+        .query_row(
+            "SELECT subject_id FROM short_term WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let subjects: i64 = conn
+        .query_row("SELECT count(*) FROM subject", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(memory_subject, None);
+    assert_eq!(queue_subject, None);
+    assert_eq!(subjects, 0);
 }

@@ -226,16 +226,11 @@ pub fn split(
         ..Default::default()
     };
     write::merge_in_tx(&tx, &hub_patch)?;
-    // Hub rewrite preserves/backfills the source subject; parts inherit that subject_id.
-    let (source_id, parent_subject_id): (i64, Option<i64>) = tx.query_row(
-        "SELECT id, subject_id FROM memory WHERE key = ?1",
+    let parent_subject_id: Option<i64> = tx.query_row(
+        "SELECT subject_id FROM memory WHERE key = ?1",
         params![source],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| r.get(0),
     )?;
-    let parent_subject_id = Some(match parent_subject_id {
-        Some(id) => id,
-        None => crate::store::subject::backfill_on_touch(&tx, source_id, source.as_str())?,
-    });
 
     let mut written_parts: Vec<String> = Vec::new();
     let mut after_chars = hub.chars().count();

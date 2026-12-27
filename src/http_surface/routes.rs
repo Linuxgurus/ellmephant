@@ -102,6 +102,11 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/subjects",
+        tool: "subject_search",
+    },
+    Route {
+        method: "GET",
         path: "/reminisce",
         tool: "reminisce",
     },

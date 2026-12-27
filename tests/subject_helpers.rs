@@ -1,5 +1,3 @@
-//! #491 — subject store helpers: mint, attach, backfill-on-touch, collision, split/merge/rename.
-
 use ellmephant::config::Paths;
 use ellmephant::db;
 use ellmephant::names::Key;
@@ -51,31 +49,34 @@ fn subject_count(conn: &Connection) -> i64 {
 }
 
 #[test]
-fn mint_on_create_and_explicit_attach_to_existing_or_new_subject() {
+fn create_without_subject_key_leaves_null_and_explicit_attaches_or_mints() {
     let (_d, conn) = store();
-    let a = add(&conn, "jane-face", "Jane face", "face facts", None);
-    let sid_a = subject_of(&conn, "jane-face").expect("minted subject");
-    assert_eq!(subject_key_of_id(&conn, sid_a), "jane-face");
-    assert_eq!(subject_count(&conn), 1);
-    let _ = a;
+    add(&conn, "unattached", "Unattached", "facts", None);
+    assert_eq!(subject_of(&conn, "unattached"), None);
+    assert_eq!(subject_count(&conn), 0);
 
-    // Second row, own key, explicitly attaches to the existing subject.
+    add(
+        &conn,
+        "jane-face",
+        "Jane face",
+        "face facts",
+        Some("jane-doe"),
+    );
+    let sid_a = subject_of(&conn, "jane-face").expect("explicit subject");
+    assert_eq!(subject_key_of_id(&conn, sid_a), "jane-doe");
+    assert_eq!(subject_count(&conn), 1);
+
     add(
         &conn,
         "jane-health",
         "Jane health",
         "health facts",
-        Some("jane-face"),
+        Some("jane-doe"),
     );
     assert_eq!(subject_of(&conn, "jane-health"), Some(sid_a));
     assert_eq!(subject_count(&conn), 1);
-    assert_ne!(
-        subject_key_of_id(&conn, sid_a),
-        "jane-health",
-        "subject key stays the first/keyed anchor"
-    );
+    assert_ne!(subject_key_of_id(&conn, sid_a), "jane-health");
 
-    // Explicit subject_key with no matching subject/memory mints that key.
     add(&conn, "other-row", "Other", "body", Some("custom-subject"));
     let sid_custom = subject_of(&conn, "other-row").expect("subject");
     assert_eq!(subject_key_of_id(&conn, sid_custom), "custom-subject");
@@ -83,7 +84,7 @@ fn mint_on_create_and_explicit_attach_to_existing_or_new_subject() {
 }
 
 #[test]
-fn legacy_candidate_backfill_on_touch_is_metadata_only_and_new_row_attaches() {
+fn metadata_only_rewrite_keeps_legacy_null_and_explicit_key_attaches_or_rejects() {
     let (_d, conn) = store();
     conn.execute(
         "INSERT INTO memory (key, title, body) VALUES ('legacy-row', 'Legacy', 'old body')",
@@ -91,36 +92,39 @@ fn legacy_candidate_backfill_on_touch_is_metadata_only_and_new_row_attaches() {
     )
     .unwrap();
     assert_eq!(subject_of(&conn, "legacy-row"), None);
-    let (body_before, updated_before): (String, String) = conn
+    let body_before: String = conn
         .query_row(
-            "SELECT body, updated FROM memory WHERE key = 'legacy-row'",
+            "SELECT body FROM memory WHERE key = 'legacy-row'",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )
         .unwrap();
+
+    store::merge(
+        &conn,
+        &Patch {
+            key: Some(key("legacy-row")),
+            tags: Some(vec!["tag".into()]),
+            ..Default::default()
+        },
+    )
+    .expect("tag-only rewrite");
+    assert_eq!(subject_of(&conn, "legacy-row"), None);
+    assert_eq!(subject_count(&conn), 0);
+    let body_after: String = conn
+        .query_row(
+            "SELECT body FROM memory WHERE key = 'legacy-row'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(body_after, body_before);
 
     add(&conn, "fresh-row", "Fresh", "new body", Some("legacy-row"));
     let sid = subject_of(&conn, "legacy-row").expect("backfilled");
     assert_eq!(subject_key_of_id(&conn, sid), "legacy-row");
-    assert_eq!(
-        subject_of(&conn, "fresh-row"),
-        Some(sid),
-        "new row attaches"
-    );
-    let (body_after, updated_after): (String, String) = conn
-        .query_row(
-            "SELECT body, updated FROM memory WHERE key = 'legacy-row'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(body_after, body_before, "metadata backfill touches no body");
-    assert_eq!(
-        updated_after, updated_before,
-        "metadata backfill touches no updated"
-    );
+    assert_eq!(subject_of(&conn, "fresh-row"), Some(sid));
 
-    // Rewrite of a legacy row with identical content backfills metadata with no version bump.
     conn.execute(
         "INSERT INTO memory (key, title, body) VALUES ('legacy-two', 'Same', 'same body')",
         [],
@@ -136,8 +140,7 @@ fn legacy_candidate_backfill_on_touch_is_metadata_only_and_new_row_attaches() {
         },
     )
     .expect("rewrite legacy two");
-    let sid_two = subject_of(&conn, "legacy-two").expect("backfilled on rewrite");
-    assert_eq!(subject_key_of_id(&conn, sid_two), "legacy-two");
+    assert_eq!(subject_of(&conn, "legacy-two"), None);
     let versions: i64 = conn
         .query_row(
             "SELECT count(*) FROM memory_version WHERE type = 'memory' AND key = 'legacy-two'",
@@ -145,7 +148,43 @@ fn legacy_candidate_backfill_on_touch_is_metadata_only_and_new_row_attaches() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(versions, 0, "metadata backfill creates no version");
+    assert_eq!(versions, 0);
+    assert_eq!(subject_count(&conn), 1);
+
+    let err = store::merge(
+        &conn,
+        &Patch {
+            key: Some(key("legacy-two")),
+            subject_key: Some("Bad Key / nope".into()),
+            ..Default::default()
+        },
+    )
+    .expect_err("invalid explicit subject_key rejected");
+    assert!(format!("{err}").contains("subject_key"), "{err}");
+    assert_eq!(subject_of(&conn, "legacy-two"), None);
+
+    store::merge(
+        &conn,
+        &Patch {
+            key: Some(key("legacy-two")),
+            subject_key: Some("jane-doe".into()),
+            ..Default::default()
+        },
+    )
+    .expect("explicit key attaches");
+    let attached = subject_of(&conn, "legacy-two").expect("attached");
+    assert_eq!(subject_key_of_id(&conn, attached), "jane-doe");
+
+    store::merge(
+        &conn,
+        &Patch {
+            key: Some(key("legacy-two")),
+            tags: Some(vec!["kept".into()]),
+            ..Default::default()
+        },
+    )
+    .expect("rewrite existing subject");
+    assert_eq!(subject_of(&conn, "legacy-two"), Some(attached));
     assert_eq!(subject_count(&conn), 2);
 }
 
@@ -172,7 +211,6 @@ fn new_subject_key_from_memory_upsert_enforces_slug_rule_but_existing_raw_is_acc
     }
     assert_eq!(subject_count(&conn), 0, "no subject minted on refusal");
 
-    // An existing raw legacy memory key is accepted/backfilled without slug validation.
     conn.execute(
         "INSERT INTO memory (key, title, body) VALUES ('Legacy / Key', 'Legacy', 'b')",
         [],
@@ -185,7 +223,8 @@ fn new_subject_key_from_memory_upsert_enforces_slug_rule_but_existing_raw_is_acc
 }
 
 #[test]
-fn minted_key_collision_attaches_and_memory_key_equals_subject_key_targets_row() {
+fn minted_key_collision_attaches_only_when_explicit_and_memory_key_equals_subject_key_targets_row()
+{
     let (_d, conn) = store();
     conn.execute("INSERT INTO subject (key) VALUES ('taken')", [])
         .unwrap();
@@ -195,15 +234,19 @@ fn minted_key_collision_attaches_and_memory_key_equals_subject_key_targets_row()
         })
         .unwrap();
     add(&conn, "taken", "Taken", "body", None);
-    assert_eq!(subject_of(&conn, "taken"), Some(existing_sid));
-    assert_eq!(
-        subject_count(&conn),
-        1,
-        "collision attaches, does not fail UNIQUE"
+    assert_eq!(subject_of(&conn, "taken"), None);
+    assert_eq!(subject_count(&conn), 1);
+    add(
+        &conn,
+        "taken-explicit",
+        "Taken explicit",
+        "body",
+        Some("taken"),
     );
+    assert_eq!(subject_of(&conn, "taken-explicit"), Some(existing_sid));
+    assert_eq!(subject_count(&conn), 1);
 
-    // memory.key == subject_key: the existing row is the target (update, not duplicate).
-    add(&conn, "same-key", "Same", "one", None);
+    add(&conn, "same-key", "Same", "one", Some("same-key"));
     let sid = subject_of(&conn, "same-key").unwrap();
     store::merge(
         &conn,
@@ -229,7 +272,13 @@ fn minted_key_collision_attaches_and_memory_key_equals_subject_key_targets_row()
 #[test]
 fn split_inherits_parent_subject_and_rebalance_keeps_each_rows_subject() {
     let (_d, conn) = store();
-    add(&conn, "parent", "Parent", "fact one\nfact two", None);
+    add(
+        &conn,
+        "parent",
+        "Parent",
+        "fact one\nfact two",
+        Some("parent-subject"),
+    );
     let parent_sid = subject_of(&conn, "parent").expect("subject");
     let outcome = split(
         &conn,
@@ -256,9 +305,14 @@ fn split_inherits_parent_subject_and_rebalance_keeps_each_rows_subject() {
     assert_eq!(subject_of(&conn, "part-a"), Some(parent_sid));
     assert_eq!(subject_of(&conn, "part-b"), Some(parent_sid));
 
-    // Rebalance between two rows with different subjects leaves each subject alone.
-    add(&conn, "rebal-from", "From", "keep\nmove me", None);
-    add(&conn, "rebal-to", "To", "target", None);
+    add(
+        &conn,
+        "rebal-from",
+        "From",
+        "keep\nmove me",
+        Some("from-subject"),
+    );
+    add(&conn, "rebal-to", "To", "target", Some("to-subject"));
     let from_sid = subject_of(&conn, "rebal-from").unwrap();
     let to_sid = subject_of(&conn, "rebal-to").unwrap();
     assert_ne!(from_sid, to_sid);
@@ -270,8 +324,14 @@ fn split_inherits_parent_subject_and_rebalance_keeps_each_rows_subject() {
 #[test]
 fn merge_keeps_survivor_subject_and_rename_keeps_subject_immutable() {
     let (_d, conn) = store();
-    add(&conn, "survivor", "Survivor", "base line", None);
-    add(&conn, "absorbed", "Absorbed", "extra line", None);
+    add(&conn, "survivor", "Survivor", "base line", Some("survivor"));
+    add(
+        &conn,
+        "absorbed",
+        "Absorbed",
+        "extra line",
+        Some("absorbed"),
+    );
     let survivor_sid = subject_of(&conn, "survivor").unwrap();
     let absorbed_sid = subject_of(&conn, "absorbed").unwrap();
     assert_ne!(survivor_sid, absorbed_sid);
@@ -287,7 +347,6 @@ fn merge_keeps_survivor_subject_and_rename_keeps_subject_immutable() {
         0
     );
 
-    // Rename changes memory.key only; subject_id and subject.key are immutable.
     let before = conn
         .query_row(
             "SELECT key FROM subject WHERE id = ?1",
@@ -309,4 +368,93 @@ fn merge_keeps_survivor_subject_and_rename_keeps_subject_immutable() {
         "subject key is immutable across memory rename"
     );
     assert_eq!(after, "survivor");
+}
+
+#[test]
+fn subject_search_lists_memory_counts_and_filters_by_query_and_prefix() {
+    let (_d, conn) = store();
+    add(&conn, "james-row-1", "James one", "fact", Some("james"));
+    add(&conn, "james-row-2", "James two", "fact", Some("james"));
+    add(
+        &conn,
+        "james-blackwell-row",
+        "JB",
+        "fact",
+        Some("james-blackwell"),
+    );
+    add(&conn, "stet-row", "Stet", "fact", Some("stet-health"));
+    add(&conn, "unattached", "None", "fact", None);
+
+    let all = store::subject::search(&conn, None, None, 50).unwrap();
+    assert_eq!(
+        all.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(),
+        vec!["james", "james-blackwell", "stet-health"]
+    );
+    assert_eq!(all[0].memory_count, 2);
+    assert_eq!(all[1].memory_count, 1);
+    assert!(all[0].id > 0);
+
+    let query = store::subject::search(&conn, Some("JAMES"), None, 50).unwrap();
+    assert_eq!(
+        query.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(),
+        vec!["james", "james-blackwell"]
+    );
+    let prefix = store::subject::search(&conn, None, Some("james-"), 50).unwrap();
+    assert_eq!(
+        prefix.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(),
+        vec!["james-blackwell"]
+    );
+    let limited = store::subject::search(&conn, Some("james"), None, 1).unwrap();
+    assert_eq!(limited.len(), 1);
+    assert_eq!(limited[0].key, "james");
+    assert!(
+        store::subject::search(&conn, Some("nobody"), None, 50)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn upsert_reply_reports_subject_created_only_when_a_new_subject_is_minted() {
+    let (_d, conn) = store();
+    let created = store::merge(
+        &conn,
+        &Patch {
+            key: Some(key("row-a")),
+            title: Some("A".into()),
+            body: Some("body".into()),
+            subject_key: Some("jane-doe".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(created.subject_key.as_deref(), Some("jane-doe"));
+    assert!(created.subject_id.is_some());
+    assert!(created.subject_created);
+    let again = store::merge(
+        &conn,
+        &Patch {
+            key: Some(key("row-b")),
+            title: Some("B".into()),
+            body: Some("body".into()),
+            subject_key: Some("jane-doe".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(again.subject_id, created.subject_id);
+    assert!(!again.subject_created);
+    let plain = store::merge(
+        &conn,
+        &Patch {
+            key: Some(key("row-c")),
+            title: Some("C".into()),
+            body: Some("body".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(plain.subject_id, None);
+    assert_eq!(plain.subject_key, None);
+    assert!(!plain.subject_created);
 }

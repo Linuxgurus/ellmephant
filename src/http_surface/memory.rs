@@ -161,6 +161,59 @@ pub async fn search(
     }
 }
 
+pub async fn subject_search(
+    server: Server,
+    _caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+) -> ApiResult<Response> {
+    let params = Params::parse(raw.as_deref());
+    let json = params.json();
+    let query = params
+        .maybe("query")
+        .or_else(|| params.maybe("q"))
+        .map(ToString::to_string);
+    let prefix = params.maybe("prefix").map(ToString::to_string);
+    let limit = match params.parse_as::<usize>("limit") {
+        Ok(v) => v
+            .unwrap_or(store::subject::SEARCH_DEFAULT_LIMIT)
+            .clamp(1, store::subject::SEARCH_MAX_LIMIT),
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    match server
+        .with_read("subject_search", move |s| {
+            s.subject_search(query.as_deref(), prefix.as_deref(), limit)
+        })
+        .await
+    {
+        Ok(rows) => present(
+            StatusCode::OK,
+            json,
+            &report(
+                rows,
+                |rows| {
+                    json_ok(serde_json::json!({
+                        "subjects": rows,
+                        "count": rows.len(),
+                    }))
+                },
+                |rows| {
+                    if rows.is_empty() {
+                        "no subjects".to_string()
+                    } else {
+                        rows.iter()
+                            .map(|r| {
+                                format!("{}  id={}  memories={}\n", r.key, r.id, r.memory_count)
+                            })
+                            .collect::<Vec<_>>()
+                            .join("")
+                    }
+                },
+            ),
+        ),
+        Err(e) => Err(ApiError::store(json, e)),
+    }
+}
+
 pub async fn reminisce(
     server: Server,
     _caller: crate::identity::Caller,

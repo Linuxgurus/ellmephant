@@ -151,6 +151,7 @@ fn routes(
         )
         .route("/memory", axum::routing::post(surface::upsert))
         .route("/search", axum::routing::get(surface::search))
+        .route("/subjects", axum::routing::get(surface::subject_search))
         .route("/reminisce", axum::routing::get(surface::reminisce))
         .route("/dupes", axum::routing::get(surface::dupes))
         .route("/garbage", axum::routing::get(surface::garbage))

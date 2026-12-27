@@ -237,6 +237,8 @@ fn memory_patch_text(text: &str) -> Result<(store::Patch, Option<String>), Strin
             version_note: fm.version_note,
             expected_version: None,
             force: fm.force.unwrap_or(false),
+            subject_key: None,
+            subject_id: None,
         },
         None,
     ))
@@ -258,6 +260,7 @@ struct MemoryJson {
     from_record: Option<i64>,
     expected_version: Option<i64>,
     force: Option<bool>,
+    subject_key: Option<String>,
 }
 
 fn memory_patch_json(bytes: &[u8]) -> Result<(store::Patch, Option<String>), String> {
@@ -278,6 +281,8 @@ fn memory_patch_json(bytes: &[u8]) -> Result<(store::Patch, Option<String>), Str
             version_note: m.version_note,
             expected_version: m.expected_version,
             force: m.force.unwrap_or(false),
+            subject_key: m.subject_key,
+            subject_id: None,
         },
         as_pen,
     ))

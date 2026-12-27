@@ -59,6 +59,7 @@ fn row_to_memory(r: &rusqlite::Row<'_>) -> rusqlite::Result<Memory> {
         edited_by: r.get(13)?,
         keep_until: r.get(14)?,
         from_record: r.get(15)?,
+        ..Default::default()
     })
 }
 

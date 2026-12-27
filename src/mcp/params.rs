@@ -222,6 +222,11 @@ pub struct UpsertParams {
         description = "Write only if the memory is STILL at this `version` (the field `memory_get` returns). A mismatch writes nothing and returns `status: conflict` with the current version — the safe way to read-modify-write (a bank balance, a counter). `0` means 'this key does not exist yet'. Omit for last-write-wins."
     )]
     pub expected_version: Option<i64>,
+    #[serde(default)]
+    #[schemars(
+        description = "Subject (identity) key for a NEW memory row: attach this row to an existing subject (or a legacy memory key, which is backfilled on touch), or mint a new subject with that key. Omit to mint a subject keyed by this memory's own key. Ignored on rewrite — the row keeps its subject_id."
+    )]
+    pub subject_key: Option<String>,
 }
 
 impl UpsertParams {
@@ -240,6 +245,8 @@ impl UpsertParams {
             version_note: self.version_note,
             expected_version: self.expected_version,
             force: self.force.unwrap_or(false),
+            subject_key: self.subject_key,
+            subject_id: None,
         })
     }
 }

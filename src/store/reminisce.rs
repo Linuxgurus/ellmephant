@@ -32,7 +32,7 @@ pub fn short_term(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Sh
     };
     let now = clock::now(conn)?;
     let mut stmt = conn.prepare(
-        "SELECT st.id, st.information, st.about, st.facts, st.tags, st.created, st.expiration, \
+        "SELECT st.id, st.information, st.subject_key, st.facts, st.tags, st.created, st.expiration, \
                 st.status, st.pen
            FROM short_term_fts
            JOIN short_term st ON st.id = short_term_fts.rowid

@@ -403,6 +403,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0080_drop_ownership_visibility.sql"),
         "drop ownership and visibility: memory owner/audience, pen_event, private_read, short_term audience, config ACL; remove commons sentinel (#485)",
     ),
+    (
+        81,
+        include_str!("../../migrations/0081_subject_identity.sql"),
+        "subject identity: subject table, memory/short_term subject_id, short_term.about -> subject_key, short_term grouping config seeds (#487/#489)",
+    ),
 ];
 
 pub const COMMONS_REPORT: &str = "migration.0065.commons_state";

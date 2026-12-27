@@ -441,7 +441,7 @@ fn enqueue_about(
     let facts_json = serde_json::to_string(facts).unwrap();
     let tags_json = serde_json::to_string(tags).unwrap();
     conn.execute(
-        "INSERT INTO short_term (information, about, facts, tags, pen, kind, status) \
+        "INSERT INTO short_term (information, subject_key, facts, tags, pen, kind, status) \
          VALUES (?1, ?2, ?3, ?4, 'stet', 'remember', 'pending')",
         rusqlite::params![information, about, facts_json, tags_json],
     )

@@ -168,7 +168,7 @@ pub fn learn(
     let affects_json = encode_list(&clean_affects);
     conn.execute(
         "INSERT INTO short_term \
-           (information, about, facts, tags, affects, pen, kind, expiration, status) \
+           (information, subject_key, facts, tags, affects, pen, kind, expiration, status) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'remember', ?7, 'pending')",
         params![
             information,

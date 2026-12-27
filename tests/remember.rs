@@ -95,7 +95,7 @@ fn under_cap_enqueues_pending_for_the_pen_and_creates_no_memory_row() {
     .expect("learn");
     let (information, about, facts, tags): (String, String, String, String) = conn
         .query_row(
-            "SELECT information, about, facts, tags FROM short_term WHERE id = ?1",
+            "SELECT information, subject_key, facts, tags FROM short_term WHERE id = ?1",
             [id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
@@ -371,7 +371,7 @@ async fn learn_over_http_returns_pending_and_uses_the_proven_pen() {
         Option<String>,
     ) = conn
         .query_row(
-            "SELECT pen, about, facts, tags, affects, expiration FROM short_term WHERE id = ?1",
+            "SELECT pen, subject_key, facts, tags, affects, expiration FROM short_term WHERE id = ?1",
             [id],
             |r| {
                 Ok((
@@ -430,7 +430,7 @@ async fn learn_over_http_accepts_newline_string_facts_and_normalises_tags() {
     let conn = db::open(&Paths::from_root(dir.path())).expect("open");
     let (about, facts, tags): (String, String, String) = conn
         .query_row(
-            "SELECT about, facts, tags FROM short_term ORDER BY id DESC LIMIT 1",
+            "SELECT subject_key, facts, tags FROM short_term ORDER BY id DESC LIMIT 1",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )

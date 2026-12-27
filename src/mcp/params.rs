@@ -1296,19 +1296,26 @@ with no `filed_key` older than the hold returns to `pending` (crash recovery). R
 `{item: null}` when nothing is claimable).";
 
 pub(super) const SHORT_TERM_NEIGHBOURS_DESCRIPTION: &str = "\
-Advisory long-term context for one short-term item id: the nearest LONG-TERM memories by semantic \
-search over the item's information (no lexical leg; no visits/audit bump, no writes), plus every \
-memory named in the item's `affects` hints with `via: \"affects\"` even when search missed it. \
-Returns `{item, neighbours}` with each neighbour's `key`, `title`, `snippet`, `via` \
-(semantic/affects), `distance` — enough to decide create/rewrite/discard, not a verdict. Expired rows are refused by id. Queue neighbours \
-(other short_term rows) are pulled by `short_term_group_pull`. Order: claim → neighbours or \
-group_pull → write the memory row via `memory_upsert`/`memory_fold` (a created row sets \
-`origin = \"short_term:<id>\"`) → receipt. Prefer small, linked rows: write a focused memory (one \
-claim/entity), link related neighbours by key as `[[key]]` in the body, and when a group of items \
-would make one fat row split it into several small rows instead. In the receipt, say what happened \
-to each `affects` hint (rewrote / retired / linked / left alone); if a related neighbour was not \
-linked, say why in the receipt. Store verb only: no model/key/prompt.";
-
+Candidate long-term memories for one short-term item's GROUP (all queue rows sharing its \
+group_id, or just the item when ungrouped; no assertions/writes/visits). Sources: exact \
+`subject_id` join (primary), per-fact semantic KNN over the memory index (top-4 per queue fact, \
+max_distance 0.52, deduped by key keeping min distance), `affects` hints by key, and tag overlap \
+as a hint/rerank count (metadata only, never identity). No subject-embedding KNN and no \
+subject_key-string KNN in v1. The union is capped at 10 shown rows, with slots reserved for \
+anchor-passing candidates so a distance-first sort never cuts the row the consolidator would \
+link to. Each neighbour carries `key`, `title`, `tags`, `chars`, `snippet`, `via` \
+(`subject`/`semantic`/`affects`, joined with `+` when several), optional `distance`, \
+`same_entity`, `tag_overlap`, `anchor_score`. `same_entity` is true on exact `subject_id` \
+equality, or (legacy `subject_id = null` rows only) when BOTH anchor_score >= 1 on key+title \
+with a relative high-df cutoff (`df <= max(25, ceil(0.01*rows))`, stopword-filtered tokens) AND \
+semantic support (arrived from per-fact KNN within distance), and only the top 1-2 by anchor \
+score; everything else is false. Returns `{item, neighbours, counts}` where counts are \
+`union_candidates`, `candidates` (shown), `same_entity_true`, `same_entity_false`, `tag_overlap`, \
+`anchor_pass`, `would_create_while_candidate_existed`. Cross-subject candidates are LINK-ONLY: \
+put `[[candidate]]` only in the row you WRITE; the candidate is untouched; never \
+rewrite/merge/rebalance into a non-`same_entity` row. Expired rows are refused by id. Order: \
+claim → group_pull → neighbours → write memory (`memory_upsert`/`memory_fold`) → receipt. Store \
+verb only: no model/key/prompt.";
 pub(super) const SHORT_TERM_GROUP_PULL_DESCRIPTION: &str = "\
 Pull ONE consolidation group: pick the oldest pending `kind = remember` seed past the hold \
 (`short_term_hold_secs` config item, default 3600s since `created`; an item inside the hold is not a \
@@ -1427,7 +1434,7 @@ pub struct ShortTermNeighboursParams {
     #[schemars(description = "The short-term item id (the `id` short_term_claim returned).")]
     pub id: i64,
     #[schemars(
-        description = "How many long-term retrieval hits to bring back (default 8, max 50); `affects` hints are appended in addition (at most 16)."
+        description = "Legacy limit (ignored for candidate selection: the union is capped at 10 shown rows with reserved anchor-pass slots)."
     )]
     pub limit: Option<usize>,
 }

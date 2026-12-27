@@ -166,6 +166,7 @@ fn legacy_row_needs_both_anchor_and_semantic_support_for_same_entity() {
     assert!(cand.anchor_score.unwrap() >= 1.0);
     assert!(cand.same_entity);
     assert_eq!(out.counts.same_entity_true, 1);
+    assert!(out.semantic_error.is_none(), "{:?}", out.semantic_error);
 
     // Anchor passes but no semantic support (arrived only via affects) -> false.
     let id2 = enqueue_item(&conn, "jane-doe", None, None, &[], &["jane-doe-face"]);
@@ -184,6 +185,13 @@ fn legacy_row_needs_both_anchor_and_semantic_support_for_same_entity() {
     assert_eq!(out2.counts.same_entity_true, 0);
     assert_eq!(out2.counts.anchor_pass, 1);
     assert!(out2.counts.would_create_while_candidate_existed);
+    assert!(
+        out2.semantic_error
+            .as_deref()
+            .is_some_and(|e| e.contains("no stored vector and no embedder")),
+        "{:?}",
+        out2.semantic_error
+    );
 }
 
 #[test]

@@ -1311,7 +1311,8 @@ with a relative high-df cutoff (`df <= max(25, ceil(0.01*rows))`, stopword-filte
 semantic support (arrived from per-fact KNN within distance), and only the top 1-2 by anchor \
 score; everything else is false. Returns `{item, neighbours, counts}` where counts are \
 `union_candidates`, `candidates` (shown), `same_entity_true`, `same_entity_false`, `tag_overlap`, \
-`anchor_pass`, `would_create_while_candidate_existed`. Cross-subject candidates are LINK-ONLY: \
+`anchor_pass`, `would_create_while_candidate_existed`, plus `semantic_error` (null unless a \
+fact's semantic leg could not run). Cross-subject candidates are LINK-ONLY: \
 put `[[candidate]]` only in the row you WRITE; the candidate is untouched; never \
 rewrite/merge/rebalance into a non-`same_entity` row. Expired rows are refused by id. Order: \
 claim → group_pull → neighbours → write memory (`memory_upsert`/`memory_fold`) → receipt. Store \

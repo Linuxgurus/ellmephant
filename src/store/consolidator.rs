@@ -142,6 +142,8 @@ pub struct Neighbours {
     /// item when it has no group_id).
     pub neighbours: Vec<Neighbour>,
     pub counts: CandidateCounts,
+    /// Semantic candidate leg diagnostic (#493): None when all facts were queried cleanly.
+    pub semantic_error: Option<String>,
 }
 
 fn row_to_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
@@ -741,7 +743,7 @@ pub fn neighbours(
     } else {
         vec![item.clone()]
     };
-    let (candidates, counts) = candidates::query(conn, embedder, &group_items)?;
+    let (candidates, counts, semantic_error) = candidates::query(conn, embedder, &group_items)?;
     let mut neighbours = Vec::with_capacity(candidates.len());
     for c in &candidates {
         neighbours.push(candidates::to_neighbour(conn, c)?);
@@ -750,5 +752,6 @@ pub fn neighbours(
         item,
         neighbours,
         counts,
+        semantic_error,
     })
 }

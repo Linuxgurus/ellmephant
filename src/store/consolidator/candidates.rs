@@ -189,7 +189,7 @@ pub(super) fn query(
     conn: &Connection,
     embedder: Option<&dyn Embedder>,
     items: &[Item],
-) -> Result<(Vec<Cand>, CandidateCounts)> {
+) -> Result<(Vec<Cand>, CandidateCounts, Option<String>)> {
     let now = clock::now(conn)?;
     let mut stmt = conn
         .prepare("SELECT id, key, title, tags, subject_id, keep_until FROM memory ORDER BY id")?;
@@ -270,19 +270,33 @@ pub(super) fn query(
 
     // Per-fact semantic KNN: each queue row is one fact (legacy rows may carry several facts in
     // one vector, but the vector is per row).
-    let mut knn_error = None;
+    let mut semantic_reasons: Vec<String> = Vec::new();
     for item in items {
-        let vector: Option<Vec<f32>> = conn
+        let stored: Option<Vec<u8>> = conn
             .query_row(
                 "SELECT embedding FROM short_term_vec WHERE vector_id = ?1",
                 params![item.id],
                 |r| r.get::<_, Vec<u8>>(0),
             )
-            .ok()
-            .map(|blob| vec::from_blob(&blob))
-            .or_else(|| embedder.and_then(|e| e.embed_query(&item.information).ok()));
+            .ok();
+        let vector: Option<Vec<f32>> = match stored {
+            Some(blob) => Some(vec::from_blob(&blob)),
+            None => match embedder {
+                Some(e) => match e.embed_query(&item.information) {
+                    Ok(v) => Some(v),
+                    Err(err) => {
+                        semantic_reasons.push(format!("embed query failed: {err}"));
+                        None
+                    }
+                },
+                None => {
+                    semantic_reasons
+                        .push("no stored vector and no embedder for a queue fact".to_string());
+                    None
+                }
+            },
+        };
         let Some(vector) = vector else {
-            knn_error = Some("no vector for a queue fact and no embedder".to_string());
             continue;
         };
         match vec::knn(
@@ -301,11 +315,13 @@ pub(super) fn query(
                     }
                 }
             }
-            Err(err) => knn_error = Some(err.to_string()),
+            Err(err) => semantic_reasons.push(format!("semantic KNN failed: {err}")),
         }
     }
-    let _ = knn_error;
-
+    semantic_reasons.sort();
+    semantic_reasons.dedup();
+    let semantic_error = (!semantic_reasons.is_empty())
+        .then(|| format!("semantic leg unavailable: {}", semantic_reasons.join("; ")));
     // Affects hints by key.
     for item in items {
         for key in &item.affects {
@@ -406,16 +422,18 @@ pub(super) fn query(
         would_create_while_candidate_existed: !chosen.is_empty()
             && !chosen.iter().any(|c| c.same_entity),
     };
-    Ok((chosen, counts))
+    Ok((chosen, counts, semantic_error))
 }
 
 pub(super) fn to_neighbour(conn: &Connection, c: &Cand) -> Result<super::Neighbour> {
-    let snippet = crate::store::get(conn, &c.key)?
-        .map(|memory| crate::search::snippet(&memory.body, crate::search::SNIPPET_CHARS))
-        .unwrap_or_default();
-    let chars = crate::store::get(conn, &c.key)?
-        .map(|m| m.body.chars().count())
-        .unwrap_or(0);
+    let memory = crate::store::get(conn, &c.key)?;
+    let (snippet, chars) = match memory {
+        Some(m) => (
+            crate::search::snippet(&m.body, crate::search::SNIPPET_CHARS),
+            m.body.chars().count(),
+        ),
+        None => (String::new(), 0),
+    };
     Ok(super::Neighbour {
         key: c.key.clone(),
         title: c.title.clone(),

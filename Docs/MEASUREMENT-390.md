@@ -93,3 +93,58 @@ write its own grade):
    worker or hold is wrong; a failed relearning gate means the discard judgement or cap is wrong.
 3. **Only then** decide whether `learn()` becomes the only door for other pens. The trial is
    `stet` only until every gate above passes.
+
+---
+
+## #488 replay gate (2026-12-27, read-only, no model calls)
+
+Pre-code gate for #487 v6.5.2. Harness: `cargo run --example replay_487 -- <copy-root> [limit]`
+(reads `<copy-root>/memory.db` read-only; the copy was taken from the live `stet-memory` pod on
+2026-12-27, schema 80, 2,301 memory rows). Replayed the first 20 filed `remember` short_term items
+(ids 1–8, 10, 12–22; live copy now has 22 filed, ids 24–25 post-date the issue).
+
+**Method / limits.** Per-fact vectors do not exist yet, so KNN legs use the stored single row
+vector as a blob proxy (top-4 and top-8, distance <= 0.52); semantic support for a shown candidate
+is blob-vector distance <= 0.52; candidates are the union of blob-proxy KNN + affects + tag-overlap
+expansion, displayed capped at 10; `same_entity=true` only when anchor passes AND semantic support,
+top 2 by anchor score among the shown 10. Per-fact vector recall, split/rebalance/merge, and live
+`subject_key` hit rate cannot be tested here.
+
+**Subject resolution baseline.** 0/20 exact `subject.key` hits (pre-0081 table absent), 0/20 exact
+`memory.key` hits; 20/20 would-mint new keys from legacy `about` slugs. Groups: 20 distinct
+normalised `subject_key` buckets. The 3 bin items (16–18) are 3 separate buckets
+(`bin-cold-shelf`, `bin-eldest`, `bin-unsung`) and share filed_key
+`bin-readers-cold-shelf-eldest-unsung` — they each annotate that row `same_entity=true` and the
+shared row is the recorded multi-subject exception. #488 acceptance (e) said "ONE group"; under
+the v6.5 hard gate (same normalised subject_key) they are not one group (case/spacing normaliser
+check passes: `bin-cold-shelf`).
+
+**Anchor cycling (all 2,301 rows, recall of filed_key / mean candidates):** shared_tokens>=1 19/20
+223.6; >=2 17/20 17.3; >=3 15/20 2.5; trigram_key>=0.3 17/20 6.8; >=0.4 15/20 2.1; >=0.5 12/20
+1.1; distinctive_tokens(df<=25)>=1 18/20 20.1; >=2 11/20 1.4; distinctive(df<=80)>=1 19/20 65.0;
+combined(trigram+0.5*distinctive25)>=0.3 19/20 25.1.
+
+**Candidate-set cycling (two-signal same_entity recall):** shared_tokens>=1 16/20 (misses
+19,12,13,21); shared>=2 15/20; shared>=3 13/20; trigram>=0.3 14/20; >=0.4 13/20; >=0.5 11/20;
+distinctive(df<=25)>=1 16/20 (misses 12,22,13,21; 29 true candidates); distinctive<=80>=1 16/20;
+combined>=0.3 14/20. **No simple bar reaches >=17/20.** Chosen for the report:
+`distinctive_tokens(df<=25) >= 1` (best same_entity recall, fewest true candidates).
+
+**Acceptance:** (a) RECALL filed_key in candidate union **20/20**; in top-10 shown **18/20** (misses
+13,21). (b) same_entity for filed_key **16/20** at the chosen bar — **FAIL by 1** (expected >=17/20;
+misses 12,22,13,21). (c) false positives printed: 29 same_entity=true rows (<=40), read them in the
+tool output. (d) flags: item 15 predicted target differs from filed_key (preload row vs projects
+row); items 12,13,21 would-create with reason class semantic far/semantic far/anchor low; item 22
+anchor low (all its shared tokens are common: df 28–74 > 25; under shared>=1 it passes but item 19
+does not). (e) bin items documented above. (f) one cross-subject flag: bin row receives 3
+subject_keys (legitimate exception). (g) identity tokens: 19/20 actual filed rows share >=1 anchor
+token with the slug; item 13 does not (its old about was not the filing anchor).
+
+**Cause of the one-point shortfall.** Items 12, 13, 21 fail semantic support only because the
+blob vector is chunk-averaged: item 12 has no vector hit at all, item 13 ranks 874th (dist 0.604),
+item 21 ranks 18th (dist 0.526, just over 0.52). Per-fact vectors are expected to carry them — the
+central claim this replay says it cannot test. Item 22 is the anchor-generic case (shared tokens
+all above df 25). Recommendation: proceed to #493 with the two-signal bar
+`distinctive_tokens(df<=25) >= 1` (or `shared_tokens >= 1`) and treat the 16/20 as the pre-per-fact
+baseline to beat after one-row-per-fact vectors exist; no bar/rule change in this replay raises it
+to 17 without per-fact vectors.

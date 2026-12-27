@@ -389,6 +389,8 @@ fn document(ctx: &rules::WriteCtx<'_>) -> Result<(Memory, bool)> {
             from_record: patch
                 .from_record
                 .or_else(|| old.and_then(|o| o.from_record)),
+            subject_key: patch.subject_key.clone(),
+            subject_id: patch.subject_id,
             ..Default::default()
         },
         old.is_none(),
@@ -434,6 +436,8 @@ fn apply(tx: &Connection, mem: &Memory, prepared: &Prepared) -> Result<i64> {
     let pending = prepared.changes_document(mem);
     let id = match prepared.existing {
         Some((id, _, _, _)) => {
+            let subject_id =
+                super::subject::for_rewrite(tx, id, prepared.key.as_str(), mem.subject_id)?;
             if pending {
                 version::snapshot(
                     tx,
@@ -443,10 +447,18 @@ fn apply(tx: &Connection, mem: &Memory, prepared: &Prepared) -> Result<i64> {
                     prepared.note.as_deref(),
                 )?;
             }
-            update_row(tx, id, mem)?;
+            update_row(tx, id, mem, subject_id)?;
             id
         }
-        None => insert_row(tx, &prepared.key, mem)?,
+        None => {
+            let subject_id = super::subject::for_create(
+                tx,
+                prepared.key.as_str(),
+                mem.subject_key.as_deref(),
+                mem.subject_id,
+            )?;
+            insert_row(tx, &prepared.key, mem, subject_id)?
+        }
     };
     write_links(tx, id, &prepared.key, &mem.body)?;
     if pending {
@@ -473,7 +485,7 @@ fn ensure_pen(conn: &Connection, name: &Pen) -> Result<()> {
     Ok(())
 }
 
-fn update_row(tx: &Connection, id: i64, mem: &Memory) -> Result<()> {
+fn update_row(tx: &Connection, id: i64, mem: &Memory, subject_id: i64) -> Result<()> {
     tx.execute(
         "UPDATE memory
             SET title = ?2, body = ?3, tags = ?4, source = ?5,
@@ -482,7 +494,8 @@ fn update_row(tx: &Connection, id: i64, mem: &Memory) -> Result<()> {
                 edited_by = COALESCE(?9, ?7, edited_by),
                 updated = COALESCE(NULLIF(?6, ''), datetime('now')),
                 keep_until = ?10,
-                from_record = ?11
+                from_record = ?11,
+                subject_id = ?12
           WHERE id = ?1",
         params![
             id,
@@ -496,23 +509,24 @@ fn update_row(tx: &Connection, id: i64, mem: &Memory) -> Result<()> {
             mem.edited_by,
             mem.keep_until,
             mem.from_record,
+            subject_id,
         ],
     )?;
     Ok(())
 }
 
-fn insert_row(tx: &Connection, key: &str, mem: &Memory) -> Result<i64> {
+fn insert_row(tx: &Connection, key: &str, mem: &Memory, subject_id: i64) -> Result<i64> {
     if let Some(name) = mem.asserted_by.as_ref() {
         ensure_pen(tx, name)?;
     }
     tx.execute(
         "INSERT INTO memory (key, title, body, tags, source, created, updated, asserted_by, origin,
-                            edited_by, keep_until, from_record)
+                            edited_by, keep_until, from_record, subject_id)
          VALUES (?1, ?2, ?3, ?4, ?5,
                  COALESCE(NULLIF(?6, ''), datetime('now')),
                  COALESCE(NULLIF(?7, ''), datetime('now')),
                  COALESCE(?8, 'anonymous'), ?9,
-                 COALESCE(?10, ?8, 'anonymous'), ?11, ?12)",
+                 COALESCE(?10, ?8, 'anonymous'), ?11, ?12, ?13)",
         params![
             key,
             mem.title,
@@ -526,6 +540,7 @@ fn insert_row(tx: &Connection, key: &str, mem: &Memory) -> Result<i64> {
             mem.edited_by,
             mem.keep_until,
             mem.from_record,
+            subject_id,
         ],
     )?;
     Ok(tx.last_insert_rowid())

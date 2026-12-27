@@ -332,6 +332,7 @@ pub fn merge_into(
 
     let tx = conn.unchecked_transaction()?;
     if !integrated.is_empty() {
+        crate::store::subject::backfill_on_touch(&tx, into_id, into.as_str())?;
         let body = format!("{}\n{}", into_body.trim_end(), integrated.join("\n"));
         into_after = body.clone();
         let keep_until = crate::store::clock::earlier(from_keep.as_deref(), into_keep.as_deref());
@@ -486,6 +487,7 @@ pub fn fold_into(
         });
     }
 
+    crate::store::subject::backfill_on_touch(&tx, into_id, into.as_str())?;
     let body = format!("{}\n{}", into_body.trim_end(), integrated.join("\n"));
     crate::store::version::snapshot(
         &tx,

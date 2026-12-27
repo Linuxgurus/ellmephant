@@ -35,6 +35,7 @@ pub mod slug;
 pub mod snapshot;
 pub mod stats;
 pub mod style;
+pub mod subject;
 pub mod tags;
 pub mod version;
 
@@ -94,6 +95,12 @@ pub struct Memory {
     pub times_useful: i64,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub version: Option<i64>,
+    /// Optional explicit subject for a NEW row (#491); ignored on rewrite.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub subject_key: Option<String>,
+    /// Optional explicit subject id (internal; split parts inherit the parent's).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub subject_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -113,6 +120,8 @@ pub struct Patch {
     pub force: bool,
     pub version_note: Option<String>,
     pub expected_version: Option<i64>,
+    pub subject_key: Option<String>,
+    pub subject_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

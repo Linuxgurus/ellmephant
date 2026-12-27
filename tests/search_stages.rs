@@ -236,12 +236,16 @@ fn semantic_only_filters_the_leg_arrays_before_fusion_and_the_cut() {
             .collect::<Vec<_>>(),
         ["both-row", "semantic-row"]
     );
-    let lexical = bundle.lexical.as_ref().expect("lexical leg ran");
-    assert_eq!(
-        lexical.iter().map(|h| h.key.as_str()).collect::<Vec<_>>(),
-        ["both-row"],
-        "the lexical array descends from the semantic_only-filtered union: {:?}",
-        lexical.iter().map(|h| &h.key).collect::<Vec<_>>()
+    assert!(
+        bundle.lexical.is_none(),
+        "semantic_only skips the lexical leg entirely (no lexical array), not just filters it"
+    );
+    let hits: Vec<&str> = bundle.hits.iter().map(|h| h.key.as_str()).collect();
+    assert!(hits.contains(&"both-row"), "{hits:?}");
+    assert!(hits.contains(&"semantic-row"), "{hits:?}");
+    assert!(
+        !hits.contains(&"lexical-row"),
+        "lexical-only row stays out of the semantic_only hits: {hits:?}"
     );
 }
 

@@ -210,7 +210,10 @@ async fn tools_round_trip_over_the_transport() {
     )
     .await;
     let found: serde_json::Value = serde_json::from_str(&text(&found)).expect("search json");
-    assert_eq!(found["cols"], serde_json::json!(["key", "via"]));
+    assert_eq!(
+        found["cols"],
+        serde_json::json!(["key", "via", "subject_key", "subject_id"])
+    );
     assert_eq!(found["hits"][0][0], serde_json::json!("infra-logs"));
 
     let named = call(
@@ -222,7 +225,14 @@ async fn tools_round_trip_over_the_transport() {
     let named: serde_json::Value = serde_json::from_str(&text(&named)).expect("search json");
     assert_eq!(
         named["cols"],
-        serde_json::json!(["key", "via", "title", "distance"])
+        serde_json::json!([
+            "key",
+            "via",
+            "subject_key",
+            "subject_id",
+            "title",
+            "distance"
+        ])
     );
     assert_eq!(named["hits"][0][0], serde_json::json!("infra-logs"));
 
@@ -625,7 +635,10 @@ async fn search_filters_round_trip() {
     )
     .await;
     let filtered: serde_json::Value = serde_json::from_str(&text(&filtered)).expect("search json");
-    assert_eq!(filtered["cols"], serde_json::json!(["key", "via"]));
+    assert_eq!(
+        filtered["cols"],
+        serde_json::json!(["key", "via", "subject_key", "subject_id"])
+    );
     assert_eq!(filtered["hits"].as_array().unwrap().len(), 1);
     assert_eq!(filtered["hits"][0][0], serde_json::json!("note-long"));
 

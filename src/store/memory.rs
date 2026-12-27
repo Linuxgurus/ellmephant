@@ -38,7 +38,8 @@ const MEMORY_COLUMNS: &str = "id, key, title, body, tags, source, created, updat
      (SELECT COALESCE(MAX(n), 0) + 1 FROM memory_version \
        WHERE type = 'memory' AND key = memory.key) AS version, \
      asserted_by, origin, edited_by, \
-     keep_until, from_record";
+     keep_until, from_record, subject_id, \
+     COALESCE((SELECT key FROM subject WHERE id = memory.subject_id), memory.key) AS subject_key";
 
 fn row_to_memory(r: &rusqlite::Row<'_>) -> rusqlite::Result<Memory> {
     let tags: String = r.get(4)?;
@@ -59,7 +60,8 @@ fn row_to_memory(r: &rusqlite::Row<'_>) -> rusqlite::Result<Memory> {
         edited_by: r.get(13)?,
         keep_until: r.get(14)?,
         from_record: r.get(15)?,
-        ..Default::default()
+        subject_id: r.get(16)?,
+        subject_key: Some(r.get(17)?),
     })
 }
 

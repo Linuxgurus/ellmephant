@@ -56,24 +56,55 @@ impl Session {
         q: &Query,
     ) -> Result<(Bundle, Option<store::reminisce::ShortTermLeg>)> {
         let bundle = self.search(q)?;
-        let Some(text) = q
-            .text
-            .as_deref()
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-        else {
-            return Ok((bundle, None));
-        };
         if q.key.is_some() {
             return Ok((bundle, None));
         }
+        let text = q
+            .text
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
+        let subject_key = q
+            .subject_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty());
+        if text.is_none() && subject_key.is_none() {
+            return Ok((bundle, None));
+        }
         let limit = q.k.clamp(1, store::reminisce::DEFAULT_LIMIT);
-        let leg = match self.reminisce_short_term(text, limit) {
-            Ok(items) => store::reminisce::ShortTermLeg { items, error: None },
-            Err(error) => store::reminisce::ShortTermLeg {
-                items: Vec::new(),
-                error: Some(format!("short-term lookup failed: {error}")),
-            },
+        let leg = match (text, subject_key) {
+            (Some(text), subject_filter) => {
+                let result = self.reminisce_short_term(text, limit).and_then(|items| {
+                    let mut out = Vec::new();
+                    for item in items {
+                        if let Some(raw) = subject_filter
+                            && !store::reminisce::item_matches_subject_key(&self.conn, &item, raw)?
+                        {
+                            continue;
+                        }
+                        out.push(item);
+                    }
+                    Ok(out)
+                });
+                match result {
+                    Ok(items) => store::reminisce::ShortTermLeg { items, error: None },
+                    Err(error) => store::reminisce::ShortTermLeg {
+                        items: Vec::new(),
+                        error: Some(format!("short-term lookup failed: {error}")),
+                    },
+                }
+            }
+            (None, Some(raw)) => {
+                match store::reminisce::pending_for_subject_key(&self.conn, raw, limit) {
+                    Ok(items) => store::reminisce::ShortTermLeg { items, error: None },
+                    Err(error) => store::reminisce::ShortTermLeg {
+                        items: Vec::new(),
+                        error: Some(format!("short-term lookup failed: {error}")),
+                    },
+                }
+            }
+            (None, None) => unreachable!(),
         };
         if leg.items.is_empty() && leg.error.is_none() {
             return Ok((bundle, None));

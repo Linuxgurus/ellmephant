@@ -394,6 +394,7 @@ fn search_params(p: &Params) -> Result<SearchParams, String> {
         updated_after: p.maybe("updated_after").map(ToString::to_string),
         updated_before: p.maybe("updated_before").map(ToString::to_string),
         key: p.maybe("key").map(ToString::to_string),
+        subject_key: p.maybe("subject_key").map(ToString::to_string),
         key_prefix: p
             .maybe("key_prefix")
             .map(|v| bool_param(v, "key_prefix"))

@@ -17,18 +17,18 @@ use serde::{Deserialize, Serialize};
 use crate::embed::Embedder;
 use crate::error::{Error, Result};
 use crate::names::{Key, Pen};
-use crate::search::{self, Query};
 use crate::store::{clock, pen as pens};
 
+mod candidates;
 mod decisions;
 mod discard;
 mod group;
-mod hints;
 mod rewrite;
 
 use decisions::{body_chars, previous_body_chars, record_decision};
 use discard::move_forget_to_discard;
 
+pub use candidates::CandidateCounts;
 pub(crate) use group::group_pull_with;
 pub use group::{
     DEFAULT_GROUP_LIMIT, DEFAULT_HOLD_SECS, GroupItem, GroupPull, HOLD_CONFIG_KEY, MAX_GROUP_LIMIT,
@@ -125,12 +125,25 @@ pub struct Neighbour {
     pub distance: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
+    /// True on exact subject_id equality, or on a legacy null row with anchor pass + semantic
+    /// support and top-1/2 by anchor score (#493).
+    pub same_entity: bool,
+    /// Tags shared between the queue group and this candidate (metadata hint, never identity).
+    pub tag_overlap: usize,
+    /// Distinctive shared-token anchor score against the group's normalised subject_key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchor_score: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Neighbours {
     pub item: Item,
+    /// Candidate rows for the item's group (all pending/grouped rows with its group_id; just the
+    /// item when it has no group_id).
     pub neighbours: Vec<Neighbour>,
+    pub counts: CandidateCounts,
+    /// Semantic candidate leg diagnostic (#493): None when all facts were queried cleanly.
+    pub semantic_error: Option<String>,
 }
 
 fn row_to_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
@@ -695,14 +708,14 @@ pub fn list(conn: &Connection, status: Option<&str>, limit: usize) -> Result<Vec
     Ok(out)
 }
 
-/// Advisory long-term neighbours for one short-term item: semantic + lexical via
-/// `search::run` (the existing search path). No visits/audit bump.
+/// Candidate memories for one short-term item's group (#493): exact subject join + per-fact
+/// semantic KNN + affects, tag overlap as hint, same_entity two-signal annotation. No visits/audit.
 pub fn neighbours(
     conn: &Connection,
     embedder: Option<&dyn Embedder>,
     id: i64,
-    limit: usize,
-    max_distance: Option<f32>,
+    _limit: usize,
+    _max_distance: Option<f32>,
 ) -> Result<Neighbours> {
     let now = clock::now(conn)?;
     let Some(mut item) = fetch(conn, id)? else {
@@ -718,36 +731,27 @@ pub fn neighbours(
         )));
     }
     item.age_s = age_of(conn, &now, &item.created)?;
-    let limit = limit.clamp(1, MAX_NEIGHBOURS);
-    let query = Query {
-        text: Some(item.information.clone()),
-        k: limit,
-        max_distance,
-        semantic_only: true,
-        ..Default::default()
+    let group_items: Vec<Item> = if let Some(group_id) = item.group_id.as_deref() {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM short_term
+              WHERE group_id = ?1
+                AND (expiration IS NULL OR expiration > ?2)
+              ORDER BY id ASC"
+        ))?;
+        let rows = stmt.query_map(params![group_id, now], row_to_item)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    } else {
+        vec![item.clone()]
     };
-    let bundle = search::run(conn, embedder, &query)?;
-    let mut neighbours = Vec::new();
-    for hit in bundle.hits.into_iter().take(limit) {
-        let snippet = crate::store::get(conn, &hit.key)?
-            .map(|memory| search::snippet(&memory.body, search::SNIPPET_CHARS))
-            .unwrap_or_default();
-        let via = if item.affects.contains(&hit.key) {
-            "affects".to_string()
-        } else {
-            hit.via.name().to_string()
-        };
-        neighbours.push(Neighbour {
-            key: hit.key,
-            title: hit.title,
-            tags: hit.tags,
-            chars: hit.chars,
-            snippet,
-            via,
-            distance: hit.distance,
-            score: hit.score,
-        });
+    let (candidates, counts, semantic_error) = candidates::query(conn, embedder, &group_items)?;
+    let mut neighbours = Vec::with_capacity(candidates.len());
+    for c in &candidates {
+        neighbours.push(candidates::to_neighbour(conn, c)?);
     }
-    hints::append_affects_hints(conn, &item, &mut neighbours, &now)?;
-    Ok(Neighbours { item, neighbours })
+    Ok(Neighbours {
+        item,
+        neighbours,
+        counts,
+        semantic_error,
+    })
 }

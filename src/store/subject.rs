@@ -16,7 +16,58 @@ pub fn lookup(conn: &Connection, key: &str) -> Result<Option<i64>> {
         .optional()?)
 }
 
+pub const MAX_SUBJECT_KEY_CHARS: usize = 100;
+pub const SUBJECT_KEY_HELP: &str = "pass the subject's key; if new, a short slug like jane-doe";
+
+fn normalise_new_key(raw: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for ch in raw.trim().to_lowercase().chars() {
+        if ch.is_ascii_lowercase() || ch.is_ascii_digit() {
+            out.push(ch);
+            dash = false;
+        } else if !dash {
+            out.push('-');
+            dash = true;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+/// Validate/normalise a NEW subject key with the same rules as learn() (#490): trim, refuse
+/// whitespace/punctuation, cap 100, lowercase/non-alnum->`-`/trim. Existing keys are never
+/// passed through this — raw lookup/reuse happens first.
+pub fn validate_new_key(raw: &str) -> Result<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err(Error::Invalid(format!(
+            "subject_key is required — {SUBJECT_KEY_HELP}"
+        )));
+    }
+    if raw
+        .chars()
+        .any(|c| !(c.is_ascii_alphanumeric() || c == '-'))
+    {
+        return Err(Error::Invalid(format!(
+            "subject_key is not a slug: {SUBJECT_KEY_HELP}"
+        )));
+    }
+    if raw.chars().count() > MAX_SUBJECT_KEY_CHARS {
+        return Err(Error::Invalid(format!(
+            "subject_key is too long: keep it to {MAX_SUBJECT_KEY_CHARS} characters or reuse an existing key — {SUBJECT_KEY_HELP}"
+        )));
+    }
+    let key = normalise_new_key(raw);
+    if key.is_empty() {
+        return Err(Error::Invalid(format!(
+            "subject_key is not a slug: {SUBJECT_KEY_HELP}"
+        )));
+    }
+    Ok(key)
+}
+
 /// Mint a subject keyed by `key`, or attach to the existing subject if the key collides.
+/// Low-level: callers minting a NEW writer-named key validate via `validate_new_key` first.
 pub fn mint(conn: &Connection, key: &str) -> Result<i64> {
     let key = key.trim();
     if key.is_empty() {
@@ -99,7 +150,25 @@ pub fn for_create(
             }
             return backfill_on_touch(conn, memory_id, raw);
         }
-        return mint(conn, raw);
+        // NEW subject key: enforce the same slug rule as learn().
+        let normalised = validate_new_key(raw)?;
+        if let Some(id) = lookup(conn, &normalised)? {
+            return Ok(id);
+        }
+        let legacy_norm: Option<(i64, Option<i64>)> = conn
+            .query_row(
+                "SELECT id, subject_id FROM memory WHERE key = ?1",
+                params![normalised],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((memory_id, subject_id)) = legacy_norm {
+            if let Some(id) = subject_id {
+                return Ok(id);
+            }
+            return backfill_on_touch(conn, memory_id, &normalised);
+        }
+        return mint(conn, &normalised);
     }
     mint(conn, memory_key)
 }
@@ -168,6 +237,23 @@ mod tests {
             "lookup never normalises"
         );
         assert_eq!(lookup(&c, "jane-doe").unwrap(), Some(id));
+    }
+
+    #[test]
+    fn new_key_slug_rule_refuses_whitespace_punctuation_long_but_existing_is_raw() {
+        let c = conn();
+        assert!(validate_new_key("Jane Doe / health").is_err());
+        assert!(validate_new_key("jane_doe").is_err());
+        assert!(validate_new_key(&"x".repeat(101)).is_err());
+        assert_eq!(validate_new_key("  Jane-Doe  ").unwrap(), "jane-doe");
+        // Existing raw keys are accepted before validation.
+        c.execute(
+            "INSERT INTO memory (key, body) VALUES ('Legacy / Key', 'b')",
+            [],
+        )
+        .unwrap();
+        let id = for_create(&c, "new-row", Some("Legacy / Key"), None).unwrap();
+        assert_eq!(lookup(&c, "Legacy / Key").unwrap(), Some(id));
     }
 
     #[test]

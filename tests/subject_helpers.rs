@@ -91,6 +91,13 @@ fn legacy_candidate_backfill_on_touch_is_metadata_only_and_new_row_attaches() {
     )
     .unwrap();
     assert_eq!(subject_of(&conn, "legacy-row"), None);
+    let (body_before, updated_before): (String, String) = conn
+        .query_row(
+            "SELECT body, updated FROM memory WHERE key = 'legacy-row'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
 
     add(&conn, "fresh-row", "Fresh", "new body", Some("legacy-row"));
     let sid = subject_of(&conn, "legacy-row").expect("backfilled");
@@ -99,6 +106,18 @@ fn legacy_candidate_backfill_on_touch_is_metadata_only_and_new_row_attaches() {
         subject_of(&conn, "fresh-row"),
         Some(sid),
         "new row attaches"
+    );
+    let (body_after, updated_after): (String, String) = conn
+        .query_row(
+            "SELECT body, updated FROM memory WHERE key = 'legacy-row'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(body_after, body_before, "metadata backfill touches no body");
+    assert_eq!(
+        updated_after, updated_before,
+        "metadata backfill touches no updated"
     );
 
     // Rewrite of a legacy row with identical content backfills metadata with no version bump.
@@ -128,6 +147,41 @@ fn legacy_candidate_backfill_on_touch_is_metadata_only_and_new_row_attaches() {
         .unwrap();
     assert_eq!(versions, 0, "metadata backfill creates no version");
     assert_eq!(subject_count(&conn), 2);
+}
+
+#[test]
+fn new_subject_key_from_memory_upsert_enforces_slug_rule_but_existing_raw_is_accepted() {
+    let (_d, conn) = store();
+    for bad in ["Jane Doe / health", "jane_doe", &"x".repeat(101)] {
+        let err = store::add(
+            &conn,
+            &Memory {
+                key: key("row-bad"),
+                title: "Bad subject".into(),
+                body: "body".into(),
+                subject_key: Some(bad.to_string()),
+                ..Default::default()
+            },
+        )
+        .expect_err("invalid new subject key must refuse");
+        assert!(
+            format!("{err}").contains("subject_key")
+                || format!("{err}").contains("short slug like jane-doe"),
+            "{err}"
+        );
+    }
+    assert_eq!(subject_count(&conn), 0, "no subject minted on refusal");
+
+    // An existing raw legacy memory key is accepted/backfilled without slug validation.
+    conn.execute(
+        "INSERT INTO memory (key, title, body) VALUES ('Legacy / Key', 'Legacy', 'b')",
+        [],
+    )
+    .unwrap();
+    add(&conn, "new-row", "New", "b", Some("Legacy / Key"));
+    let sid = subject_of(&conn, "Legacy / Key").expect("backfilled raw legacy key");
+    assert_eq!(subject_key_of_id(&conn, sid), "Legacy / Key");
+    assert_eq!(subject_of(&conn, "new-row"), Some(sid));
 }
 
 #[test]

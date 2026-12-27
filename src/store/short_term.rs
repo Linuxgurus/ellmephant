@@ -120,14 +120,9 @@ pub fn learn(
     let mut key = raw_key.to_string();
     if !known_key {
         // One shared rule with #491's subject helpers (no drift between learn and upsert).
-        key = match crate::store::subject::validate_new_key(raw_key) {
+        key = match crate::store::subject::validate_new_key_with_reason(raw_key) {
             Ok(key) => key,
-            Err(err) => {
-                let reason = if err.to_string().contains("too long") {
-                    "subject_key_too_long"
-                } else {
-                    "subject_key_invalid"
-                };
+            Err((reason, err)) => {
                 record_refusal(conn, pen, raw_key, facts, size, reason)?;
                 return Err(err);
             }

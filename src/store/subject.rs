@@ -37,33 +37,45 @@ fn normalise_new_key(raw: &str) -> String {
 /// Validate/normalise a NEW subject key with the same rules as learn() (#490): trim, refuse
 /// whitespace/punctuation, cap 100, lowercase/non-alnum->`-`/trim. Existing keys are never
 /// passed through this — raw lookup/reuse happens first.
-pub fn validate_new_key(raw: &str) -> Result<String> {
+pub fn validate_new_key_with_reason(
+    raw: &str,
+) -> std::result::Result<String, (&'static str, Error)> {
     let raw = raw.trim();
     if raw.is_empty() {
-        return Err(Error::Invalid(format!(
-            "subject_key is required — {SUBJECT_KEY_HELP}"
-        )));
+        return Err((
+            "subject_key_required",
+            Error::Invalid(format!("subject_key is required — {SUBJECT_KEY_HELP}")),
+        ));
     }
     if raw
         .chars()
         .any(|c| !(c.is_ascii_alphanumeric() || c == '-'))
     {
-        return Err(Error::Invalid(format!(
-            "subject_key is not a slug: {SUBJECT_KEY_HELP}"
-        )));
+        return Err((
+            "subject_key_invalid",
+            Error::Invalid(format!("subject_key is not a slug: {SUBJECT_KEY_HELP}")),
+        ));
     }
     if raw.chars().count() > MAX_SUBJECT_KEY_CHARS {
-        return Err(Error::Invalid(format!(
-            "subject_key is too long: keep it to {MAX_SUBJECT_KEY_CHARS} characters or reuse an existing key — {SUBJECT_KEY_HELP}"
-        )));
+        return Err((
+            "subject_key_too_long",
+            Error::Invalid(format!(
+                "subject_key is too long: keep it to {MAX_SUBJECT_KEY_CHARS} characters or reuse an existing key — {SUBJECT_KEY_HELP}"
+            )),
+        ));
     }
     let key = normalise_new_key(raw);
     if key.is_empty() {
-        return Err(Error::Invalid(format!(
-            "subject_key is not a slug: {SUBJECT_KEY_HELP}"
-        )));
+        return Err((
+            "subject_key_invalid",
+            Error::Invalid(format!("subject_key is not a slug: {SUBJECT_KEY_HELP}")),
+        ));
     }
     Ok(key)
+}
+
+pub fn validate_new_key(raw: &str) -> Result<String> {
+    validate_new_key_with_reason(raw).map_err(|(_, err)| err)
 }
 
 /// Mint a subject keyed by `key`, or attach to the existing subject if the key collides.

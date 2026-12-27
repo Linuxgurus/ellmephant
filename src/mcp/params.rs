@@ -1330,8 +1330,8 @@ item. Store verb only: no model/key/prompt/schedule.";
 pub(super) const SHORT_TERM_GROUP_PEEK_DESCRIPTION: &str = "\
 READ-ONLY gate for the consolidator script: look for ONE due consolidation group exactly as \
 `short_term_group_pull` would pick it (same grouping function: oldest pending `kind = remember` \
-seed past the hold + its whole same-subject bucket; max_distance is the session default) WITHOUT \
-claiming, recovering, sweeping or changing any row. Returns `{group_id: null, items, stale_claims, \
+seed past the hold + its whole same-subject bucket; config `short_term_group_max_distance` \
+wins over the session default for ordering) WITHOUT claiming, recovering, sweeping or changing any row. Returns `{group_id: null, items, stale_claims, \
 expired, semantic_error}`: `items` is empty when no seed is due, while `stale_claims` counts \
 grouped un-filed claims older than the claim hold and `expired` counts expired pending/grouped \
 items — a pull would recover/sweep them. Used by a cheap every-minute gate to decide whether an \

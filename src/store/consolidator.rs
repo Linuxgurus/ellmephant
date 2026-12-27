@@ -444,7 +444,7 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
             tx.execute(
                 "UPDATE short_term
                     SET filed_key = ?1, receipt = ?2, status = 'filed', resolved_at = ?3,
-                        subject_id = ?4
+                        subject_id = COALESCE(subject_id, ?4)
                   WHERE id = ?5",
                 params![
                     key.as_str(),

@@ -30,6 +30,7 @@ pub mod scope;
 pub mod session;
 pub mod shape;
 pub mod short_term;
+pub mod short_term_report;
 pub mod short_term_vec;
 pub mod slug;
 pub mod snapshot;

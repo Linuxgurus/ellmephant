@@ -408,7 +408,7 @@ pub fn short_term_semantic_with_vector(
     let hits = knn_all(conn, query_vector, &ids)?;
     let now = clock::now(conn)?;
     let mut stmt = conn.prepare(
-        "SELECT id, information, about, facts, tags, created, expiration, status, pen \
+        "SELECT id, information, subject_key, facts, tags, created, expiration, status, pen \
            FROM short_term \
           WHERE id = ?1 AND status IN ('pending', 'grouped')",
     )?;

@@ -46,7 +46,7 @@ pub const MAX_NEIGHBOURS: usize = 50;
 pub const DEFAULT_LIST_LIMIT: usize = 50;
 pub const MAX_LIST_LIMIT: usize = 500;
 
-const COLUMNS: &str = "id, information, about, facts, tags, affects, pen, kind, target_key, \
+const COLUMNS: &str = "id, information, subject_key, facts, tags, affects, pen, kind, target_key, \
                        expiration, created, status, claimed_at, claimed_by, group_id, \
                        receipt, filed_key, resolved_at, encoded_at, target_hash";
 
@@ -202,7 +202,7 @@ fn sweep_expired(conn: &Connection, now: &str) -> Result<usize> {
         "INSERT INTO short_term_discard
             (information, about, facts, tags, affects, pen, kind, target_key, expiration,
              created, discarded_at, reason, group_id, receipt)
-         SELECT information, about, facts, tags, affects, pen, kind, target_key, expiration,
+         SELECT information, subject_key, facts, tags, affects, pen, kind, target_key, expiration,
                 created, ?1, 'expired', group_id, receipt
            FROM short_term
           WHERE kind = 'remember'

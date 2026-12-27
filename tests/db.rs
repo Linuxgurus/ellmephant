@@ -319,6 +319,7 @@ fn a_pre_0066_store_drops_config_granted_by_and_config_event_and_keeps_rows() {
         [],
     )
     .unwrap();
+    common::strip_0081(&conn);
     conn.pragma_update(None, "user_version", 65).unwrap();
     drop(conn);
 
@@ -364,6 +365,7 @@ fn migration_71_drops_existing_short_term_rows_and_0078_restores_the_tables() {
          INSERT INTO short_term_relearn DEFAULT VALUES;",
     )
     .unwrap();
+    common::strip_0081(&conn);
     conn.pragma_update(None, "user_version", 70).unwrap();
     drop(conn);
 
@@ -409,6 +411,7 @@ fn a_pre_0072_store_retires_short_term_enabled_pens_and_keeps_other_config_rows(
          ALTER TABLE short_term_discard DROP COLUMN affects;",
     )
     .unwrap();
+    common::strip_0081(&conn);
     conn.pragma_update(None, "user_version", 71).unwrap();
     drop(conn);
 
@@ -448,6 +451,7 @@ fn a_pre_0074_store_keeps_its_project_through_the_fold() {
          ALTER TABLE short_term_discard DROP COLUMN affects;",
     )
     .unwrap();
+    common::strip_0081(&conn);
     conn.pragma_update(None, "user_version", 73).unwrap();
     drop(conn);
 
@@ -580,6 +584,7 @@ fn a_v79_store_drops_ownership_and_visibility_on_open_keeping_its_rows() {
             params![commons],
         )
         .unwrap();
+        common::strip_0081(&conn);
         conn.pragma_update(None, "user_version", 79).unwrap();
     }
 
@@ -661,6 +666,7 @@ fn a_v65_store_loses_the_consistency_schema_on_open() {
             [],
         )
         .unwrap();
+        common::strip_0081(&conn);
         conn.pragma_update(None, "user_version", 65).unwrap();
     }
 
@@ -725,6 +731,7 @@ fn a_v4_store_gains_the_project_tables_on_open() {
     conn.execute("DROP TABLE IF EXISTS pen_external_id", [])
         .unwrap();
     strip_legacy_schema(&conn);
+    common::strip_0081(&conn);
     conn.pragma_update(None, "user_version", 4).unwrap();
     drop(conn);
 
@@ -775,6 +782,7 @@ fn a_v5_store_gets_bare_keys_and_typed_edges() {
     ensure_legacy_project(&conn);
     conn.execute("DROP TABLE IF EXISTS pen_external_id", [])
         .unwrap();
+    common::strip_0081(&conn);
     conn.pragma_update(None, "user_version", 5).unwrap();
     conn.execute("DROP TABLE encode_queue", []).unwrap();
     conn.execute("DROP TABLE memory_version", []).unwrap();
@@ -961,6 +969,7 @@ fn a_v20_store_gains_the_pen_registry_on_open() {
     ensure_legacy_project(&conn);
     conn.execute("DROP TABLE IF EXISTS pen_external_id", [])
         .unwrap();
+    common::strip_0081(&conn);
     conn.execute("PRAGMA user_version = 20", []).unwrap();
     drop(conn);
 
@@ -1011,6 +1020,7 @@ fn a_v65_store_drops_memory_triage_on_open() {
             [],
         )
         .unwrap();
+        common::strip_0081(&conn);
         conn.pragma_update(None, "user_version", 65).unwrap();
     }
 
@@ -1068,6 +1078,7 @@ fn a_v65_store_drops_the_channel_ledger_and_seeds_a_read_position() {
             (3, (SELECT id FROM pen WHERE name = 'reader2'), datetime('now'), datetime('now'));",
     )
     .unwrap();
+    common::strip_0081(&conn);
     conn.pragma_update(None, "user_version", 65).unwrap();
     drop(conn);
 

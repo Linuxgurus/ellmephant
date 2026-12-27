@@ -1250,7 +1250,14 @@ async fn the_two_doors_are_one_core() {
     let doc: serde_json::Value = serde_json::from_str(&http_body).unwrap();
     assert_eq!(
         doc["cols"],
-        json!(["key", "via", "title", "distance"]),
+        json!([
+            "key",
+            "via",
+            "subject_key",
+            "subject_id",
+            "title",
+            "distance"
+        ]),
         "canonical cols order: {http_body}"
     );
 

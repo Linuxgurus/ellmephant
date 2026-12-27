@@ -104,6 +104,7 @@ fn q(text: Option<&str>, k: usize) -> Query {
         updated_before: None,
         key: None,
         key_prefix: false,
+        subject_key: None,
         orphans: false,
         untagged: false,
         title: None,

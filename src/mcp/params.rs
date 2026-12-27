@@ -89,8 +89,13 @@ a half-remembered string (a key, a filename, an error). `mode` reads `pattern` a
 substring, the default) or `regex`. Both legs and the filters intersect (all must hold); omit all to \
 filter the whole store. `created_after`/`created_before` and `updated_after`/`updated_before` are ISO \
 windows over the timestamps (`updated_after` is the \"what changed since I last woke\" filter). Hits \
-carry `key` and `via` (which leg — `semantic`/`lexical`/`both`/`listing` — found the row) by \
-default; `fields` adds more, body never. When a `query` matches unfiled short-term items, a \
+carry `key`, `via` (which leg — `semantic`/`lexical`/`both`/`listing` — found the row), \
+`subject_key` and `subject_id` by default (`subject_key` is the subject's key, or the memory key \
+for a legacy row; reuse the `subject_key` from the hit you just read in `learn()`, and if new a \
+short slug like jane-doe); `fields` adds more, body never. Filter by `subject_key` \
+(subject_id join or legacy memory.key raw equality; queryless = everything about that subject; \
+unknown memory-side key -> empty; provisional rows match their own normalised subject_key or \
+subject_id). When a `query` matches unfiled short-term items, a \
 `short_term` section returns them each marked `provisional: true` (up to `k`, capped at 10): an \
 unfiled item is not a claim and may be merged or discarded; when there are none the section is \
 absent. `memory_get` \
@@ -363,6 +368,11 @@ pub struct SearchParams {
         description = "EXACT address: return only the row whose key is this. Never a body scan — use `pattern` for \"this word appears somewhere\"."
     )]
     pub key: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        description = "Filter to ONE subject (identity): rows whose subject_id matches that subject_key, OR legacy rows whose memory.key equals subject_key (raw equality). Works with or without `query` (no query = list everything about that subject); unknown key returns empty on the memory side; the provisional short-term section matches pending rows by their own normalised subject_key or subject_id (an unknown key may still return its own queued rows). Reuse the `subject_key` from the hit you just read; if new, a short slug like jane-doe."
+    )]
+    pub subject_key: Option<String>,
     #[serde(default)]
     #[schemars(
         description = "Read `key` as a PREFIX (`alerts-2026-11-`). Explicit on purpose: a prefix that silently widened an exact request is the failure this predicate removes."

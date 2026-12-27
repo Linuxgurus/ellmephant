@@ -51,6 +51,8 @@ pub struct Query {
     pub updated_before: Option<String>,
     pub key: Option<String>,
     pub key_prefix: bool,
+    /// Subject (identity) filter: subject_id join, or legacy memory.key = subject_key (raw).
+    pub subject_key: Option<String>,
     pub orphans: bool,
     pub untagged: bool,
     pub never_voted: bool,
@@ -128,6 +130,10 @@ pub struct Hit {
     pub score: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Subject (identity) key: the subject's key, or the memory key on a legacy null row.
+    pub subject_key: String,
+    /// Subject id, or null on a legacy row.
+    pub subject_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -449,6 +455,8 @@ impl Hydrator<'_> {
             },
             score: candidate.score,
             usage: None,
+            subject_key: mem.subject_key.unwrap_or_else(|| mem.key.to_string()),
+            subject_id: mem.subject_id,
         }))
     }
 }
@@ -530,6 +538,7 @@ fn predicate_set(
 ) -> Result<Option<HashSet<i64>>> {
     let found = [
         key_predicate(conn, q)?,
+        subject_key_predicate(conn, q)?,
         title_predicate(conn, q)?,
         orphans_predicate(conn, q)?,
         untagged_predicate(conn, q)?,
@@ -581,6 +590,20 @@ fn key_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
         &[key.to_string().into()],
     )?;
     Ok(Some(("key", ids)))
+}
+
+fn subject_key_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {
+    let Some(key) = text_term(&q.subject_key) else {
+        return Ok(None);
+    };
+    let ids = sql_ids(
+        conn,
+        "SELECT m.id FROM memory m
+          WHERE m.subject_id IN (SELECT id FROM subject WHERE key = ?1)
+             OR (m.subject_id IS NULL AND m.key = ?1)",
+        &[key.to_string().into()],
+    )?;
+    Ok(Some(("subject_key", ids)))
 }
 
 fn title_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> {

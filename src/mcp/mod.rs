@@ -503,6 +503,7 @@ mod tests {
                 "query",
                 "semantic_only",
                 "status",
+                "subject_key",
                 "tags",
                 "title",
                 "untagged",

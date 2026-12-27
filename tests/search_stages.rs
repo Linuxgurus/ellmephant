@@ -61,9 +61,11 @@ fn fixture() -> (tempfile::TempDir, Connection, HashEmbedder) {
     (dir, conn, embedder)
 }
 
-const ALL_COLS: [&str; 14] = [
+const ALL_COLS: [&str; 16] = [
     "key",
     "via",
+    "subject_key",
+    "subject_id",
     "title",
     "tags",
     "chars",
@@ -124,7 +126,7 @@ fn assert_matrix(
     for (row, (key, via)) in rows.iter().zip(hits) {
         assert_eq!(row[0], serde_json::json!(key));
         assert_eq!(row[1], serde_json::json!(via));
-        assert!(row[4].as_u64().is_some_and(|chars| chars > 0));
+        assert!(row[6].as_u64().is_some_and(|chars| chars > 0));
     }
     let wire_search = &wire["search"];
     assert_eq!(wire_search["max_distance"], serde_json::json!(max_distance));

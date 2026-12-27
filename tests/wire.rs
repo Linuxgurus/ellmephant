@@ -33,7 +33,7 @@ fn search_envelope_keeps_field_order_and_optional_fragments() {
     let key_only = Fields::key_only();
     assert_eq!(
         ellmephant::wire::search::to_wire_json(&empty, &key_only).unwrap(),
-        r#"{"cols":["key","via"],"hits":[]}"#
+        r#"{"cols":["key","via","subject_key","subject_id"],"hits":[]}"#
     );
 
     let bundle = Bundle {
@@ -49,6 +49,8 @@ fn search_envelope_keeps_field_order_and_optional_fragments() {
             distance: None,
             score: None,
             usage: None,
+            subject_key: "k".into(),
+            subject_id: None,
         }],
         neighbors: vec![],
         search: Some(SearchMeta {
@@ -63,9 +65,9 @@ fn search_envelope_keeps_field_order_and_optional_fragments() {
     assert_eq!(
         ellmephant::wire::search::to_wire_json(&bundle, &key_only).unwrap(),
         concat!(
-            r#"{"cols":["key","via"],"hits":["#,
+            r#"{"cols":["key","via","subject_key","subject_id"],"hits":["#,
             "\n",
-            r#"["k","semantic"]"#,
+            r#"["k","semantic","k",null]"#,
             "\n",
             r#"],"semantic":[],"lexical":[],"search":{"max_distance":0.5,"#,
             r#""semantic_candidates":2,"lexical_candidates":1,"predicates":["key"],"#,
@@ -162,6 +164,8 @@ fn search_quotes_and_control_chars_in_predicates_and_rows_are_escaped() {
             distance: Some(0.123_456),
             score: None,
             usage: None,
+            subject_key: weird.into(),
+            subject_id: None,
         }],
         neighbors: vec![Neighbor {
             hop: 2,
@@ -192,7 +196,7 @@ fn search_quotes_and_control_chars_in_predicates_and_rows_are_escaped() {
     );
     assert_eq!(
         value["hits"][0],
-        serde_json::json!([weird, "listing", weird, [weird], 0.1235])
+        serde_json::json!([weird, "listing", weird, null, weird, [weird], 0.1235])
     );
     assert_eq!(value["neighbors"]["rows"][0][4], serde_json::json!([weird]));
     assert_eq!(value["semantic"], serde_json::json!([]));

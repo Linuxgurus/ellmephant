@@ -95,11 +95,11 @@ pub struct Memory {
     pub times_useful: i64,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub version: Option<i64>,
-    /// Optional explicit subject for a NEW row (#491); ignored on rewrite.
+    /// Subject (identity) key: the subject's key, or the memory key for a legacy null row.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub subject_key: Option<String>,
-    /// Optional explicit subject id (internal; split parts inherit the parent's).
-    #[serde(skip_serializing_if = "Option::is_none", default)]
+    /// Subject id, or null on a legacy (unbackfilled) row.
+    #[serde(default)]
     pub subject_id: Option<i64>,
 }
 

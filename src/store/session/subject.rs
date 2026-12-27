@@ -33,13 +33,16 @@ impl Session {
             req.subject_key = patch.subject_key.clone();
         }
         let mut patch = patch.clone();
-        self.encoder.with(|embedder| {
-            let mut matched = filing::match_request(&self.conn, Some(embedder), &req)?;
+        self.encoder.with_optional(|embedder, _err| {
+            let mut matched = filing::filing_decision(&self.conn, embedder, &req)?;
             if let Some(id) = matched.chosen_id {
                 patch.subject_id = Some(id);
                 patch.subject_key = None;
-            } else {
+            } else if !matched.chosen_key.is_empty() {
                 patch.subject_key = Some(matched.chosen_key.clone());
+                patch.subject_id = None;
+            } else {
+                patch.subject_key = None;
                 patch.subject_id = None;
             }
             let mut out = crate::store::merge(&self.conn, &patch)?;
@@ -48,14 +51,22 @@ impl Session {
                 return Ok(out);
             }
             let key = out.key.clone();
-            let vector = self.sync_embed_memory(&key)?;
-            out.queued = false;
-            out.embedding = Some(vector);
+            if let Some(embedder) = embedder {
+                let mem = self.show(&key)?;
+                let vector = encode::encode_memory_now(
+                    &self.conn,
+                    embedder,
+                    key.as_str(),
+                    &mem.title,
+                    &mem.body,
+                )?;
+                out.queued = false;
+                out.embedding = Some(vector);
+            }
             if let Some(chosen) = out.subject_key.clone() {
                 matched.chosen_key = chosen;
             }
             matched.chosen_id = out.subject_id;
-            matched.would_create = out.subject_created;
             let chosen = out
                 .subject_key
                 .clone()

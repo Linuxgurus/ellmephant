@@ -244,14 +244,10 @@ fn memory_patch_text(text: &str) -> Result<(store::Patch, Option<String>), Strin
     ))
 }
 
-type ParsedPatch = (
-    store::Patch,
-    Option<String>,
-    Option<store::subject::filing::Request>,
-    bool,
-);
+type ParsedPatch = (store::Patch, Option<String>);
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MemoryJson {
     key: Option<String>,
     title: Option<String>,
@@ -270,46 +266,11 @@ struct MemoryJson {
     subject_key: Option<String>,
     #[serde(default)]
     subject_id: Option<i64>,
-    #[serde(default)]
-    group_id: Option<String>,
-    #[serde(default)]
-    facts: Option<FactsJson>,
-    #[serde(default)]
-    sync_embed: Option<bool>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum FactsJson {
-    One(String),
-    Many(Vec<String>),
 }
 
 fn memory_patch_json(bytes: &[u8]) -> Result<ParsedPatch, String> {
     let m: MemoryJson = serde_json::from_slice(bytes).map_err(|e| format!("bad JSON: {e}"))?;
     let as_pen = m.as_pen;
-    let facts: Vec<String> = match m.facts {
-        None => Vec::new(),
-        Some(FactsJson::One(raw)) => raw
-            .lines()
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty())
-            .collect(),
-        Some(FactsJson::Many(list)) => list,
-    };
-    let group_id = m
-        .group_id
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let filing =
-        (group_id.is_some() || !facts.is_empty()).then(|| store::subject::filing::Request {
-            group_id,
-            facts,
-            subject_key: m.subject_key.clone(),
-            subject_id: m.subject_id,
-            k: None,
-        });
-    let sync_embed = m.sync_embed.unwrap_or(false) || filing.is_some();
     Ok((
         store::Patch {
             acted_by: None,
@@ -329,8 +290,6 @@ fn memory_patch_json(bytes: &[u8]) -> Result<ParsedPatch, String> {
             subject_id: m.subject_id,
         },
         as_pen,
-        filing,
-        sync_embed,
     ))
 }
 

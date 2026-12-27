@@ -212,8 +212,8 @@ pub fn encode_memory_now(
     };
     index::vec::upsert(&tx, id, Kind::Memory.as_str(), key, &vector)?;
     tx.execute(
-        "DELETE FROM encode_queue WHERE keyslug = ?1 AND content = ?2",
-        params![keyslug, doc],
+        "DELETE FROM encode_queue WHERE keyslug = ?1",
+        params![keyslug],
     )?;
     let subject_id: Option<Option<i64>> = tx
         .query_row(

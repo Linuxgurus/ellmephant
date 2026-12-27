@@ -413,6 +413,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0082_subject_filing.sql"),
         "subject filing config seeds: high-match cosine distance and margin (#509)",
     ),
+    (
+        83,
+        include_str!("../../migrations/0083_subject_match_enabled.sql"),
+        "subject match kill switch config seed: OFF by default (#511)",
+    ),
 ];
 
 pub const COMMONS_REPORT: &str = "migration.0065.commons_state";

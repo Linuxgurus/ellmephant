@@ -73,7 +73,7 @@ fn migration_0081_migrates_v80_legacy_rows_and_installs_subject_schema() {
 
     migrate::run(&conn).expect("run 0081");
     assert_eq!(migrate::version(&conn).unwrap(), migrate::latest());
-    assert_eq!(migrate::latest(), 82);
+    assert_eq!(migrate::latest(), 83);
 
     // Rename: about is gone, subject_key carries the legacy phrase verbatim.
     assert!(!column_exists(&conn, "short_term", "about"));
@@ -157,4 +157,34 @@ fn fresh_store_has_subject_schema() {
     assert!(column_exists(&conn, "memory", "subject_id"));
     assert!(column_exists(&conn, "short_term", "subject_key"));
     assert!(!column_exists(&conn, "short_term", "about"));
+}
+
+#[test]
+fn migration_0083_seeds_subject_match_disabled_by_default() {
+    let (_dir, paths) = common::temp_store();
+    let conn = db::open(&paths).expect("open fresh store");
+    let enabled: String = conn
+        .query_row(
+            "SELECT value FROM config WHERE key = 'subject_match_enabled'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(enabled, "0", "kill switch must ship OFF");
+    let max_distance: String = conn
+        .query_row(
+            "SELECT value FROM config WHERE key = 'subject_high_match_max_distance'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let min_margin: String = conn
+        .query_row(
+            "SELECT value FROM config WHERE key = 'subject_high_match_min_margin'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(max_distance, "0.30");
+    assert_eq!(min_margin, "0.05");
 }

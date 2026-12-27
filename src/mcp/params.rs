@@ -44,18 +44,11 @@ must name an existing record at write time, is stored in the `from_record` colum
 reply, and survives later pruning of the record. On merge/fold the keeper keeps its OWN \
 `from_record` (two stamps are never merged). PROJECT MEMORIES: a project is an ordinary memory \
 tagged `project` plus `status:<todo|active|paused|done|aborted>`; its body is `## Goal`, `## State`, \
-`## Fields` with `start_date:`, `end_date:` lines; members carry `prj:<key>`. CONSOLIDATOR FILING: \
-pass `group_id` or `facts` to switch this write into embedding-based filing — the group's combined \
-embedding is computed synchronously (stored fact vectors reused, missing ones encoded on demand), \
-matched against subject centroids (`subject_match`), and the chosen subject is the high-confidence \
-centroid match (distance <= `subject_high_match_max_distance`, default 0.30, and runner-up margin >= \
-`subject_high_match_min_margin`, default 0.05), else the provided `subject_key`/`subject_id` when \
-non-empty, else a generated validated slug (exact collision lookup first). The updated memory is \
-embedded synchronously on the fly (reply carries `embedding`, `queued: false`, `indexed: true`) and \
-the subject centroid refreshes immediately; the reply also carries `subject_match` evidence and a \
-content-free consolidator audit row records candidate subject keys+distances and chosen \
-key/basis. Generic `memory_upsert` without `group_id`/`facts` never auto-mints a subject; pass \
-`sync_embed: true` to embed a non-filing write synchronously.";
+`## Fields` with `start_date:`, `end_date:` lines; members carry `prj:<key>`. `memory_upsert` \
+never matches by vector, never accepts `group_id`/`facts`/`sync_embed`, and never embeds \
+synchronously: attach a subject only with an explicit `subject_key`/`subject_id`, and use the \
+consolidator-only `subject_filing` verb when filing a group with centroid matching and a \
+synchronous memory vector.";
 
 pub(super) const UPVOTE_DESCRIPTION: &str = "Upvote the memories that shaped this task — one that changed a \
 decision, dodged a bug, or you followed its law. A bare fetch is a visit, not this. Pass every key \
@@ -241,54 +234,23 @@ pub struct UpsertParams {
     pub expected_version: Option<i64>,
     #[serde(default)]
     #[schemars(
-        description = "Explicit existing subject id. Used as the filing fallback after an embedding match misses; mutating writes require the subject to exist. Omit to attach by `subject_key` or leave unattached."
+        description = "Explicit existing subject id; mutating writes require the subject to exist. Omit to attach by `subject_key` or leave unattached."
     )]
     pub subject_id: Option<i64>,
     #[serde(default)]
     #[schemars(
-        description = "Consolidator filing: the short-term `group_id` whose facts seed the combined subject embedding. Pass this or `facts`, not both; switches the write into synchronous embedding-based subject filing."
-    )]
-    pub group_id: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_opt_facts")]
-    #[schemars(
-        description = "Consolidator filing: facts (list, or newline-separated string) whose mean embedding seeds subject matching. Pass this or `group_id`, not both."
-    )]
-    pub facts: Option<Vec<String>>,
-    #[serde(default)]
-    #[schemars(
-        description = "Embed the written memory synchronously before replying (default false; filing via `group_id`/`facts` always does this). The reply then carries `embedding` and `indexed: true`."
-    )]
-    pub sync_embed: Option<bool>,
-    #[serde(default)]
-    #[schemars(
-        description = "Subject (identity) key the memory is about: attach this row to an existing subject (or a legacy memory key, which is backfilled on touch), or mint a new subject with that key. A subject is the primary person, place, or thing that the memory is about. A subject normally has many memories — call `subject_search` first and reuse the matching existing key rather than coining a near-duplicate; the reply reports `subject_created` when a new subject was minted. Omit to leave the row unattached (`subject_id` null); a subject is never invented from the memory's own key. On rewrite, an existing row keeps its `subject_id`; a legacy null row attaches to the named subject (or mints it) instead of staying null. In filing mode (`group_id`/`facts`) this is the fallback when no centroids are high-confidence."
+        description = "Subject (identity) key the memory is about: attach this row to an existing subject (or a legacy memory key, which is backfilled on touch), or mint a new subject with that key. A subject is the primary person, place, or thing that the memory is about. A subject normally has many memories — call `subject_search` first and reuse the matching existing key rather than coining a near-duplicate; the reply reports `subject_created` when a new subject was minted. Omit to leave the row unattached (`subject_id` null); a subject is never invented from the memory's own key. On rewrite, an existing row keeps its `subject_id`; a legacy null row attaches to the named subject (or mints it) instead of staying null."
     )]
     pub subject_key: Option<String>,
 }
 
 pub(super) struct UpsertParts {
     pub patch: store::Patch,
-    pub filing: Option<store::subject::filing::Request>,
-    pub sync_embed: bool,
 }
 
 impl UpsertParams {
-    pub(super) fn into_parts(self) -> std::result::Result<UpsertParts, String> {
-        let group_id = self
-            .group_id
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        let facts: Vec<String> = self.facts.unwrap_or_default();
-        let filing =
-            (group_id.is_some() || !facts.is_empty()).then(|| store::subject::filing::Request {
-                group_id,
-                facts,
-                subject_key: self.subject_key.clone(),
-                subject_id: self.subject_id,
-                k: None,
-            });
-        let sync_embed = self.sync_embed.unwrap_or(false) || filing.is_some();
-        Ok(UpsertParts {
+    pub(super) fn into_parts(self) -> UpsertParts {
+        UpsertParts {
             patch: store::Patch {
                 acted_by: None,
                 key: self.key.map(|k| crate::names::Key::slug(&k)),
@@ -306,9 +268,125 @@ impl UpsertParams {
                 subject_key: self.subject_key,
                 subject_id: self.subject_id,
             },
-            filing,
-            sync_embed,
-        })
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SubjectFilingParams {
+    #[serde(default)]
+    #[schemars(
+        description = "Stable slug naming the CLAIM (what the row says), not the broad subject. Reuse patches that memory; a new key is created."
+    )]
+    pub key: Option<String>,
+    #[serde(default)]
+    #[schemars(description = "One sharp line. Omit to keep the stored one; never empty.")]
+    pub title: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        description = "Facts, one per line. Link memory with `[[other-key]]`. Omit to keep the stored body; never empty."
+    )]
+    pub body: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        description = "Proof stone: command/path/repo that derive this. Never live state. Omit to keep it; an empty string clears it."
+    )]
+    pub source: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        description = "Where this came from, when it is NOT you: a URL, a file, a command, `my inference`. Omit when you are the origin."
+    )]
+    pub origin: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        description = "Aspects of the subject, e.g. storage, gotchas. Omit to keep the stored tags; `[]` clears them."
+    )]
+    pub tags: Option<Vec<String>>,
+    #[serde(default, rename = "as")]
+    #[schemars(
+        description = "Credit this write to one of your OWN DESCENDANTS instead of yourself. Omit to write as yourself."
+    )]
+    pub as_pen: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        description = "UTC `keep_until` promise; extend or clear with an empty string. See `memory_upsert`."
+    )]
+    pub keep_until: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        description = "The record shelf row (`record.id`) this memory is being promoted from."
+    )]
+    pub from_record: Option<i64>,
+    #[serde(default)]
+    #[schemars(description = "Why THIS change — recorded beside the version this write creates.")]
+    pub version_note: Option<String>,
+    #[serde(default)]
+    #[schemars(description = "Bypass the write gates. See `memory_upsert`.")]
+    pub force: Option<bool>,
+    #[serde(default)]
+    #[schemars(
+        description = "Write only if the memory is STILL at this `version`; a mismatch returns `status: conflict`."
+    )]
+    pub expected_version: Option<i64>,
+    #[serde(default)]
+    #[schemars(
+        description = "Explicit existing subject id. With matching disabled, or when no centroid matches, this exact fallback binds the row; invalid ids are refused."
+    )]
+    pub subject_id: Option<i64>,
+    #[serde(default)]
+    #[schemars(
+        description = "Explicit subject key fallback (existing/legacy keys reused; new keys must be valid slugs). With matching disabled only this or `subject_id` may bind, and no generated slug is minted."
+    )]
+    pub subject_key: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        description = "The short-term `group_id` whose facts seed the combined subject embedding. Pass this or `facts`, not both."
+    )]
+    pub group_id: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_facts")]
+    #[schemars(
+        description = "Facts (list, or newline-separated string) whose mean embedding seeds subject matching. Pass this or `group_id`, not both."
+    )]
+    pub facts: Option<Vec<String>>,
+}
+
+pub(crate) struct SubjectFilingParts {
+    pub patch: store::Patch,
+    pub credit: Option<String>,
+    pub request: store::subject::filing::Request,
+}
+
+impl SubjectFilingParams {
+    pub(crate) fn into_parts(self) -> SubjectFilingParts {
+        let request = store::subject::filing::Request {
+            group_id: self.group_id,
+            facts: self.facts.unwrap_or_default(),
+            subject_key: self.subject_key.clone(),
+            subject_id: self.subject_id,
+            k: None,
+        };
+        SubjectFilingParts {
+            credit: self.as_pen,
+            request,
+            patch: store::Patch {
+                acted_by: None,
+                key: self.key.map(|k| crate::names::Key::slug(&k)),
+                title: self.title,
+                body: self.body,
+                source: self.source,
+                asserted_by: None,
+                origin: self.origin,
+                tags: self.tags,
+                keep_until: self.keep_until,
+                from_record: self.from_record,
+                version_note: self.version_note,
+                expected_version: self.expected_version,
+                force: self.force.unwrap_or(false),
+                subject_key: self.subject_key,
+                subject_id: self.subject_id,
+            },
+        }
     }
 }
 
@@ -357,13 +435,35 @@ Find the subject a consolidation group's facts are about by embedding similarity
 subject centroids. Seed with `group_id` (the short-term group's fact vectors, encoding missing ones \
 on demand) or `facts` directly; the store returns the combined L2-normalised embedding, the top-k \
 nearest subjects with cosine `distance`, `key` and live `memory_count`, and the filing decision. \
-High-confidence match: top distance <= config `subject_high_match_max_distance` (default 0.30) AND \
-runner-up margin >= config `subject_high_match_min_margin` (default 0.05); the top subject is then \
-chosen (`basis: embedding_match`). Otherwise the decision falls back in order to the provided \
-`subject_id`, then non-empty `subject_key` (exact lookup first, legacy memory keys accepted, new keys \
-validated as slugs), else a slug generated on the spot from the facts (validated, exact collision \
-lookup first); `would_create` says whether the chosen subject still needs minting. Read-only: no \
-mints and no writes; use `memory_upsert` with `group_id`/`facts` to file and embed synchronously.";
+The kill switch `subject_match_enabled` is OFF by default (only exact `true`/`1` enables it). When \
+OFF, this read is candidates/evidence only: `high_match=false`, `basis=disabled`, `chosen_id=null`, \
+and `would_create` comes from exact lookup of a provided `subject_key`/`subject_id` only; no \
+centroid bind and no generated slug. When ON, both `subject_high_match_max_distance` and \
+`subject_high_match_min_margin` are REQUIRED config values with no defaults (missing or unparseable \
+refuses the call naming the key); a high-confidence match has top distance <= max AND runner-up \
+margin >= min and chooses the top subject (`basis: embedding_match`). Otherwise the decision falls \
+back in order to provided `subject_id`, then non-empty `subject_key` (exact lookup first, legacy \
+memory keys accepted, new keys validated as slugs), then a validated slug generated from the facts \
+(exact collision lookup first); `would_create` says whether the chosen subject still needs minting. \
+Read-only: no mints and no writes; use consolidator-only `subject_filing` to file and embed \
+synchronously.";
+
+pub(super) const SUBJECT_FILING_DESCRIPTION: &str = "\
+Consolidator-only filing write: create or rewrite ONE memory row and bind its subject by centroid \
+matching. This is the ONLY verb that accepts `group_id` (the short-term group's fact vectors, \
+encoding missing ones on demand) or `facts` directly; generic `memory_upsert` rejects them and \
+never matches by vector or embeds synchronously. With `subject_match_enabled` OFF (the default), \
+no vector bind and no generated slug: only an explicit `subject_key` or `subject_id` may resolve; \
+otherwise the row is left with `subject_id=null` and the reply reports `would_create=true`, \
+`basis=disabled`. With it ON, both threshold config keys are required with no defaults; a \
+high-confidence centroid match wins (`basis=embedding_match`), else provided `subject_key`/\
+`subject_id`, else a validated slug generated from the facts. The written memory vector is stored \
+synchronously and its queued encode row is removed so the async worker cannot overwrite it; the \
+subject centroid refreshes immediately; the reply carries `subject_match` evidence, `embedding`, \
+`queued: false`, `indexed: true`, and a content-free consolidator audit row records candidate \
+subject keys+distances, chosen key/basis and `subject_created`. If the embedder is unavailable, no \
+subject is created or guessed: an explicit key/id is used, otherwise the row abstains with \
+`subject_id=null` and stays queued for the async worker.";
 
 fn deserialize_opt_facts<'de, D>(
     deserializer: D,
@@ -1459,8 +1559,8 @@ pub(super) const SHORT_TERM_CLAIM_DESCRIPTION: &str = "\
 Claim ONE pending short-term item for consolidation. Store verb ONLY: no model, no key, no prompt, \
 no schedule — the brain owns the worker and calls this order: `short_term_claim` (or \
 `short_term_group_pull` for a group) → `short_term_neighbours` → `subject_match` (embedding-based \
-subject reuse/filing) → write the memory row via `memory_upsert` with `group_id`/`facts` (or \
-`memory_fold`) → `short_term_receipt`. A row CREATED from an item MUST carry \
+subject reuse/filing) → write the memory row via consolidator-only `subject_filing` with \
+`group_id`/`facts` (or `memory_fold`) → `short_term_receipt`. A row CREATED from an item MUST carry \
 `origin = \"short_term:<id>\"` (#390 §4). \
 Claim is atomic and oldest-first (`id ASC`), sets `status = grouped`, `claimed_at`, and \
 `claimed_by = <proven pen>`. Only `kind = remember` is eligible; `forget` rows are executed with `short_term_forget`. Expired pending \
@@ -1488,7 +1588,8 @@ score; everything else is false. Returns `{item, neighbours, counts}` where coun
 fact's semantic leg could not run). Cross-subject candidates are LINK-ONLY: \
 put `[[candidate]]` only in the row you WRITE; the candidate is untouched; never \
 rewrite/merge/rebalance into a non-`same_entity` row. Expired rows are refused by id. Order: \
-claim → group_pull → neighbours → write memory (`memory_upsert`/`memory_fold`) → receipt. Store \
+claim → group_pull → neighbours → write memory (`subject_filing` for centroid filing, or \
+`memory_upsert`/`memory_fold`) → receipt. Store \
 verb only: no model/key/prompt.";
 pub(super) const SHORT_TERM_GROUP_PULL_DESCRIPTION: &str = "\
 Pull ONE consolidation group: pick the oldest pending `kind = remember` seed past the hold \
@@ -1505,8 +1606,8 @@ stale_claims, expired, semantic_error}` (counts are 0 after the pull's recovery/
 group (no eligible seed) is not an error. Items in a group share a subject; the row unit is the \
 subject (facts one per line), and a group produces at most ONE created memory row per run unless \
 the facts genuinely belong to different entities. Order: `short_term_group_pull` → `subject_match` \
-(vector + key subject search) → write memory via `memory_upsert` with `group_id`/`facts` (or \
-`memory_fold`) and `origin = \"short_term:<id>\"` → `short_term_receipt` per item. Store verb only: no model/key/prompt/schedule.";
+(vector + key subject search) → write memory via consolidator-only `subject_filing` with \
+`group_id`/`facts` (or `memory_fold`) and `origin = \"short_term:<id>\"` → `short_term_receipt` per item. Store verb only: no model/key/prompt/schedule.";
 
 pub(super) const SHORT_TERM_GROUP_PEEK_DESCRIPTION: &str = "\
 READ-ONLY gate for the consolidator script: look for ONE due consolidation group exactly as \
@@ -1523,11 +1624,12 @@ pub(super) const SHORT_TERM_GROUP_DESCRIPTION: &str = "\
 Read one short-term consolidation group by `group_id`, oldest first (`id ASC`), \
 with the full queue row fields. Read-only: no writes, no visits/audit. Use after \
 `short_term_group_pull`, then write memory via `memory_upsert`/`memory_fold` with \
-`origin = \"short_term:<id>\"`, then `short_term_receipt` per item.";
+`origin = \"short_term:<id>\"` (or `subject_filing` when filing a group with centroid matching), \
+then `short_term_receipt` per item.";
 
 pub(super) const SHORT_TERM_RECEIPT_DESCRIPTION: &str = "\
 Record what ONE claimed short-term item became: `outcome` is `create` | `rewrite` | `discard`. Write the \
-memory row FIRST through the existing store path (`memory_upsert`/`memory_fold`), and set \
+memory row FIRST through the existing store path (`subject_filing`, `memory_upsert` or `memory_fold`), and set \
 `origin = \"short_term:<id>\"` on a row created from the item (#390 §4); this verb never writes memory \
 rows. `create`/`rewrite` require `filed_key` naming an existing memory row the caller can read (a \
 receipt for a missing row is refused) and set `status = filed`, `filed_key`, `receipt`, `resolved_at`. \
@@ -1538,10 +1640,11 @@ unclaimed, already-filed, or stale claim (older than the hold) is refused with a
 prefer creating or rewriting a focused row (one claim/entity), reference related memories by key \
 as `[[key]]` in the body, and split rather than grow a row that is becoming fat. The receipt is \
 the place to say what happened to each neighbour / `affects` hint (rewrote / retired / linked / \
-left alone) and why anything related was not linked. Filing writes made with `group_id`/`facts` \
-record a content-free consolidator audit detail with candidate subject keys+distances, chosen \
-subject key and basis, and `subject_created`; prefer that path so subject centroids stay current. \
-Order: claim/group_pull → neighbours → subject_match → filing write → receipt.";
+left alone) and why anything related was not linked. Filing writes made with \
+consolidator-only `subject_filing` (`group_id`/`facts`) record a content-free consolidator audit \
+detail with candidate subject keys+distances, chosen subject key and basis, and `subject_created`; \
+prefer that path so subject centroids stay current. Order: claim/group_pull → neighbours → \
+subject_match → subject_filing → receipt.";
 
 pub(super) const SHORT_TERM_LIST_DESCRIPTION: &str = "\
 List short-term queue rows, oldest first (`id ASC`), with id, subject_key, subject_id, facts, tags, \
@@ -1550,8 +1653,8 @@ claimed_by, encoded_at and age_s. Filter \
 `status` = `pending` (default) | `grouped` | `filed`, and `limit` (default 50, max 500). Expired rows \
 are omitted; this read is READ-ONLY (no writes, no visits/audit) — claim runs the expired/stale sweep. \
 Worker order: \
-claim/group_pull → neighbours → write memory via `memory_upsert`/`memory_fold` with \
-`origin = \"short_term:<id>\"` on a created row → receipt.";
+claim/group_pull → neighbours → write memory via `subject_filing` or \
+`memory_upsert`/`memory_fold` with `origin = \"short_term:<id>\"` on a created row → receipt.";
 
 pub(super) const SHORT_TERM_REPORT_DESCRIPTION: &str = "\
 The weekly OUT-OF-BAND read of the short-term queue for the last `days` (default 7, max 365): a \
@@ -1653,7 +1756,7 @@ pub(super) const LEARN_DESCRIPTION: &str = "\
 Learn one or more facts about ONE subject: `subject_key` is required and is the subject's slug \
 name — lowercase letters, digits and hyphens (e.g. `jane-doe`), not a headline or a sentence. \
 A subject is the primary person, place, or thing that the memory is about. A subject normally \
-has many memories. CALL `subject_search` (and `subject_match` when filing from facts) FIRST to see \
+has many memories. CALL `subject_search` (and `subject_match` / `subject_filing` when filing from facts) FIRST to see \
 whether the person/place/thing already has a subject, and reuse the matching key rather than \
 coining a near-duplicate (e.g. `james` vs \
 `james-blackwell`, `stet-health` vs `james-health`); also reuse the `subject_key` from the \

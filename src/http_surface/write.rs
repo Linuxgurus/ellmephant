@@ -13,8 +13,7 @@ pub async fn upsert(
     let wait = matches!(params.get("wait"), Some("true") | Some("1"));
     let scope = authorize(&state, &headers, json)?;
     let bytes = body_bytes(body).await.map_err(|e| ApiError::bad(json, e))?;
-    let (patch, as_pen, filing, sync_embed) =
-        parse_patch(&headers, &bytes).map_err(|e| ApiError::bad(json, e))?;
+    let (patch, as_pen) = parse_patch(&headers, &bytes).map_err(|e| ApiError::bad(json, e))?;
     let caller = caller
         .pen()
         .map_err(|r| refusal_response(json, r, StatusCode::UNAUTHORIZED))?
@@ -24,12 +23,7 @@ pub async fn upsert(
         .map(crate::names::Pen::new)
         .transpose()
         .map_err(|e| ApiError::bad(json, e))?;
-    let cmd = crate::ops::Upsert {
-        patch,
-        credit,
-        filing,
-        sync_embed,
-    };
+    let cmd = crate::ops::Upsert { patch, credit };
     match server
         .with_store("memory_upsert", move |s| {
             crate::ops::memory_upsert(s, &caller, cmd)
@@ -49,7 +43,51 @@ fn parse_patch(headers: &HeaderMap, bytes: &[u8]) -> Result<super::ParsedPatch, 
         memory_patch_json(bytes)
     } else {
         memory_patch_text(&String::from_utf8_lossy(bytes))
-            .map(|(patch, as_pen)| (patch, as_pen, None, false))
+    }
+}
+
+pub async fn subject_filing(
+    State(state): State<HttpState>,
+    server: Server,
+    caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Response> {
+    let params = Params::parse(raw.as_deref());
+    let json = params.json();
+    let wait = matches!(params.get("wait"), Some("true") | Some("1"));
+    let scope = authorize(&state, &headers, json)?;
+    let bytes = body_bytes(body).await.map_err(|e| ApiError::bad(json, e))?;
+    let p: crate::mcp::SubjectFilingParams = serde_json::from_slice(&bytes)
+        .map_err(|e| ApiError::bad(json, format!("bad JSON: {e}")))?;
+    let parts = p.into_parts();
+    let caller = caller
+        .pen()
+        .map_err(|r| refusal_response(json, r, StatusCode::UNAUTHORIZED))?
+        .clone();
+    let credit = parts
+        .credit
+        .as_deref()
+        .map(crate::names::Pen::new)
+        .transpose()
+        .map_err(|e| ApiError::bad(json, e))?;
+    let cmd = crate::ops::Filing {
+        patch: parts.patch,
+        credit,
+        request: parts.request,
+    };
+    match server
+        .with_store("subject_filing", move |s| {
+            crate::ops::subject_filing(s, &caller, cmd)
+        })
+        .await
+    {
+        Ok(out) => match out.conflict {
+            Some(current) => conflict_response(json, scope, out.key.to_string(), current),
+            None => stored_response(server, json, scope, wait, out).await,
+        },
+        Err(e) => Err(ApiError::store(json, e)),
     }
 }
 

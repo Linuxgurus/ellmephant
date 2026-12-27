@@ -111,6 +111,11 @@ pub const ROUTES: &[Route] = &[
         tool: "subject_match",
     },
     Route {
+        method: "POST",
+        path: "/subjects/filing",
+        tool: "subject_filing",
+    },
+    Route {
         method: "GET",
         path: "/reminisce",
         tool: "reminisce",

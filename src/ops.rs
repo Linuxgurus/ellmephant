@@ -6,31 +6,36 @@ use crate::store::{MergeOutcome, Patch};
 pub struct Upsert {
     pub patch: Patch,
     pub credit: Option<Pen>,
-    pub filing: Option<crate::store::subject::filing::Request>,
-    pub sync_embed: bool,
+}
+
+pub struct Filing {
+    pub patch: Patch,
+    pub credit: Option<Pen>,
+    pub request: crate::store::subject::filing::Request,
 }
 
 pub fn memory_upsert(session: &Session, caller: &Pen, cmd: Upsert) -> Result<MergeOutcome> {
     let mut patch = cmd.patch;
-    patch.key = patch.key.map(|key| crate::names::Key::slug(key.as_str()));
-
     let credited = cmd.credit.filter(|credit| credit != caller);
+    patch.key = patch.key.map(|key| crate::names::Key::slug(key.as_str()));
     patch.asserted_by = Some(credited.clone().unwrap_or_else(|| caller.clone()));
     patch.acted_by = Some(caller.clone());
-
     if let Some(credit) = &credited {
         session.may_act_as(caller, credit)?;
     }
-    if let Some(filing) = cmd.filing {
-        return session.file_memory(&patch, &filing, Some(caller));
+    session.memory_merge(&patch)
+}
+
+pub fn subject_filing(session: &Session, caller: &Pen, cmd: Filing) -> Result<MergeOutcome> {
+    let mut patch = cmd.patch;
+    patch.key = patch.key.map(|key| crate::names::Key::slug(key.as_str()));
+    let credited = cmd.credit.filter(|credit| credit != caller);
+    patch.asserted_by = Some(credited.clone().unwrap_or_else(|| caller.clone()));
+    patch.acted_by = Some(caller.clone());
+    if let Some(credit) = &credited {
+        session.may_act_as(caller, credit)?;
     }
-    let mut outcome = session.memory_merge(&patch)?;
-    if cmd.sync_embed && outcome.conflict.is_none() {
-        let vector = session.sync_embed_memory(&outcome.key)?;
-        outcome.queued = false;
-        outcome.embedding = Some(vector);
-    }
-    Ok(outcome)
+    session.file_memory(&patch, &cmd.request, Some(caller))
 }
 
 pub fn memory_delete(session: &Session, caller: &Pen, key: &Key) -> Result<Option<i64>> {

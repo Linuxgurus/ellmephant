@@ -549,6 +549,40 @@ mod tests {
     }
 
     #[test]
+    fn memory_upsert_schema_has_no_filing_fields_and_subject_filing_owns_them() {
+        let tools = catalogue();
+        let upsert = props(&tools, "memory_upsert");
+        for gone in ["group_id", "facts", "sync_embed"] {
+            assert!(
+                !upsert.contains_key(gone),
+                "memory_upsert must not expose removed filing field {gone}: {upsert:?}"
+            );
+        }
+        let filing = props(&tools, "subject_filing");
+        for want in [
+            "key",
+            "title",
+            "body",
+            "group_id",
+            "facts",
+            "subject_key",
+            "subject_id",
+        ] {
+            assert!(filing.contains_key(want), "subject_filing lacks {want}");
+        }
+        assert!(
+            !filing.contains_key("sync_embed"),
+            "subject_filing always sync-embeds when it can"
+        );
+        let desc = tool(&tools, "subject_filing")
+            .description
+            .clone()
+            .expect("description");
+        assert!(desc.to_lowercase().contains("consolidator-only"), "{desc}");
+        assert!(desc.contains("subject_match_enabled"), "{desc}");
+    }
+
+    #[test]
     fn the_instructions_point_at_the_tools_without_repeating_them() {
         let info = MemoryServer::new(memory_session()).get_info();
         let instructions = info.instructions.expect("instructions");

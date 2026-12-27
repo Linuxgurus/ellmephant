@@ -156,6 +156,10 @@ fn routes(
             "/subjects/match",
             axum::routing::get(surface::subject_match),
         )
+        .route(
+            "/subjects/filing",
+            axum::routing::post(surface::subject_filing),
+        )
         .route("/reminisce", axum::routing::get(surface::reminisce))
         .route("/dupes", axum::routing::get(surface::dupes))
         .route("/garbage", axum::routing::get(surface::garbage))

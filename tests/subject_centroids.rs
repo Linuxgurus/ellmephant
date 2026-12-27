@@ -215,6 +215,10 @@ fn assert_centroid(conn: &Connection, subject_key: &str) {
     );
 }
 
+fn enable(conn: &Connection) {
+    config::set(conn, filing::ENABLED_CONFIG_KEY, "true", Some("test")).unwrap();
+}
+
 #[test]
 fn centroid_is_normalised_mean_and_maintained_across_mutation_paths() {
     let f = Fixture::new();
@@ -346,6 +350,7 @@ fn delete_and_expiry_clear_or_refresh_centroids_and_legacy_null_is_excluded() {
 fn group_combined_embedding_reuses_stored_vectors_and_encodes_missing_on_demand() {
     let f = Fixture::new();
     let c = &f.conn;
+    enable(c);
     add(c, "alpha-row", "V_A alpha", Some("alpha"));
     add(c, "beta-row", "V_B beta", Some("beta"));
     short_term_vec::ensure(c, DIM).expect("short_term_vec");
@@ -403,6 +408,7 @@ fn high_match_threshold_and_margin_are_configurable_and_fallbacks_apply() {
     let embedder = VecEmbedder;
     add(c, "alpha-row", "V_A alpha", Some("alpha"));
     add(c, "beta-row", "V_B beta", Some("beta"));
+    enable(c);
 
     let high = filing::match_request(
         c,
@@ -431,7 +437,7 @@ fn high_match_threshold_and_margin_are_configurable_and_fallbacks_apply() {
         },
     )
     .expect("close");
-    assert!(close.high_match, "distance 0.1 is inside default 0.30");
+    assert!(close.high_match, "distance 0.1 is inside seeded 0.30");
 
     config::set(c, filing::MAX_DISTANCE_CONFIG_KEY, "0.05", Some("test")).unwrap();
     let low = filing::match_request(
@@ -502,6 +508,7 @@ fn ambiguous_low_margin_generated_slug_and_collision_lookup_branches() {
     let embedder = VecEmbedder;
     add(c, "alpha-row", "V_A alpha", Some("alpha"));
     add(c, "twin-row", "V_A twin", Some("twin"));
+    enable(c);
     let ambig = filing::match_request(
         c,
         Some(&embedder),
@@ -549,6 +556,7 @@ fn ambiguous_low_margin_generated_slug_and_collision_lookup_branches() {
     let f2 = Fixture::new();
     add(&f2.conn, "alpha-row", "V_A alpha", Some("alpha"));
     add(&f2.conn, "near-row", "V_NEAR_A near", Some("near"));
+    enable(&f2.conn);
     let near = filing::match_request(
         &f2.conn,
         Some(&embedder),
@@ -559,7 +567,7 @@ fn ambiguous_low_margin_generated_slug_and_collision_lookup_branches() {
         },
     )
     .expect("near");
-    assert!(!near.high_match, "distance margin is below default");
+    assert!(!near.high_match, "distance margin is below seeded margin");
     assert!((near.candidates[0].distance).abs() < 1e-4);
     assert!((near.candidates[1].distance - 0.019_933).abs() < 1e-3);
     assert_eq!(near.candidates[1].key, "near");
@@ -585,9 +593,315 @@ fn ambiguous_low_margin_generated_slug_and_collision_lookup_branches() {
 }
 
 #[test]
+fn subject_match_enabled_parses_only_exact_true_or_one() {
+    let f = Fixture::new();
+    let c = &f.conn;
+    let embedder = VecEmbedder;
+    add(c, "alpha-row", "V_A alpha", Some("alpha"));
+
+    config::unset(c, filing::ENABLED_CONFIG_KEY).unwrap();
+    let absent = filing::match_request(
+        c,
+        Some(&embedder),
+        &Request {
+            facts: vec!["V_A fact".into()],
+            ..Default::default()
+        },
+    )
+    .expect("absent is off");
+    assert_eq!(absent.basis, filing::BASIS_DISABLED);
+    assert!(!absent.high_match);
+
+    for value in ["0", "false", "TRUE", "yes", "on"] {
+        config::define(
+            c,
+            config::ConfigSpec {
+                key: filing::ENABLED_CONFIG_KEY,
+                value,
+                source: "test",
+            },
+        )
+        .unwrap();
+        let matched = filing::match_request(
+            c,
+            Some(&embedder),
+            &Request {
+                facts: vec!["V_A fact".into()],
+                ..Default::default()
+            },
+        )
+        .expect("off parse");
+        assert_eq!(matched.basis, filing::BASIS_DISABLED, "value {value}");
+        assert!(!matched.high_match, "value {value}");
+    }
+    for value in ["true", "1"] {
+        config::define(
+            c,
+            config::ConfigSpec {
+                key: filing::ENABLED_CONFIG_KEY,
+                value,
+                source: "test",
+            },
+        )
+        .unwrap();
+        let matched = filing::match_request(
+            c,
+            Some(&embedder),
+            &Request {
+                facts: vec!["V_A fact".into()],
+                ..Default::default()
+            },
+        )
+        .expect("on parse");
+        assert_eq!(
+            matched.basis,
+            filing::BASIS_EMBEDDING_MATCH,
+            "value {value}"
+        );
+        assert!(matched.high_match, "value {value}");
+    }
+}
+
+#[test]
+fn enabled_match_refuses_missing_or_unparseable_thresholds_naming_the_key() {
+    let f = Fixture::new();
+    let c = &f.conn;
+    let embedder = VecEmbedder;
+    add(c, "alpha-row", "V_A alpha", Some("alpha"));
+    enable(c);
+
+    config::unset(c, filing::MAX_DISTANCE_CONFIG_KEY).unwrap();
+    let err = filing::match_request(
+        c,
+        Some(&embedder),
+        &Request {
+            facts: vec!["V_A fact".into()],
+            ..Default::default()
+        },
+    )
+    .expect_err("missing max distance must refuse");
+    assert!(
+        err.to_string().contains(filing::MAX_DISTANCE_CONFIG_KEY),
+        "{err}"
+    );
+    let err = filing::filing_decision(
+        c,
+        Some(&embedder),
+        &Request {
+            facts: vec!["V_A fact".into()],
+            ..Default::default()
+        },
+    )
+    .expect_err("filing refuses missing max distance");
+    assert!(
+        err.to_string().contains(filing::MAX_DISTANCE_CONFIG_KEY),
+        "{err}"
+    );
+    assert!(err.to_string().contains("no default"), "{err}");
+
+    config::define(
+        c,
+        config::ConfigSpec {
+            key: filing::MAX_DISTANCE_CONFIG_KEY,
+            value: "0.30",
+            source: "test",
+        },
+    )
+    .unwrap();
+    config::unset(c, filing::MIN_MARGIN_CONFIG_KEY).unwrap();
+    let err = filing::match_request(
+        c,
+        Some(&embedder),
+        &Request {
+            facts: vec!["V_A fact".into()],
+            ..Default::default()
+        },
+    )
+    .expect_err("missing min margin must refuse");
+    assert!(
+        err.to_string().contains(filing::MIN_MARGIN_CONFIG_KEY),
+        "{err}"
+    );
+
+    config::define(
+        c,
+        config::ConfigSpec {
+            key: filing::MIN_MARGIN_CONFIG_KEY,
+            value: "nope",
+            source: "test",
+        },
+    )
+    .unwrap();
+    let err = filing::match_request(
+        c,
+        Some(&embedder),
+        &Request {
+            facts: vec!["V_A fact".into()],
+            ..Default::default()
+        },
+    )
+    .expect_err("unparseable min margin must refuse");
+    assert!(
+        err.to_string().contains(filing::MIN_MARGIN_CONFIG_KEY),
+        "{err}"
+    );
+
+    config::set(c, filing::MAX_DISTANCE_CONFIG_KEY, "nope", Some("test")).unwrap();
+    config::set(c, filing::MIN_MARGIN_CONFIG_KEY, "0.05", Some("test")).unwrap();
+    let err = filing::match_request(
+        c,
+        Some(&embedder),
+        &Request {
+            facts: vec!["V_A fact".into()],
+            ..Default::default()
+        },
+    )
+    .expect_err("unparseable max distance must refuse");
+    assert!(
+        err.to_string().contains(filing::MAX_DISTANCE_CONFIG_KEY),
+        "{err}"
+    );
+}
+
+#[test]
+fn disabled_off_rejects_distance_zero_provided_key_resolves_and_no_slug_is_minted() {
+    let f = Fixture::new();
+    let c = &f.conn;
+    let embedder = VecEmbedder;
+    add(c, "alpha-row", "V_A alpha", Some("alpha"));
+    add(c, "beta-row", "V_B beta", Some("beta"));
+    config::set(c, filing::ENABLED_CONFIG_KEY, "0", Some("test")).unwrap();
+    config::set(c, filing::MAX_DISTANCE_CONFIG_KEY, "2.0", Some("test")).unwrap();
+    config::set(c, filing::MIN_MARGIN_CONFIG_KEY, "0.0", Some("test")).unwrap();
+
+    let off = filing::match_request(
+        c,
+        Some(&embedder),
+        &Request {
+            facts: vec!["V_A fact".into()],
+            ..Default::default()
+        },
+    )
+    .expect("disabled read-only");
+    assert!(!off.high_match, "distance 0 must not bind while off");
+    assert_eq!(off.basis, filing::BASIS_DISABLED);
+    assert_eq!(off.chosen_id, None);
+    assert_eq!(off.chosen_key, "");
+    assert!(off.would_create);
+    assert_eq!(off.candidates[0].key, "alpha");
+    assert!(off.candidates[0].distance < 1e-4);
+
+    let provided = filing::match_request(
+        c,
+        Some(&embedder),
+        &Request {
+            facts: vec!["V_A fact".into()],
+            subject_key: Some("beta".into()),
+            ..Default::default()
+        },
+    )
+    .expect("provided key read-only");
+    assert_eq!(provided.basis, filing::BASIS_DISABLED);
+    assert_eq!(provided.chosen_id, None);
+    assert_eq!(provided.chosen_key, "beta");
+    assert!(!provided.would_create);
+
+    let session = f.session();
+    let caller = pen("tester");
+    let abstain = ops::subject_filing(
+        &session,
+        &caller,
+        ops::Filing {
+            patch: Patch {
+                key: Some(key("no-slug-row")),
+                title: Some("No slug".into()),
+                body: Some("V_C body".into()),
+                ..Default::default()
+            },
+            credit: None,
+            request: Request {
+                facts: vec!["Zanzibar gateway fact V_B".into()],
+                ..Default::default()
+            },
+        },
+    )
+    .expect("disabled filing abstains");
+    assert_eq!(abstain.subject_id, None);
+    assert_eq!(abstain.subject_key, None);
+    assert!(!abstain.subject_created);
+    assert!(
+        !abstain.queued,
+        "filing verb sync-encodes the memory document"
+    );
+    assert!(abstain.embedding.is_some());
+    let matched = abstain.subject_match.clone().expect("match evidence");
+    assert_eq!(matched.basis, filing::BASIS_DISABLED);
+    assert!(!matched.high_match);
+    assert_eq!(matched.chosen_id, None);
+    assert_eq!(matched.chosen_key, "");
+    assert!(matched.would_create);
+
+    let conn = db::open_read_only(&f.paths).expect("read");
+    let subjects: i64 = conn
+        .query_row("SELECT count(*) FROM subject", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(subjects, 2, "no generated slug was minted");
+    let minted: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM subject WHERE key LIKE 'zanzibar%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(minted, 0);
+
+    let beta_id: i64 = conn
+        .query_row("SELECT id FROM subject WHERE key = 'beta'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let filed = ops::subject_filing(
+        &session,
+        &caller,
+        ops::Filing {
+            patch: Patch {
+                key: Some(key("provided-row")),
+                title: Some("Provided".into()),
+                body: Some("V_C body".into()),
+                ..Default::default()
+            },
+            credit: None,
+            request: Request {
+                facts: vec!["V_C far".into()],
+                subject_key: Some("beta".into()),
+                ..Default::default()
+            },
+        },
+    )
+    .expect("provided key resolves while off");
+    assert_eq!(filed.subject_id, Some(beta_id));
+    assert_eq!(filed.subject_key.as_deref(), Some("beta"));
+    assert!(!filed.subject_created);
+    let matched = filed.subject_match.clone().expect("match evidence");
+    assert_eq!(matched.basis, filing::BASIS_PROVIDED_KEY);
+    assert_eq!(matched.chosen_id, Some(beta_id));
+    assert_eq!(matched.chosen_key, "beta");
+    assert!(!matched.would_create);
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM subject", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2,
+        "provided key reused, nothing minted"
+    );
+}
+
+#[test]
 fn filing_write_embeds_synchronously_refreshes_centroid_and_records_audit_without_bodies() {
     let f = Fixture::new();
     let session = f.session();
+    session
+        .config_set(filing::ENABLED_CONFIG_KEY, "true", Some("test"))
+        .unwrap();
     let caller = pen("tester");
     let setup = ops::memory_upsert(
         &session,
@@ -601,19 +915,19 @@ fn filing_write_embeds_synchronously_refreshes_centroid_and_records_audit_withou
                 ..Default::default()
             },
             credit: None,
-            filing: None,
-            sync_embed: true,
         },
     )
     .expect("setup");
-    assert!(setup.embedding.is_some());
-    assert!(!setup.queued);
+    assert!(setup.embedding.is_none());
+    assert!(setup.queued, "generic upsert never embeds synchronously");
+    let vector = session.sync_embed_memory(&setup.key).expect("setup embed");
+    approx(&vector, &[1.0, 0.0, 0.0, 0.0]);
     let alpha_id = setup.subject_id.expect("alpha subject");
 
-    let filed = ops::memory_upsert(
+    let filed = ops::subject_filing(
         &session,
         &caller,
-        ops::Upsert {
+        ops::Filing {
             patch: Patch {
                 key: Some(key("filed-row")),
                 title: Some("Filed".into()),
@@ -621,11 +935,10 @@ fn filing_write_embeds_synchronously_refreshes_centroid_and_records_audit_withou
                 ..Default::default()
             },
             credit: None,
-            filing: Some(Request {
+            request: Request {
                 facts: vec!["V_A fact".into()],
                 ..Default::default()
-            }),
-            sync_embed: true,
+            },
         },
     )
     .expect("filing write");
@@ -649,6 +962,16 @@ fn filing_write_embeds_synchronously_refreshes_centroid_and_records_audit_withou
         .unwrap();
     let stored_vec = vec::get(&conn, memory_id).unwrap().expect("stored vector");
     approx(&stored_vec, &embedding);
+    assert_eq!(
+        conn.query_row(
+            "SELECT count(*) FROM encode_queue WHERE keyslug LIKE '%filed-row%'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0,
+        "queued encode row is removed so the worker cannot overwrite the sync vector"
+    );
     let (centroid, count) = expected_centroid(&conn, "alpha");
     approx(
         &subject_embedding(&conn, "alpha").unwrap(),
@@ -686,8 +1009,6 @@ fn filing_write_embeds_synchronously_refreshes_centroid_and_records_audit_withou
                 ..Default::default()
             },
             credit: None,
-            filing: None,
-            sync_embed: false,
         },
     )
     .expect("plain upsert");
@@ -705,11 +1026,14 @@ fn filing_write_embeds_synchronously_refreshes_centroid_and_records_audit_withou
 fn generated_filing_creates_subject_and_syncs_its_centroid() {
     let f = Fixture::new();
     let session = f.session();
+    session
+        .config_set(filing::ENABLED_CONFIG_KEY, "true", Some("test"))
+        .unwrap();
     let caller = pen("tester");
-    let filed = ops::memory_upsert(
+    let filed = ops::subject_filing(
         &session,
         &caller,
-        ops::Upsert {
+        ops::Filing {
             patch: Patch {
                 key: Some(key("fresh-row")),
                 title: Some("Fresh".into()),
@@ -717,11 +1041,10 @@ fn generated_filing_creates_subject_and_syncs_its_centroid() {
                 ..Default::default()
             },
             credit: None,
-            filing: Some(Request {
+            request: Request {
                 facts: vec!["Zanzibar gateway fact V_B".into()],
                 ..Default::default()
-            }),
-            sync_embed: true,
+            },
         },
     )
     .expect("generated filing");
@@ -743,13 +1066,104 @@ fn generated_filing_creates_subject_and_syncs_its_centroid() {
     );
 }
 
+#[test]
+fn embedder_unavailable_uses_explicit_key_or_abstains_without_guessing() {
+    let f = Fixture::new();
+    let cfg = Config {
+        model: "missing-embedder".to_string(),
+        dim: DIM,
+        offline: true,
+        ..Config::default()
+    };
+    cfg.validate().expect("valid config");
+    let spec = Spec::from_config(&cfg, &f.paths);
+    let session = Session::open(f.paths.clone(), cfg, spec).expect("open no-embedder session");
+    session
+        .config_set(filing::ENABLED_CONFIG_KEY, "true", Some("test"))
+        .unwrap();
+    let caller = pen("tester");
+
+    let explicit = ops::subject_filing(
+        &session,
+        &caller,
+        ops::Filing {
+            patch: Patch {
+                key: Some(key("no-embed-explicit")),
+                title: Some("Explicit".into()),
+                body: Some("V_A body".into()),
+                ..Default::default()
+            },
+            credit: None,
+            request: Request {
+                facts: vec!["V_A fact".into()],
+                subject_key: Some("explicit-subject".into()),
+                ..Default::default()
+            },
+        },
+    )
+    .expect("explicit key works without embedder");
+    assert_eq!(explicit.subject_key.as_deref(), Some("explicit-subject"));
+    assert!(explicit.subject_id.is_some());
+    assert!(explicit.subject_created);
+    assert!(explicit.embedding.is_none());
+    assert!(explicit.queued);
+    let matched = explicit.subject_match.clone().expect("evidence");
+    assert_eq!(matched.basis, filing::BASIS_PROVIDED_KEY);
+    assert_eq!(matched.chosen_key, "explicit-subject");
+
+    let abstain = ops::subject_filing(
+        &session,
+        &caller,
+        ops::Filing {
+            patch: Patch {
+                key: Some(key("no-embed-abstain")),
+                title: Some("Abstain".into()),
+                body: Some("V_B body".into()),
+                ..Default::default()
+            },
+            credit: None,
+            request: Request {
+                facts: vec!["Zanzibar gateway fact V_B".into()],
+                ..Default::default()
+            },
+        },
+    )
+    .expect("abstains without embedder");
+    assert_eq!(abstain.subject_id, None);
+    assert_eq!(abstain.subject_key, None);
+    assert!(!abstain.subject_created);
+    assert!(abstain.embedding.is_none());
+    assert!(abstain.queued);
+    let matched = abstain.subject_match.clone().expect("evidence");
+    assert_eq!(matched.basis, filing::BASIS_EMBEDDER_UNAVAILABLE);
+    assert_eq!(matched.chosen_id, None);
+    assert_eq!(matched.chosen_key, "");
+    assert!(matched.would_create);
+
+    let conn = db::open_read_only(&f.paths).expect("read");
+    let subjects: i64 = conn
+        .query_row("SELECT count(*) FROM subject", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(subjects, 1, "no subject guessed without embedder");
+    assert_eq!(
+        conn.query_row(
+            "SELECT count(*) FROM encode_queue WHERE keyslug LIKE '%no-embed-abstain%'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1,
+        "unembedded row stays queued for the async worker"
+    );
+}
+
 mod door_tests {
     use super::*;
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
     use axum::body::{Body, to_bytes};
-    use axum::http::{Request, StatusCode};
+    use axum::http::{Method, Request, StatusCode};
     use ellmephant::http::{HttpState, LockWatch};
     use ellmephant::mcp::{MemoryServer, http_router};
     use rmcp::ServiceExt;
@@ -772,7 +1186,10 @@ mod door_tests {
 
     fn seed(paths: &Paths) {
         let session = session(paths);
-        ops::memory_upsert(
+        session
+            .config_set(filing::ENABLED_CONFIG_KEY, "true", Some("test"))
+            .unwrap();
+        let made = ops::memory_upsert(
             &session,
             &pen("tester"),
             ops::Upsert {
@@ -784,18 +1201,34 @@ mod door_tests {
                     ..Default::default()
                 },
                 credit: None,
-                filing: None,
-                sync_embed: true,
             },
         )
         .expect("seed alpha");
+        session.sync_embed_memory(&made.key).expect("seed embed");
+    }
+
+    fn provision_http_identity(paths: &Paths) {
+        let conn = db::open(paths).expect("open");
+        conn.execute(
+            "INSERT OR IGNORE INTO pen (name, kind, parent_id)
+             VALUES ('tester', 'self', (SELECT id FROM pen WHERE name = 'estate'))",
+            [],
+        )
+        .expect("seed pen");
+        conn.execute(
+            "INSERT OR REPLACE INTO pen_credential (pen_id, hash, issued_by)
+             SELECT id, ?1, NULL FROM pen WHERE name = 'tester'",
+            [ellmephant::store::credential::digest("secret")],
+        )
+        .expect("seed credential");
     }
 
     #[tokio::test]
-    async fn mcp_subject_match_and_filing_round_trip_and_http_exposes_match() {
+    async fn mcp_subject_match_and_filing_round_trip_and_http_exposes_match_and_filing() {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::from_root(dir.path());
         seed(&paths);
+        provision_http_identity(&paths);
 
         let server = MemoryServer::new(session(&paths)).with_identity("tester");
         let (server_io, client_io) = tokio::io::duplex(64 * 1024);
@@ -837,7 +1270,7 @@ mod door_tests {
 
         let filed = client
             .call_tool(
-                CallToolRequestParams::new("memory_upsert").with_arguments(
+                CallToolRequestParams::new("subject_filing").with_arguments(
                     serde_json::json!({
                         "key": "mcp-filed",
                         "title": "Filed over mcp",
@@ -867,6 +1300,30 @@ mod door_tests {
         assert_eq!(reply["indexed"], serde_json::json!(true));
         assert_eq!(reply["queued"], serde_json::json!(false));
         assert!(reply["embedding"].is_array());
+
+        let rejected = client
+            .call_tool(
+                CallToolRequestParams::new("memory_upsert").with_arguments(
+                    serde_json::json!({
+                        "key": "mcp-rejected",
+                        "title": "Rejected",
+                        "body": "body",
+                        "facts": ["V_A fact"]
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                ),
+            )
+            .await;
+        let rejected = match rejected {
+            Ok(result) => {
+                assert!(result.is_error.unwrap_or(false), "facts must be rejected");
+                true
+            }
+            Err(_) => true,
+        };
+        assert!(rejected);
         client.cancel().await.unwrap();
         handle.await.unwrap();
 
@@ -883,6 +1340,7 @@ mod door_tests {
             state,
         );
         let response = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/subjects/match?facts=V_A%20fact&format=json")
@@ -897,5 +1355,61 @@ mod door_tests {
         assert_eq!(body["chosen_key"], serde_json::json!("alpha"));
         assert_eq!(body["basis"], serde_json::json!("embedding_match"));
         assert!(body["candidates"].is_array());
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/subjects/filing?format=json")
+                    .header("X-Stet-From", "tester")
+                    .header("X-Stet-Auth", "secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "key": "http-filed",
+                            "title": "Filed over http",
+                            "body": "V_A http body",
+                            "facts": ["V_A fact"]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["subject_key"], serde_json::json!("alpha"));
+        assert_eq!(body["queued"], serde_json::json!(false));
+        assert_eq!(body["indexed"], serde_json::json!(true));
+        assert_eq!(
+            body["subject_match"]["basis"],
+            serde_json::json!("embedding_match")
+        );
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/memory?format=json")
+                    .header("X-Stet-From", "tester")
+                    .header("X-Stet-Auth", "secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "key": "http-rejected",
+                            "title": "Rejected",
+                            "body": "body",
+                            "facts": ["V_A fact"]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 }

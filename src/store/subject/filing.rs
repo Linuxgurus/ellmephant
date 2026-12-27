@@ -6,8 +6,7 @@ use crate::error::{Error, Result};
 use crate::index::vec;
 use crate::store::{config, consolidator, record, short_term_vec, slug, subject};
 
-pub const DEFAULT_MATCH_MAX_DISTANCE: f32 = 0.30;
-pub const DEFAULT_MATCH_MIN_MARGIN: f32 = 0.05;
+pub const ENABLED_CONFIG_KEY: &str = "subject_match_enabled";
 pub const MAX_DISTANCE_CONFIG_KEY: &str = "subject_high_match_max_distance";
 pub const MIN_MARGIN_CONFIG_KEY: &str = "subject_high_match_min_margin";
 pub const DEFAULT_K: usize = 5;
@@ -17,6 +16,8 @@ pub const BASIS_EMBEDDING_MATCH: &str = "embedding_match";
 pub const BASIS_PROVIDED_KEY: &str = "provided_key";
 pub const BASIS_PROVIDED_ID: &str = "provided_id";
 pub const BASIS_GENERATED: &str = "generated";
+pub const BASIS_DISABLED: &str = "disabled";
+pub const BASIS_EMBEDDER_UNAVAILABLE: &str = "embedder_unavailable";
 
 #[derive(Debug, Clone, Default)]
 pub struct Request {
@@ -48,9 +49,25 @@ pub struct Match {
     pub would_create: bool,
 }
 
-fn config_f32(conn: &Connection, key: &str, default: f32) -> Result<f32> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    ReadOnly,
+    Filing,
+}
+
+fn enabled(conn: &Connection) -> Result<bool> {
+    let Some(item) = config::get(conn, ENABLED_CONFIG_KEY)? else {
+        return Ok(false);
+    };
+    let value = item.value.trim();
+    Ok(value == "true" || value == "1")
+}
+
+fn config_f32_required(conn: &Connection, key: &str) -> Result<f32> {
     let Some(item) = config::get(conn, key)? else {
-        return Ok(default);
+        return Err(Error::Invalid(format!(
+            "config `{key}` is required when `{ENABLED_CONFIG_KEY}` is enabled; it has no default"
+        )));
     };
     let value = item.value.trim().parse::<f32>().map_err(|_| {
         Error::Invalid(format!(
@@ -65,6 +82,16 @@ fn config_f32(conn: &Connection, key: &str, default: f32) -> Result<f32> {
         )));
     }
     Ok(value)
+}
+
+fn thresholds(conn: &Connection, enabled: bool) -> Result<(f32, f32)> {
+    if !enabled {
+        return Ok((0.0, 0.0));
+    }
+    Ok((
+        config_f32_required(conn, MAX_DISTANCE_CONFIG_KEY)?,
+        config_f32_required(conn, MIN_MARGIN_CONFIG_KEY)?,
+    ))
 }
 
 fn mean_normalized(vectors: &[Vec<f32>]) -> Result<Vec<f32>> {
@@ -97,22 +124,13 @@ fn mean_normalized(vectors: &[Vec<f32>]) -> Result<Vec<f32>> {
     Ok(sum)
 }
 
-fn embed_text(embedder: Option<&dyn Embedder>, text: &str) -> Result<Vec<f32>> {
-    let Some(embedder) = embedder else {
-        return Err(Error::Config(
-            "subject match needs an embedder: a fact has no stored vector and no encoder is \
-             available"
-                .into(),
-        ));
-    };
-    embedder.embed_query(text)
-}
+type GroupVectors = (Vec<Vec<f32>>, String, Option<String>);
 
 fn group_vectors(
     conn: &Connection,
     embedder: Option<&dyn Embedder>,
     req: &Request,
-) -> Result<(Vec<Vec<f32>>, String, Option<String>)> {
+) -> Result<Option<GroupVectors>> {
     let group_id = req
         .group_id
         .as_deref()
@@ -154,18 +172,26 @@ fn group_vectors(
                 seed.push(text.clone());
                 let vector = match short_term_vec::get(conn, item.id)? {
                     Some(vector) => vector,
-                    None => embed_text(embedder, &text)?,
+                    None => {
+                        let Some(embedder) = embedder else {
+                            return Ok(None);
+                        };
+                        embedder.embed_query(&text)?
+                    }
                 };
                 vectors.push(vector);
             }
-            Ok((vectors, seed.join(" "), provided))
+            Ok(Some((vectors, seed.join(" "), provided)))
         }
         (None, false) => {
+            let Some(embedder) = embedder else {
+                return Ok(None);
+            };
             let mut vectors = Vec::with_capacity(facts.len());
             for fact in &facts {
-                vectors.push(embed_text(embedder, fact)?);
+                vectors.push(embedder.embed_query(fact)?);
             }
-            Ok((vectors, facts.join(" "), None))
+            Ok(Some((vectors, facts.join(" "), None)))
         }
     }
 }
@@ -176,6 +202,18 @@ fn subject_key_of(conn: &Connection, id: i64) -> Result<String> {
             r.get(0)
         })?,
     )
+}
+
+fn require_subject(conn: &Connection, id: i64) -> Result<String> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM subject WHERE id = ?1)",
+        params![id],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        return Err(Error::Invalid(format!("no such subject id: {id}")));
+    }
+    subject_key_of(conn, id)
 }
 
 fn legacy_memory_subject(conn: &Connection, key: &str) -> Result<Option<Option<i64>>> {
@@ -306,26 +344,69 @@ pub fn nearest(conn: &Connection, query: &[f32], k: usize) -> Result<Vec<Candida
     Ok(all)
 }
 
-pub fn match_request(
+fn match_with_mode(
     conn: &Connection,
     embedder: Option<&dyn Embedder>,
     req: &Request,
+    mode: Mode,
 ) -> Result<Match> {
-    let (vectors, seed, group_key) = group_vectors(conn, embedder, req)?;
-    let embedding = mean_normalized(&vectors)?;
-    let threshold = config_f32(conn, MAX_DISTANCE_CONFIG_KEY, DEFAULT_MATCH_MAX_DISTANCE)?;
-    let margin = config_f32(conn, MIN_MARGIN_CONFIG_KEY, DEFAULT_MATCH_MIN_MARGIN)?;
-    let all = all_candidates(conn, &embedding)?;
-    let high_match = all.first().is_some_and(|top| {
-        top.distance <= threshold
-            && all
-                .get(1)
-                .is_none_or(|second| second.distance - top.distance >= margin)
-    });
+    let is_enabled = enabled(conn)?;
+    let (threshold, margin) = thresholds(conn, is_enabled)?;
+    let computed = group_vectors(conn, embedder, req)?;
+    let has_embedding = computed.is_some();
+    let (embedding, all, seed, group_key) = match computed {
+        Some((vectors, seed, group_key)) => {
+            let embedding = mean_normalized(&vectors)?;
+            let all = all_candidates(conn, &embedding)?;
+            (embedding, all, seed, group_key)
+        }
+        None => (Vec::new(), Vec::new(), String::new(), None),
+    };
     let k = req.k.unwrap_or(DEFAULT_K).clamp(1, MAX_K);
     let candidates: Vec<Candidate> = all.iter().take(k).cloned().collect();
-
-    let (chosen_key, chosen_id, basis, would_create) = if high_match {
+    let high_match = is_enabled
+        && all.first().is_some_and(|top| {
+            top.distance <= threshold
+                && all
+                    .get(1)
+                    .is_none_or(|second| second.distance - top.distance >= margin)
+        });
+    let (chosen_key, chosen_id, basis, would_create) = if !is_enabled {
+        match mode {
+            Mode::ReadOnly => {
+                if let Some(id) = req.subject_id {
+                    let key = require_subject(conn, id)?;
+                    (key, None, BASIS_DISABLED.to_string(), false)
+                } else if let Some(raw) = req
+                    .subject_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let (key, id) = resolve_provided(conn, raw)?;
+                    (key, None, BASIS_DISABLED.to_string(), id.is_none())
+                } else {
+                    (String::new(), None, BASIS_DISABLED.to_string(), true)
+                }
+            }
+            Mode::Filing => {
+                if let Some(id) = req.subject_id {
+                    let key = require_subject(conn, id)?;
+                    (key, Some(id), BASIS_PROVIDED_ID.to_string(), false)
+                } else if let Some(raw) = req
+                    .subject_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let (key, id) = resolve_provided(conn, raw)?;
+                    (key, id, BASIS_PROVIDED_KEY.to_string(), id.is_none())
+                } else {
+                    (String::new(), None, BASIS_DISABLED.to_string(), true)
+                }
+            }
+        }
+    } else if high_match {
         let top = &all[0];
         (
             top.key.clone(),
@@ -334,20 +415,8 @@ pub fn match_request(
             false,
         )
     } else if let Some(id) = req.subject_id {
-        let exists: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM subject WHERE id = ?1)",
-            params![id],
-            |r| r.get(0),
-        )?;
-        if !exists {
-            return Err(Error::Invalid(format!("no such subject id: {id}")));
-        }
-        (
-            subject_key_of(conn, id)?,
-            Some(id),
-            BASIS_PROVIDED_ID.to_string(),
-            false,
-        )
+        let key = require_subject(conn, id)?;
+        (key, Some(id), BASIS_PROVIDED_ID.to_string(), false)
     } else if let Some(raw) = req
         .subject_key
         .as_deref()
@@ -357,9 +426,16 @@ pub fn match_request(
     {
         let (key, id) = resolve_provided(conn, raw)?;
         (key, id, BASIS_PROVIDED_KEY.to_string(), id.is_none())
-    } else {
+    } else if has_embedding {
         let (key, id, would_create) = resolve_generated(conn, &seed)?;
         (key, id, BASIS_GENERATED.to_string(), would_create)
+    } else {
+        (
+            String::new(),
+            None,
+            BASIS_EMBEDDER_UNAVAILABLE.to_string(),
+            true,
+        )
     };
 
     Ok(Match {
@@ -373,6 +449,22 @@ pub fn match_request(
         basis,
         would_create,
     })
+}
+
+pub fn match_request(
+    conn: &Connection,
+    embedder: Option<&dyn Embedder>,
+    req: &Request,
+) -> Result<Match> {
+    match_with_mode(conn, embedder, req, Mode::ReadOnly)
+}
+
+pub fn filing_decision(
+    conn: &Connection,
+    embedder: Option<&dyn Embedder>,
+    req: &Request,
+) -> Result<Match> {
+    match_with_mode(conn, embedder, req, Mode::Filing)
 }
 
 pub fn record_audit(

@@ -24,6 +24,21 @@ const SIZE_BUCKETS: &[&str] = &[
     "0", "1-50", "51-100", "101-150", "151-200", "201-250", "251+",
 ];
 
+fn normalise_subject_key(raw: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for ch in raw.trim().to_lowercase().chars() {
+        if ch.is_ascii_lowercase() || ch.is_ascii_digit() {
+            out.push(ch);
+            dash = false;
+        } else if !dash {
+            out.push('-');
+            dash = true;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
 fn encode_list(items: &[String]) -> String {
     serde_json::to_string(items).unwrap_or_else(|_| "[]".to_string())
 }
@@ -267,6 +282,24 @@ pub struct Report {
     pub refusals: ReportRefusals,
     pub latency: ReportLatency,
     pub queue: ReportQueue,
+    pub counters: ReportCounters,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportCounters {
+    /// Structural actions from consolidator record rows in the window (detail.action only).
+    pub rebalances: i64,
+    pub splits: i64,
+    pub merges: i64,
+    /// Memory rows that received filed facts from >1 distinct normalised subject_key in the window.
+    pub cross_subject_flags: i64,
+    /// Learn rows created in the window whose subject_key matched an existing subject at learn time.
+    pub subject_key_exact_hits: i64,
+    pub subject_key_learns: i64,
+    pub subject_key_exact_hit_rate: Option<f64>,
+    /// New subjects minted in the window.
+    pub new_subjects: i64,
+    pub new_subjects_per_day: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -603,6 +636,92 @@ pub fn report(conn: &Connection, days: i64, sample_limit: usize) -> Result<Repor
         |r| r.get(0),
     )?;
 
+    // Report counters (#495): structural actions from record detail.action only (record rows are
+    // content-free), cross-subject flags from filed short_term rows, subject_key exact-hit rate
+    // and new subjects minted in the window. same_entity true/false counts live on the
+    // short_term_neighbours response (they are a property of the candidate call, not persisted).
+    let mut rebalances = 0i64;
+    let mut splits = 0i64;
+    let mut merges = 0i64;
+    {
+        let mut stmt = conn.prepare(
+            "SELECT detail FROM record
+              WHERE source = 'consolidator' AND kind = 'run'
+                AND at >= ?1 AND at <= ?2 AND detail IS NOT NULL",
+        )?;
+        let rows = stmt.query_map(params![since, until], |r| r.get::<_, String>(0))?;
+        for row in rows {
+            let detail = row?;
+            let action = serde_json::from_str::<serde_json::Value>(&detail)
+                .ok()
+                .and_then(|v| v.get("action").and_then(|a| a.as_str()).map(str::to_string));
+            match action.as_deref() {
+                Some("rebalance") => rebalances += 1,
+                Some("split") => splits += 1,
+                Some("merge") => merges += 1,
+                _ => {}
+            }
+        }
+    }
+
+    let cross_subject_flags: i64 = {
+        let mut stmt = conn.prepare(
+            "SELECT filed_key, subject_key FROM short_term
+              WHERE status = 'filed' AND kind = 'remember' AND filed_key IS NOT NULL
+                AND resolved_at IS NOT NULL AND resolved_at >= ?1 AND resolved_at <= ?2",
+        )?;
+        let rows = stmt.query_map(params![since, until], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut by_key: HashMap<String, HashSet<String>> = HashMap::new();
+        for row in rows {
+            let (filed_key, subject_key) = row?;
+            by_key
+                .entry(filed_key)
+                .or_default()
+                .insert(normalise_subject_key(&subject_key));
+        }
+        by_key.values().filter(|keys| keys.len() > 1).count() as i64
+    };
+
+    let (subject_key_exact_hits, subject_key_learns): (i64, i64) = {
+        let mut stmt = conn.prepare(
+            "SELECT st.subject_id, st.created, s.created
+               FROM short_term st
+               LEFT JOIN subject s ON s.id = st.subject_id
+              WHERE st.kind = 'remember' AND st.created >= ?1 AND st.created <= ?2",
+        )?;
+        let rows = stmt.query_map(params![since, until], |r| {
+            Ok((
+                r.get::<_, Option<i64>>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })?;
+        let mut learns = 0i64;
+        let mut hits = 0i64;
+        for row in rows {
+            let (subject_id, created, subject_created) = row?;
+            learns += 1;
+            if subject_id.is_some()
+                && subject_created
+                    .as_deref()
+                    .is_some_and(|subject_created| subject_created <= created.as_str())
+            {
+                hits += 1;
+            }
+        }
+        (hits, learns)
+    };
+    let subject_key_exact_hit_rate =
+        (subject_key_learns > 0).then(|| subject_key_exact_hits as f64 / subject_key_learns as f64);
+    let new_subjects: i64 = conn.query_row(
+        "SELECT count(*) FROM subject WHERE created >= ?1 AND created <= ?2",
+        params![since, until],
+        |r| r.get(0),
+    )?;
+    let new_subjects_per_day = new_subjects as f64 / days.max(1) as f64;
+
     Ok(Report {
         window: ReportWindow { days, since, until },
         discard: ReportDiscard {
@@ -632,6 +751,17 @@ pub fn report(conn: &Connection, days: i64, sample_limit: usize) -> Result<Repor
             grouped,
             discarded,
             groups_of_one,
+        },
+        counters: ReportCounters {
+            rebalances,
+            splits,
+            merges,
+            cross_subject_flags,
+            subject_key_exact_hits,
+            subject_key_learns,
+            subject_key_exact_hit_rate,
+            new_subjects,
+            new_subjects_per_day,
         },
     })
 }

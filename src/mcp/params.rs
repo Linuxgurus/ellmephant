@@ -1408,7 +1408,15 @@ p90_seconds}` for learn rows filed in the window (created to resolved_at, neares
 percentiles, null when none); `queue {pending, oldest_pending_age_s, grouped, discarded, \
 groups_of_one}` is the current snapshot: live pending/grouped learn rows excluding \
 expired, age of oldest pending, all-time discarded learn rows, and currently grouped \
-groups holding exactly one item. No writes, no visits/audit.";
+groups holding exactly one item. `counters {rebalances, splits, merges, cross_subject_flags, \
+subject_key_exact_hits, subject_key_learns, subject_key_exact_hit_rate, new_subjects, \
+new_subjects_per_day}`: structural actions counted from record `detail.action` only \
+(rebalance/split/merge in the window); cross_subject_flags = memory rows receiving filed facts \
+from >1 distinct normalised subject_key in the window (a flag, not a failing invariant — the \
+bin multi-subject row is legitimate); exact-hit rate = light share of remember queue rows in the \
+window whose subject_key matched an existing subject at learn time; new subjects minted in the \
+window and per day. `same_entity` true/false counts are returned by `short_term_neighbours`, \
+not persisted here. No writes, no visits/audit.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]

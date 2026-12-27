@@ -91,6 +91,7 @@ pub fn reindex(conn: &Connection, cfg: &crate::config::Config) -> Result<Rebuild
     index::vec::clear_all(&tx)?;
     short_term_vec::clear(&tx)?;
     short_term_vec::reset_encoded(&tx)?;
+    crate::store::subject::clear_embeddings(&tx)?;
     meta::set(&tx, meta::PROJECTION, &projection::fingerprint())?;
     meta::set(
         &tx,
@@ -200,6 +201,7 @@ pub fn reembed(conn: &Connection, spec: &VecSpec, instruction: &str) -> Result<R
         short_term_vec::clear(&tx)?;
     }
     short_term_vec::reset_encoded(&tx)?;
+    crate::store::subject::clear_embeddings(&tx)?;
     meta::set(&tx, meta::DIM, &dim.to_string())?;
     meta::set(&tx, meta::MODEL, &spec.model_id)?;
     meta::set(&tx, meta::INSTRUCTION, instruction)?;

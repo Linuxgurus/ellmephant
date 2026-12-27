@@ -140,4 +140,6 @@ pub struct MergeOutcome {
     pub subject_id: Option<i64>,
     pub subject_key: Option<String>,
     pub subject_created: bool,
+    pub embedding: Option<Vec<f32>>,
+    pub subject_match: Option<subject::filing::Match>,
 }

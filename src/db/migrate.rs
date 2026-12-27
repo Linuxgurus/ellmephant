@@ -408,6 +408,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0081_subject_identity.sql"),
         "subject identity: subject table, memory/short_term subject_id, short_term.about -> subject_key, short_term grouping config seeds (#487/#489)",
     ),
+    (
+        82,
+        include_str!("../../migrations/0082_subject_filing.sql"),
+        "subject filing config seeds: high-match cosine distance and margin (#509)",
+    ),
 ];
 
 pub const COMMONS_REPORT: &str = "migration.0065.commons_state";

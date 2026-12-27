@@ -6,6 +6,8 @@ use crate::store::{MergeOutcome, Patch};
 pub struct Upsert {
     pub patch: Patch,
     pub credit: Option<Pen>,
+    pub filing: Option<crate::store::subject::filing::Request>,
+    pub sync_embed: bool,
 }
 
 pub fn memory_upsert(session: &Session, caller: &Pen, cmd: Upsert) -> Result<MergeOutcome> {
@@ -19,7 +21,16 @@ pub fn memory_upsert(session: &Session, caller: &Pen, cmd: Upsert) -> Result<Mer
     if let Some(credit) = &credited {
         session.may_act_as(caller, credit)?;
     }
-    session.memory_merge(&patch)
+    if let Some(filing) = cmd.filing {
+        return session.file_memory(&patch, &filing, Some(caller));
+    }
+    let mut outcome = session.memory_merge(&patch)?;
+    if cmd.sync_embed && outcome.conflict.is_none() {
+        let vector = session.sync_embed_memory(&outcome.key)?;
+        outcome.queued = false;
+        outcome.embedding = Some(vector);
+    }
+    Ok(outcome)
 }
 
 pub fn memory_delete(session: &Session, caller: &Pen, key: &Key) -> Result<Option<i64>> {

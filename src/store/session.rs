@@ -20,6 +20,7 @@ mod history;
 mod mail;
 mod record;
 mod short_term;
+mod subject;
 
 pub struct Encoder {
     spec: model::Spec,

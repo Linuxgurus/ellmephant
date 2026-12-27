@@ -85,14 +85,22 @@ impl Session {
 impl Session {
     pub fn learn(
         &self,
-        about: &str,
+        subject_key: &str,
         facts: &[String],
         tags: &[String],
         affects: &[String],
         pen: &Pen,
         expiration: Option<&str>,
-    ) -> Result<i64> {
-        short_term::learn(&self.conn, about, facts, tags, affects, pen, expiration)
+    ) -> Result<Vec<i64>> {
+        short_term::learn(
+            &self.conn,
+            subject_key,
+            facts,
+            tags,
+            affects,
+            pen,
+            expiration,
+        )
     }
 
     pub fn forget(&self, information: &str, pen: &Pen) -> Result<short_term::ForgetQueued> {

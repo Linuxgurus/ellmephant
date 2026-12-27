@@ -39,7 +39,7 @@ fn learn(
     tags: &[&str],
     pen: &Pen,
     expiration: Option<&str>,
-) -> Result<i64, ellmephant::Error> {
+) -> Result<Vec<i64>, ellmephant::Error> {
     let facts: Vec<String> = facts.iter().map(|f| (*f).to_string()).collect();
     let tags: Vec<String> = tags.iter().map(|t| (*t).to_string()).collect();
     short_term::learn(conn, about, &facts, &tags, &[], pen, expiration)
@@ -84,7 +84,7 @@ fn seed_http_identity(dir: &std::path::Path, name: &str, secret: &str) {
 #[test]
 fn under_cap_enqueues_pending_for_the_pen_and_creates_no_memory_row() {
     let conn = store();
-    let id = learn(
+    let ids = learn(
         &conn,
         "gateway",
         &["the gateway is a pod, not a VIP"],
@@ -93,7 +93,9 @@ fn under_cap_enqueues_pending_for_the_pen_and_creates_no_memory_row() {
         None,
     )
     .expect("learn");
-    let (information, about, facts, tags): (String, String, String, String) = conn
+    assert_eq!(ids.len(), 1);
+    let id = ids[0];
+    let (information, subject_key, facts, tags): (String, String, String, String) = conn
         .query_row(
             "SELECT information, subject_key, facts, tags FROM short_term WHERE id = ?1",
             [id],
@@ -125,7 +127,7 @@ fn under_cap_enqueues_pending_for_the_pen_and_creates_no_memory_row() {
         )
         .expect("row");
     assert_eq!(information, "gateway\nthe gateway is a pod, not a VIP");
-    assert_eq!(about, "gateway");
+    assert_eq!(subject_key, "gateway");
     assert_eq!(facts, "[\"the gateway is a pod, not a VIP\"]");
     assert_eq!(tags, "[\"k8s\",\"network\"]");
     assert_eq!(stored_pen, "stet");
@@ -142,8 +144,9 @@ fn under_cap_enqueues_pending_for_the_pen_and_creates_no_memory_row() {
 fn exact_boundary_250_is_accepted_and_251_refuses_with_sentence_and_refusal_row() {
     let conn = store();
     let ok = "a".repeat(250);
-    let id = learn(&conn, "fact", &[&ok], &[], &pen("stet"), None).expect("250 accepted");
-    assert!(id > 0);
+    let ids = learn(&conn, "fact", &[&ok], &[], &pen("stet"), None).expect("250 accepted");
+    assert_eq!(ids.len(), 1);
+    assert!(ids[0] > 0);
 
     let too_long = "b".repeat(251);
     let err = learn(&conn, "fact", &[&too_long], &[], &pen("stet"), None).expect_err("251 refused");
@@ -167,9 +170,10 @@ fn multibyte_boundary_counts_characters_not_bytes() {
     let conn = store();
     let ok = "é".repeat(250);
     assert!(ok.len() > 250);
-    let id = learn(&conn, "fact", &[&ok], &[], &pen("stet"), None)
+    let ids = learn(&conn, "fact", &[&ok], &[], &pen("stet"), None)
         .expect("250 multibyte chars accepted");
-    assert!(id > 0);
+    assert_eq!(ids.len(), 1);
+    assert!(ids[0] > 0);
 
     let too_long = "é".repeat(251);
     let err = learn(&conn, "fact", &[&too_long], &[], &pen("stet"), None)
@@ -207,9 +211,9 @@ fn whitespace_only_and_empty_are_refused_and_counted() {
 fn any_pen_may_learn_without_a_config_flag() {
     let conn = store();
     for name in ["stet", "cline", "estate"] {
-        let id = learn(&conn, "thing", &["a fact"], &[], &pen(name), None).expect("learn");
+        let ids = learn(&conn, "thing", &["a fact"], &[], &pen(name), None).expect("learn");
         let stored: String = conn
-            .query_row("SELECT pen FROM short_term WHERE id = ?1", [id], |r| {
+            .query_row("SELECT pen FROM short_term WHERE id = ?1", [ids[0]], |r| {
                 r.get(0)
             })
             .expect("pen");
@@ -230,7 +234,7 @@ fn expiration_is_validated_at_enqueue() {
     }
     assert_eq!(count(&conn, "short_term"), 0);
 
-    let id = learn(
+    let ids = learn(
         &conn,
         "thing",
         &["a fact"],
@@ -242,7 +246,7 @@ fn expiration_is_validated_at_enqueue() {
     let stored: Option<String> = conn
         .query_row(
             "SELECT expiration FROM short_term WHERE id = ?1",
-            [id],
+            [ids[0]],
             |r| r.get(0),
         )
         .expect("expiration");
@@ -291,13 +295,15 @@ async fn learn_over_mcp_uses_the_identity_pen_and_refuses_an_extra_pen_argument(
     let out = call(
         &client,
         "learn",
-        serde_json::json!({ "about": "gateway", "facts": ["the gateway is a pod"] }),
+        serde_json::json!({ "subject_key": "gateway", "facts": ["the gateway is a pod"] }),
     )
     .await;
     assert!(!out.is_error.unwrap_or(false), "{}", text(&out));
     let doc: serde_json::Value = serde_json::from_str(&text(&out)).expect("json");
     assert_eq!(doc["status"], "pending");
-    let id = doc["id"].as_i64().expect("id");
+    let ids = doc["ids"].as_array().expect("ids");
+    assert_eq!(ids.len(), 1);
+    let id = ids[0].as_i64().expect("id");
     let conn = db::open(&Paths::from_root(dir.path())).expect("open");
     let stored_pen: String = conn
         .query_row("SELECT pen FROM short_term WHERE id = ?1", [id], |r| {
@@ -309,7 +315,7 @@ async fn learn_over_mcp_uses_the_identity_pen_and_refuses_an_extra_pen_argument(
     let forged = call(
         &client,
         "learn",
-        serde_json::json!({ "about": "gateway", "facts": ["x"], "pen": "estate" }),
+        serde_json::json!({ "subject_key": "gateway", "facts": ["x"], "pen": "estate" }),
     )
     .await;
     assert!(forged.is_error.unwrap_or(false), "{}", text(&forged));
@@ -318,7 +324,7 @@ async fn learn_over_mcp_uses_the_identity_pen_and_refuses_an_extra_pen_argument(
     let too_long = call(
         &client,
         "learn",
-        serde_json::json!({ "about": "gateway", "facts": ["x".repeat(251)] }),
+        serde_json::json!({ "subject_key": "gateway", "facts": ["x".repeat(251)] }),
     )
     .await;
     assert!(too_long.is_error.unwrap_or(false), "{}", text(&too_long));
@@ -352,7 +358,7 @@ async fn learn_over_http_returns_pending_and_uses_the_proven_pen() {
         .header("X-Stet-Auth", "secret")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(
-            r#"{"about":"gateway","facts":["the gateway is a pod"],"tags":["K8s"],"affects":["gateway-public","gateway-public"],"expiration":"2027-01-31 00:00:00"}"#,
+            r#"{"subject_key":"gateway","facts":["the gateway is a pod"],"tags":["K8s"],"affects":["gateway-public","gateway-public"],"expiration":"2027-01-31 00:00:00"}"#,
         ))
         .unwrap();
     let response = app.clone().oneshot(request).await.expect("response");
@@ -360,7 +366,9 @@ async fn learn_over_http_returns_pending_and_uses_the_proven_pen() {
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let doc: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
     assert_eq!(doc["status"], "pending");
-    let id = doc["id"].as_i64().expect("id");
+    let ids = doc["ids"].as_array().expect("ids");
+    assert_eq!(ids.len(), 1);
+    let id = ids[0].as_i64().expect("id");
     let conn = db::open(&Paths::from_root(dir.path())).expect("open");
     let (stored_pen, about, facts, tags, affects, expiration): (
         String,
@@ -401,7 +409,7 @@ async fn learn_over_http_returns_pending_and_uses_the_proven_pen() {
         .header("X-Stet-Auth", "secret")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(
-            serde_json::json!({ "about": "gateway", "facts": [too_long] }).to_string(),
+            serde_json::json!({ "subject_key": "gateway", "facts": [too_long] }).to_string(),
         ))
         .unwrap();
     let response = app.oneshot(request).await.expect("response");
@@ -420,7 +428,7 @@ async fn learn_over_http_accepts_newline_string_facts_and_normalises_tags() {
     let app = http_remember_app(dir.path());
     let response = app
         .oneshot(http_remember_request(serde_json::json!({
-            "about": "  gateway  ",
+            "subject_key": "  Gateway  ",
             "facts": "the gateway is a pod\n  it is reached by name  \n",
             "tags": ["My Tag", " my-tag ", "k8s"],
         })))
@@ -428,26 +436,31 @@ async fn learn_over_http_accepts_newline_string_facts_and_normalises_tags() {
         .expect("response");
     assert_eq!(response.status(), StatusCode::OK);
     let conn = db::open(&Paths::from_root(dir.path())).expect("open");
-    let (about, facts, tags): (String, String, String) = conn
-        .query_row(
-            "SELECT subject_key, facts, tags FROM short_term ORDER BY id DESC LIMIT 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .expect("row");
-    assert_eq!(about, "gateway");
-    assert_eq!(
-        facts,
-        "[\"the gateway is a pod\",\"it is reached by name\"]"
-    );
-    assert_eq!(tags, "[\"my-tag\",\"k8s\"]");
+    let rows: Vec<(String, String, String)> = {
+        let mut stmt = conn
+            .prepare("SELECT subject_key, facts, tags FROM short_term ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    };
+    assert_eq!(rows.len(), 2, "one short-term row per fact");
+    for (subject_key, facts, tags) in &rows {
+        assert_eq!(subject_key, "gateway");
+        assert_eq!(tags, "[\"my-tag\",\"k8s\"]");
+        assert!(
+            facts == "[\"the gateway is a pod\"]" || facts == "[\"it is reached by name\"]",
+            "{facts}"
+        );
+    }
 }
 
 #[test]
 fn learn_affects_are_deduped_and_bad_keys_or_too_many_are_refused() {
     let conn = store();
     let facts = vec!["a fact".to_string()];
-    let id = short_term::learn(
+    let ids = short_term::learn(
         &conn,
         "thing",
         &facts,
@@ -462,9 +475,11 @@ fn learn_affects_are_deduped_and_bad_keys_or_too_many_are_refused() {
     )
     .expect("learn with affects");
     let stored: String = conn
-        .query_row("SELECT affects FROM short_term WHERE id = ?1", [id], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT affects FROM short_term WHERE id = ?1",
+            [ids[0]],
+            |r| r.get(0),
+        )
         .expect("affects");
     assert_eq!(stored, "[\"gateway-public\",\"other-key\"]");
 
@@ -488,21 +503,40 @@ fn learn_affects_are_deduped_and_bad_keys_or_too_many_are_refused() {
 }
 
 #[test]
-fn learn_requires_about_and_rejects_long_about_and_bad_tags() {
+fn learn_requires_subject_key_and_rejects_bad_shape_long_key_and_bad_tags() {
     let conn = store();
-    let err =
-        learn(&conn, "   ", &["a fact"], &[], &pen("stet"), None).expect_err("about required");
-    assert!(format!("{err}").contains("about is required"), "{err}");
+    let err = learn(&conn, "   ", &["a fact"], &[], &pen("stet"), None)
+        .expect_err("subject_key required");
+    assert!(
+        format!("{err}").contains("subject_key is required"),
+        "{err}"
+    );
     let err = learn(
         &conn,
-        &"a".repeat(201),
+        &"a".repeat(101),
         &["a fact"],
         &[],
         &pen("stet"),
         None,
     )
-    .expect_err("long about");
-    assert!(format!("{err}").contains("about is too long"), "{err}");
+    .expect_err("long new key");
+    assert!(
+        format!("{err}").contains("subject_key is too long"),
+        "{err}"
+    );
+    let err = learn(
+        &conn,
+        "Bin / Cold Shelf",
+        &["a fact"],
+        &[],
+        &pen("stet"),
+        None,
+    )
+    .expect_err("slug refusal");
+    assert!(
+        format!("{err}").contains("pass the subject's key; if new, a short slug like jane-doe"),
+        "{err}"
+    );
     let err = learn(&conn, "thing", &["a fact"], &[""], &pen("stet"), None).expect_err("empty tag");
     assert!(format!("{err}").contains("tags must be non-empty"), "{err}");
     let many: Vec<String> = (0..9).map(|i| format!("t{i}")).collect();
@@ -518,6 +552,155 @@ fn learn_requires_about_and_rejects_long_about_and_bad_tags() {
     .expect_err("too many tags");
     assert!(format!("{err}").contains("too many tags"), "{err}");
     assert_eq!(count(&conn, "short_term"), 0);
+    let reasons: Vec<String> = {
+        let mut stmt = conn
+            .prepare("SELECT reason FROM short_term_refusal ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    };
+    assert_eq!(
+        reasons,
+        vec![
+            "subject_key_required",
+            "subject_key_too_long",
+            "subject_key_invalid"
+        ]
+    );
+}
+
+#[test]
+fn subject_key_exact_hit_sets_subject_id_and_miss_stays_null() {
+    let conn = store();
+    conn.execute("INSERT INTO subject (key) VALUES ('jane-doe')", [])
+        .unwrap();
+    let subject_id: i64 = conn
+        .query_row("SELECT id FROM subject WHERE key = 'jane-doe'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let ids = learn(&conn, "jane-doe", &["a fact"], &[], &pen("stet"), None).expect("hit");
+    let stored: Option<i64> = conn
+        .query_row(
+            "SELECT subject_id FROM short_term WHERE id = ?1",
+            [ids[0]],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, Some(subject_id));
+
+    let ids = learn(&conn, "new-subject", &["a fact"], &[], &pen("stet"), None).expect("miss");
+    let stored: Option<i64> = conn
+        .query_row(
+            "SELECT subject_id FROM short_term WHERE id = ?1",
+            [ids[0]],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, None);
+    let subjects: i64 = conn
+        .query_row("SELECT count(*) FROM subject", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(subjects, 1, "learn never mints a subject");
+}
+
+#[test]
+fn subject_key_reuses_existing_long_or_legacy_memory_key_and_attaches_its_subject() {
+    let conn = store();
+    // Reuse of an existing >100-char subject key is accepted (raw exact lookup first).
+    let long = "l".repeat(105);
+    conn.execute("INSERT INTO subject (key) VALUES (?1)", [&long])
+        .unwrap();
+    let subject_id: i64 = conn
+        .query_row("SELECT id FROM subject WHERE key = ?1", [&long], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let ids = learn(&conn, &long, &["a fact"], &[], &pen("stet"), None)
+        .expect("existing long key reused");
+    let stored: Option<i64> = conn
+        .query_row(
+            "SELECT subject_id FROM short_term WHERE id = ?1",
+            [ids[0]],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, Some(subject_id));
+
+    // A legacy memory key: accepted as-is even with shape/length it would refuse when new.
+    let legacy = "Legacy / Memory Key";
+    conn.execute(
+        "INSERT INTO memory (key, title, body) VALUES (?1, 'Legacy', 'body')",
+        [legacy],
+    )
+    .unwrap();
+    let ids = learn(&conn, legacy, &["a fact"], &[], &pen("stet"), None)
+        .expect("legacy memory key reused");
+    let stored_key: String = conn
+        .query_row(
+            "SELECT subject_key FROM short_term WHERE id = ?1",
+            [ids[0]],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored_key, legacy);
+    let stored_subject: Option<i64> = conn
+        .query_row(
+            "SELECT subject_id FROM short_term WHERE id = ?1",
+            [ids[0]],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        stored_subject, None,
+        "legacy memory subject_id null -> backfill-on-touch at filing"
+    );
+}
+
+#[test]
+fn learn_fans_out_one_row_per_fact_and_returns_all_ids_or_nothing() {
+    let conn = store();
+    let ids = learn(
+        &conn,
+        "jane-doe",
+        &["fact one", "fact two", "fact three"],
+        &["tag"],
+        &pen("stet"),
+        None,
+    )
+    .expect("three facts");
+    assert_eq!(ids.len(), 3);
+    for (idx, fact) in ["fact one", "fact two", "fact three"].iter().enumerate() {
+        let (information, subject_key, facts): (String, String, String) = conn
+            .query_row(
+                "SELECT information, subject_key, facts FROM short_term WHERE id = ?1",
+                [ids[idx]],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(information, format!("jane-doe\n{fact}"));
+        assert_eq!(subject_key, "jane-doe");
+        assert_eq!(facts, format!("[\"{fact}\"]"));
+    }
+
+    // All-or-nothing: one bad fact refuses the whole call.
+    let before = count(&conn, "short_term");
+    let refusals_before = count(&conn, "short_term_refusal");
+    let bad = "x".repeat(251);
+    let err = learn(
+        &conn,
+        "another-subject",
+        &["good fact", &bad],
+        &[],
+        &pen("stet"),
+        None,
+    )
+    .expect_err("one bad fact refuses all");
+    assert_eq!(format!("{err}"), OVER_CAP_REFUSAL);
+    assert_eq!(count(&conn, "short_term"), before);
+    assert_eq!(count(&conn, "short_term_refusal"), refusals_before + 1);
 }
 
 fn http_remember_app(dir: &std::path::Path) -> axum::Router {
@@ -554,8 +737,8 @@ async fn learn_over_http_refuses_unknown_fields_and_non_string_expiration() {
     let app = http_remember_app(dir.path());
 
     for body in [
-        serde_json::json!({ "about": "thing", "facts": ["a fact"], "pen": "estate" }),
-        serde_json::json!({ "about": "thing", "facts": ["a fact"], "extra": true }),
+        serde_json::json!({ "subject_key": "thing", "facts": ["a fact"], "pen": "estate" }),
+        serde_json::json!({ "subject_key": "thing", "facts": ["a fact"], "extra": true }),
     ] {
         let response = app
             .clone()
@@ -572,7 +755,7 @@ async fn learn_over_http_refuses_unknown_fields_and_non_string_expiration() {
         let response = app
             .clone()
             .oneshot(http_remember_request(serde_json::json!({
-                "about": "thing",
+                "subject_key": "thing",
                 "facts": ["a fact"],
                 "expiration": expiration,
             })))
@@ -595,7 +778,7 @@ async fn learn_over_http_accepts_without_a_config_flag() {
     let app = http_remember_app(dir.path());
     let response = app
         .oneshot(http_remember_request(serde_json::json!({
-            "about": "thing",
+            "subject_key": "thing",
             "facts": ["a fact"],
         })))
         .await

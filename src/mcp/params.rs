@@ -1453,17 +1453,20 @@ pub struct ShortTermListParams {
 }
 
 pub(super) const LEARN_DESCRIPTION: &str = "\
-Learn one or more facts about ONE thing: `about` is required and is a stable entity anchor — the \
-proper name of the entity, place, location or thing the facts are about (for example a product, \
-project, service or person), not a headline or a sentence. Do not bake state, dates, an aspect or \
-two topics into `about` (\"capped ~100mbps\", \"Dec 2026\", \"X backup ladder\", \"A and B\"); put \
-those in `tags` or `facts` so later learns about the same entity share one anchor. `facts` is one \
-or more atomic, self-contained claims (a list, or a newline-separated string), each up to 250 \
-characters, one claim per item; optional `tags` (max 8), optional `affects` (memory keys this \
-learn may affect — a hint only: nothing is written to them at learn time and the consolidator \
-decides at filing whether to rewrite, retire, link or leave alone), and optional UTC \
-`expiration` (YYYY-MM-DD HH:MM:SS). Enqueues a pending short-term item for later filing; creates \
-no memory row. Over the cap it refuses instead of truncating: split the long fact.";
+Learn one or more facts about ONE subject: `subject_key` is required and is the subject's slug \
+name — lowercase letters, digits and hyphens (e.g. `jane-doe`), not a headline or a sentence. \
+Reuse the `subject_key` from the memory_search/memory_get hit you just read when the subject \
+already exists (any existing subject or memory key is accepted as-is); if it is new, pass a \
+short slug like `jane-doe` — spaces/punctuation are refused for a new key (cap 100 chars). Do \
+not bake state, dates, an aspect or two topics into the key; put those in `tags` or `facts`. \
+`facts` is one or more atomic, self-contained claims (a list, or a newline-separated string), \
+each up to 250 characters, one claim per item; learn enqueues ONE pending short-term row per \
+fact (information = `subject_key` + newline + fact). Optional `tags` (max 8), optional `affects` \
+(memory keys this learn may affect — a hint only: nothing is written to them at learn time and \
+the consolidator decides at filing whether to rewrite, retire, link or leave alone), and \
+optional UTC `expiration` (YYYY-MM-DD HH:MM:SS). learn names the subject and never mints a \
+subject or a memory row (filing mints at create). Over the cap it refuses instead of \
+truncating: split the long fact. Returns `{ids, status: \"pending\"}`.";
 
 fn deserialize_facts<'de, D>(deserializer: D) -> std::result::Result<Vec<String>, D::Error>
 where
@@ -1490,11 +1493,11 @@ where
 #[serde(deny_unknown_fields)]
 pub struct LearnParams {
     #[schemars(
-        description = "Required. The stable entity anchor the facts are about — the proper name of the entity, place, location or thing (a short phrase, not a headline). Keep state, dates, aspects and multiple topics out of it; they belong in tags or facts. One entity per learn."
+        description = "Required. The subject's key/slug — lowercase letters, digits and hyphens (e.g. jane-doe), not a phrase or headline. Reuse the subject_key from the memory_search/memory_get hit you just read; if new, a short slug (spaces/punctuation refused for new keys, cap 100 chars; existing subject/memory keys are always accepted). Keep state, dates, aspects and multiple topics out of it; they belong in tags or facts."
     )]
-    pub about: String,
+    pub subject_key: String,
     #[schemars(
-        description = "One or more facts about `about`: one fact per list item (a newline-separated string is also accepted), each up to 250 characters."
+        description = "One or more facts about `subject_key`: one fact per list item (a newline-separated string is also accepted), each up to 250 characters. One short-term row is enqueued per fact."
     )]
     #[serde(deserialize_with = "deserialize_facts")]
     pub facts: Vec<String>,

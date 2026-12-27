@@ -137,4 +137,7 @@ pub struct MergeOutcome {
     pub style: Option<style::StyleHint>,
     /// The promoter's record stamp carried by the written row, when one is set (#258).
     pub from_record: Option<i64>,
+    pub subject_id: Option<i64>,
+    pub subject_key: Option<String>,
+    pub subject_created: bool,
 }

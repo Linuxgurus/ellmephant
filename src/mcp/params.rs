@@ -25,7 +25,7 @@ a topic (`recess`, `hygiene-hygiene`), it is a page — split it by the question
 tight scope per memory — closely clustered facts, one per line; never a misc/gotchas bucket. A \
 second subject is a second memory linked with `[[…]]`; do not append over time to the same row, \
 because that is how a scope grows with the calendar. Name the key for the CLAIM it states, not the broad subject (`a-memory-is-a-nugget-not-a-ledger`, \
-not `recess`) — the subject is the graph. Keys are UNDATED addresses — put dates in \
+not `recess`). A subject is the primary person, place, or thing that the memory is about. A subject normally has many memories — before passing or minting a `subject_key`, call `subject_search` and reuse the matching existing key rather than coining a near-duplicate; the reply reports `subject_created` when a new subject was minted. Keys are UNDATED addresses — put dates in \
 `body` or `source`; a date in a NEW key is refused. WRITE in smart-caveman. Before saving, check: \
 self-contained · cohesive · hard-won · linked. Trim junk on edit; never add a second subject. Merge \
 redundant memories of the same scope by hand: weaker is folded into stronger and `memory_delete` \
@@ -36,8 +36,9 @@ never be empty. A new key needs both a `title` and a `body`. The reply's \
 `queued` says whether this write scheduled an embed: a written document is indexed a moment later by \
 the store's encode worker, so a semantic search straight after a write may not see it yet. Nothing on \
 the ROW records encoding state — the queue holds the work and the index holds the result, by design. \
-The same reply carries `body_chars` (stored body length) and `links` (only the `[[...]]` edges this \
-write created; empty when none). \
+The same reply carries `body_chars` (stored body length), `links` (only the `[[...]]` edges this \
+write created; empty when none), `subject_id`, `subject_key`, and `subject_created` (true when an \
+explicit `subject_key` minted a new subject). \
 PROVENANCE: pass `from_record: <record id>` when promoting a record-shelf row to a memory; the id \
 must name an existing record at write time, is stored in the `from_record` column, echoed in the \
 reply, and survives later pruning of the record. On merge/fold the keeper keeps its OWN \
@@ -171,7 +172,7 @@ pub struct HistoryEraseParams {
 pub struct UpsertParams {
     #[serde(default)]
     #[schemars(
-        description = "Stable slug naming the CLAIM (what the row says), not the broad subject — a subject is a set of linked memories. Reuse patches that memory; a new key is created."
+        description = "Stable slug naming the CLAIM (what the row says), not the broad subject — a subject is the primary person, place, or thing that the memory is about, and normally has many memories. Reuse patches that memory; a new key is created."
     )]
     pub key: Option<String>,
     #[serde(default)]
@@ -229,7 +230,7 @@ pub struct UpsertParams {
     pub expected_version: Option<i64>,
     #[serde(default)]
     #[schemars(
-        description = "Subject (identity) key for a NEW memory row: attach this row to an existing subject (or a legacy memory key, which is backfilled on touch), or mint a new subject with that key. Omit to mint a subject keyed by this memory's own key. Ignored on rewrite — the row keeps its subject_id."
+        description = "Subject (identity) key the memory is about: attach this row to an existing subject (or a legacy memory key, which is backfilled on touch), or mint a new subject with that key. A subject is the primary person, place, or thing that the memory is about. A subject normally has many memories — call `subject_search` first and reuse the matching existing key rather than coining a near-duplicate; the reply reports `subject_created` when a new subject was minted. Omit to leave the row unattached (`subject_id` null); a subject is never invented from the memory's own key. On rewrite, an existing row keeps its `subject_id`; a legacy null row attaches to the named subject (or mints it) instead of staying null."
     )]
     pub subject_key: Option<String>,
 }
@@ -255,6 +256,33 @@ impl UpsertParams {
         })
     }
 }
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SubjectSearchParams {
+    #[serde(default)]
+    #[schemars(
+        description = "Case-insensitive substring to match against existing subject keys (e.g. `james` finds `james` and `james-blackwell`). Omit to list every subject."
+    )]
+    pub query: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        description = "Case-insensitive prefix to match against existing subject keys. Combine with `query` when needed."
+    )]
+    pub prefix: Option<String>,
+    #[serde(default)]
+    #[schemars(description = "Most subjects to return (default 50, max 500).")]
+    pub limit: Option<usize>,
+}
+
+pub(super) const SUBJECT_SEARCH_DESCRIPTION: &str = "\
+A subject is the primary person, place, or thing that the memory is about. A subject normally has \
+many memories. List existing subjects with `id`, `key` and `memory_count`, most-attached first. \
+Filter with `query` (case-insensitive substring on the key) and/or `prefix` (case-insensitive key \
+prefix); cap with `limit` (default 50, max 500). CALL THIS BEFORE minting a new `subject_key` in \
+`memory_upsert` or `learn`: search by the person, place or thing, then reuse the matching existing \
+key instead of coining a near-duplicate (`james` vs `james-blackwell`, `stet-health` vs \
+`james-health`). Read-only.";
 
 pub(super) const SEMANTIC_SEARCH_DESCRIPTION: &str = "\
 Search the store's memories by meaning, or the GRAVEYARD of deleted documents when `deleted` is \
@@ -1414,7 +1442,7 @@ new_subjects_per_day}`: structural actions counted from record `detail.action` o
 (rebalance/split/merge in the window); cross_subject_flags = memory rows receiving filed facts \
 from >1 distinct normalised subject_key in the window (a flag, not a failing invariant — the \
 bin multi-subject row is legitimate); exact-hit rate = light share of remember queue rows in the \
-window whose subject_key matched an existing subject at learn time; new subjects minted in the window and per day (every mint-on-create + backfill-on-touch, so \
+window whose subject_key matched an existing subject at learn time; new subjects minted in the window and per day (every mint from an explicit subject_key, so \
 after rollout this tracks new memory rows, not subjects learned). `same_entity` true/false counts are returned by `short_term_neighbours`, \
 not persisted here. No writes, no visits/audit.";
 
@@ -1487,9 +1515,13 @@ pub struct ShortTermListParams {
 pub(super) const LEARN_DESCRIPTION: &str = "\
 Learn one or more facts about ONE subject: `subject_key` is required and is the subject's slug \
 name — lowercase letters, digits and hyphens (e.g. `jane-doe`), not a headline or a sentence. \
-Reuse the `subject_key` from the memory_search/memory_get hit you just read when the subject \
-already exists (any existing subject or memory key is accepted as-is); if it is new, pass a \
-short slug like `jane-doe` — spaces/punctuation are refused for a new key (cap 100 chars). Do \
+A subject is the primary person, place, or thing that the memory is about. A subject normally \
+has many memories. CALL `subject_search` FIRST to see whether the person/place/thing already has \
+a subject, and reuse the matching key rather than coining a near-duplicate (e.g. `james` vs \
+`james-blackwell`, `stet-health` vs `james-health`); also reuse the `subject_key` from the \
+memory_search/memory_get hit you just read when the subject already exists (any existing subject \
+or memory key is accepted as-is). If it is new, pass a short slug like `jane-doe` — \
+spaces/punctuation are refused for a new key (cap 100 chars). Do \
 not bake state, dates, an aspect or two topics into the key; put those in `tags` or `facts`. \
 `facts` is one or more atomic, self-contained claims (a list, or a newline-separated string), \
 each up to 250 characters, one claim per item; learn enqueues ONE pending short-term row per \
@@ -1497,7 +1529,8 @@ fact (information = `subject_key` + newline + fact). Optional `tags` (max 8), op
 (memory keys this learn may affect — a hint only: nothing is written to them at learn time and \
 the consolidator decides at filing whether to rewrite, retire, link or leave alone), and \
 optional UTC `expiration` (YYYY-MM-DD HH:MM:SS). learn names the subject and never mints a \
-subject or a memory row (filing mints at create). Over the cap it refuses instead of \
+subject or a memory row (a memory row gains a subject only when a write names an explicit \
+`subject_key`). Over the cap it refuses instead of \
 truncating: split the long fact. Returns `{ids, status: \"pending\"}`.";
 
 fn deserialize_facts<'de, D>(deserializer: D) -> std::result::Result<Vec<String>, D::Error>
@@ -1525,7 +1558,7 @@ where
 #[serde(deny_unknown_fields)]
 pub struct LearnParams {
     #[schemars(
-        description = "Required. The subject's key/slug — lowercase letters, digits and hyphens (e.g. jane-doe), not a phrase or headline. Reuse the subject_key from the memory_search/memory_get hit you just read; if new, a short slug (spaces/punctuation refused for new keys, cap 100 chars; existing subject/memory keys are always accepted). Keep state, dates, aspects and multiple topics out of it; they belong in tags or facts."
+        description = "Required. The subject's key/slug — lowercase letters, digits and hyphens (e.g. jane-doe), not a phrase or headline. A subject is the primary person, place, or thing that the memory is about. A subject normally has many memories — call subject_search first and reuse the matching existing key rather than coining a near-duplicate. Reuse the subject_key from the memory_search/memory_get hit you just read; if new, a short slug (spaces/punctuation refused for new keys, cap 100 chars; existing subject/memory keys are always accepted). Keep state, dates, aspects and multiple topics out of it; they belong in tags or facts."
     )]
     pub subject_key: String,
     #[schemars(

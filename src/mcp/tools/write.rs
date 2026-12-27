@@ -57,6 +57,9 @@ impl MemoryServer {
             "queued": outcome.queued,
             "body_chars": outcome.body_chars,
             "links": outcome.links,
+            "subject_id": outcome.subject_id,
+            "subject_key": outcome.subject_key,
+            "subject_created": outcome.subject_created,
         });
         if let Some(id) = outcome.from_record {
             reply["from_record"] = serde_json::json!(id);

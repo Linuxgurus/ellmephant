@@ -2764,3 +2764,39 @@ async fn tool_sets_is_served_over_http_and_core_carries_the_default_doors() {
     assert!(doc["sets"]["channels"].as_array().is_some(), "{doc}");
     assert!(doc["notes"]["channels"].as_str().is_some(), "{doc}");
 }
+
+#[tokio::test]
+async fn subject_search_is_exposed_over_http() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = ellmephant::db::open(&Paths::from_root(dir.path())).expect("open store");
+    conn.execute("INSERT INTO subject (key) VALUES ('jane-doe')", [])
+        .unwrap();
+    let sid: i64 = conn
+        .query_row("SELECT id FROM subject WHERE key = 'jane-doe'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    conn.execute(
+        "INSERT INTO memory (key, title, body, subject_id) VALUES ('jane-face', 'Jane', 'facts', ?1)",
+        [sid],
+    )
+    .unwrap();
+    drop(conn);
+
+    let app = app_open(dir.path());
+    let (status, body, _) = get(&app, "/subjects?query=jane&format=json").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let doc: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(doc["count"], serde_json::json!(1));
+    assert_eq!(doc["subjects"][0]["key"], serde_json::json!("jane-doe"));
+    assert_eq!(doc["subjects"][0]["id"], serde_json::json!(sid));
+    assert_eq!(doc["subjects"][0]["memory_count"], serde_json::json!(1));
+
+    let (status, body, _) = get(&app, "/subjects?prefix=ja&limit=1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("jane-doe"), "{body}");
+    let (status, body, _) = get(&app, "/subjects?prefix=nope&format=json").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let doc: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(doc["count"], serde_json::json!(0));
+}

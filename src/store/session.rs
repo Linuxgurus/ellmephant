@@ -342,6 +342,15 @@ impl Session {
         })
     }
 
+    pub fn subject_search(
+        &self,
+        query: Option<&str>,
+        prefix: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<store::subject::SubjectHit>> {
+        store::subject::search(&self.conn, query, prefix, limit)
+    }
+
     pub fn search(&self, q: &Query) -> Result<Bundle> {
         let needs_embedder = q
             .text

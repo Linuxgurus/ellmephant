@@ -302,12 +302,38 @@ pub(in crate::store) fn merge_in_tx(
         }
     }
 
+    let explicit_subject = patch
+        .subject_key
+        .as_deref()
+        .is_some_and(|k| !k.trim().is_empty());
+    let subjects_before = if explicit_subject {
+        Some(subject_count(conn)?)
+    } else {
+        None
+    };
     let (_id, key, queued, conflict) = add_in_tx(
         tx,
         &mem,
         patch.version_note.as_deref(),
         patch.expected_version,
     )?;
+    let (subject_id, subject_key) = if conflict.is_some() {
+        (None, None)
+    } else {
+        conn.query_row(
+            "SELECT m.subject_id, (SELECT key FROM subject WHERE id = m.subject_id)
+               FROM memory m WHERE key = ?1",
+            params![key.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?
+    };
+    let subject_created = if conflict.is_none()
+        && let Some(before) = subjects_before
+    {
+        subject_count(conn)? > before
+    } else {
+        false
+    };
     let style = if conflict.is_none() && !crate::store::style::is_identity(&key) {
         crate::store::style::style_hint(&mem.body)
     } else {
@@ -331,7 +357,14 @@ pub(in crate::store) fn merge_in_tx(
         conflict,
         style,
         from_record: mem.from_record,
+        subject_id,
+        subject_key,
+        subject_created,
     })
+}
+
+fn subject_count(conn: &Connection) -> Result<i64> {
+    Ok(conn.query_row("SELECT count(*) FROM subject", [], |r| r.get(0))?)
 }
 
 fn document(ctx: &rules::WriteCtx<'_>) -> Result<(Memory, bool)> {
@@ -437,7 +470,7 @@ fn apply(tx: &Connection, mem: &Memory, prepared: &Prepared) -> Result<i64> {
     let id = match prepared.existing {
         Some((id, _, _, _)) => {
             let subject_id =
-                super::subject::for_rewrite(tx, id, prepared.key.as_str(), mem.subject_id)?;
+                super::subject::for_rewrite(tx, id, mem.subject_key.as_deref(), mem.subject_id)?;
             if pending {
                 version::snapshot(
                     tx,
@@ -451,12 +484,8 @@ fn apply(tx: &Connection, mem: &Memory, prepared: &Prepared) -> Result<i64> {
             id
         }
         None => {
-            let subject_id = super::subject::for_create(
-                tx,
-                prepared.key.as_str(),
-                mem.subject_key.as_deref(),
-                mem.subject_id,
-            )?;
+            let subject_id =
+                super::subject::for_create(tx, mem.subject_key.as_deref(), mem.subject_id)?;
             insert_row(tx, &prepared.key, mem, subject_id)?
         }
     };
@@ -485,7 +514,7 @@ fn ensure_pen(conn: &Connection, name: &Pen) -> Result<()> {
     Ok(())
 }
 
-fn update_row(tx: &Connection, id: i64, mem: &Memory, subject_id: i64) -> Result<()> {
+fn update_row(tx: &Connection, id: i64, mem: &Memory, subject_id: Option<i64>) -> Result<()> {
     tx.execute(
         "UPDATE memory
             SET title = ?2, body = ?3, tags = ?4, source = ?5,
@@ -515,7 +544,7 @@ fn update_row(tx: &Connection, id: i64, mem: &Memory, subject_id: i64) -> Result
     Ok(())
 }
 
-fn insert_row(tx: &Connection, key: &str, mem: &Memory, subject_id: i64) -> Result<i64> {
+fn insert_row(tx: &Connection, key: &str, mem: &Memory, subject_id: Option<i64>) -> Result<i64> {
     if let Some(name) = mem.asserted_by.as_ref() {
         ensure_pen(tx, name)?;
     }

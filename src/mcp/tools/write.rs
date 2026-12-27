@@ -22,7 +22,7 @@ impl MemoryServer {
         Parameters(p): Parameters<UpsertParams>,
     ) -> std::result::Result<String, String> {
         let claimed = p.as_pen.clone();
-        let patch = p.into_patch()?;
+        let parts = p.into_parts()?;
         let caller = caller_of(&ctx, self.declared.as_deref(), &self.paths)
             .pen()
             .map_err(|r| r.to_string())?
@@ -33,7 +33,16 @@ impl MemoryServer {
         };
         let outcome = self
             .with_store("memory_upsert", move |s| {
-                crate::ops::memory_upsert(s, &caller, crate::ops::Upsert { patch, credit })
+                crate::ops::memory_upsert(
+                    s,
+                    &caller,
+                    crate::ops::Upsert {
+                        patch: parts.patch,
+                        credit,
+                        filing: parts.filing,
+                        sync_embed: parts.sync_embed,
+                    },
+                )
             })
             .await?;
         tracing::info!(
@@ -61,6 +70,13 @@ impl MemoryServer {
             "subject_key": outcome.subject_key,
             "subject_created": outcome.subject_created,
         });
+        if let Some(matched) = &outcome.subject_match {
+            reply["subject_match"] = serde_json::to_value(matched).map_err(|e| e.to_string())?;
+        }
+        if let Some(embedding) = &outcome.embedding {
+            reply["embedding"] = serde_json::json!(embedding);
+            reply["indexed"] = serde_json::json!(true);
+        }
         if let Some(id) = outcome.from_record {
             reply["from_record"] = serde_json::json!(id);
         }

@@ -223,6 +223,30 @@ impl MemoryServer {
     }
 
     #[tool(
+        name = "subject_match",
+        description = SUBJECT_MATCH_DESCRIPTION,
+        annotations(
+            title = "Match subjects by centroid embedding",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn subject_match(
+        &self,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<SubjectMatchParams>,
+    ) -> std::result::Result<String, String> {
+        let req = p.into_request();
+        let matched = self
+            .with_read("subject_match", move |s| s.subject_match(req))
+            .await
+            .map_err(|e| e.to_string())?;
+        serde_json::to_string(&matched).map_err(|e| e.to_string())
+    }
+
+    #[tool(
         name = "memory_get",
         description = "Pull one memory whole by `key` — the only read that returns a body. Returns `subject_key` and `subject_id` beside `key`: reuse the `subject_key` from the hit you just read in `learn()` (legacy row: subject_id null, subject_key = memory key); if new, a short slug like jane-doe. Pass one key or an array (`key` or `keys`) to read several in request order. Set `audit: true` to return the body without counting a `visit` (default false): hygiene must not make a memory look used. If it shaped your task, `memory_upvote` it. ★ A MISS IS A CLAIM ABOUT THIS STORE, NOT ABOUT THE KEY, and the reply says which: it names the store, how many rows it holds, the schema version, and whether the writer connection agrees it is absent — and if versions exist for the key it says so, so `no such memory` never means `it was never written`. Do not re-write a memory a miss says is absent until you have read that sentence and the one in `memory_history`.",
         annotations(

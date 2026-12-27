@@ -383,9 +383,25 @@ pub fn merge_into(
         &from,
         Some(&format!("merge into {into}")),
     )?;
+    let from_subject: Option<i64> = tx.query_row(
+        "SELECT subject_id FROM memory WHERE id = ?1",
+        params![from_id],
+        |r| r.get(0),
+    )?;
+    let into_subject: Option<i64> = tx.query_row(
+        "SELECT subject_id FROM memory WHERE id = ?1",
+        params![into_id],
+        |r| r.get(0),
+    )?;
     tx.execute("DELETE FROM memory WHERE id = ?1", params![from_id])?;
     index::vec::delete(&tx, from_id)?;
     crate::store::encode::forget(&tx, &Kind::Memory.keyslug(&from))?;
+    if let Some(subject_id) = from_subject.filter(|id| Some(*id) != into_subject) {
+        crate::store::subject::refresh_embedding(&tx, subject_id)?;
+    }
+    if let Some(subject_id) = into_subject {
+        crate::store::subject::refresh_embedding(&tx, subject_id)?;
+    }
     let detail = serde_json::json!({
         "action": "merge",
         "integrated": integrated.len(),
@@ -462,13 +478,19 @@ pub fn fold_into(
         .optional()?
         .ok_or_else(|| Error::NotFound(key.to_string()))
     };
-    let (into_id, into_title, into_body, into_keep) = tx
+    let (into_id, into_title, into_body, into_keep, into_subject) = tx
         .query_row(
-            "SELECT id, title, body, keep_until FROM memory
+            "SELECT id, title, body, keep_until, subject_id FROM memory
               WHERE key = ?1 AND (keep_until IS NULL OR keep_until > datetime('now'))",
             params![into],
-            |r| -> rusqlite::Result<(i64, String, String, Option<String>)> {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                ))
             },
         )
         .optional()?
@@ -511,6 +533,9 @@ pub fn fold_into(
         "INSERT INTO memory_fold (keeper_id, absorbed_key, actor) VALUES (?1, ?2, ?3)",
         params![into_id, from, acted_by],
     )?;
+    if let Some(subject_id) = into_subject {
+        crate::store::subject::refresh_embedding(&tx, subject_id)?;
+    }
     let detail = serde_json::json!({
         "action": "grow",
         "integrated": integrated.len(),

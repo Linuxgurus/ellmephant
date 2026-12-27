@@ -2,6 +2,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::index::vec;
+
+pub mod filing;
 
 pub fn lookup(conn: &Connection, key: &str) -> Result<Option<i64>> {
     Ok(conn
@@ -101,7 +104,70 @@ pub fn backfill_on_touch(conn: &Connection, memory_id: i64, memory_key: &str) ->
         "UPDATE memory SET subject_id = ?2 WHERE id = ?1 AND subject_id IS NULL",
         params![memory_id, id],
     )?;
+    refresh_embedding(conn, id)?;
     Ok(id)
+}
+
+pub fn refresh_embedding(conn: &Connection, subject_id: i64) -> Result<()> {
+    let ids: Vec<i64> = {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM memory
+              WHERE subject_id = ?1
+                AND (keep_until IS NULL OR keep_until > datetime('now'))",
+        )?;
+        let rows = stmt.query_map(params![subject_id], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut sum: Option<Vec<f32>> = None;
+    for id in &ids {
+        let Some(vector) = vec::get(conn, *id)? else {
+            continue;
+        };
+        if vector.is_empty() {
+            continue;
+        }
+        match &mut sum {
+            None => sum = Some(vector),
+            Some(acc) if acc.len() == vector.len() => {
+                for (a, b) in acc.iter_mut().zip(vector) {
+                    *a += b;
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    let n = ids.len() as i64;
+    let norm = sum
+        .as_ref()
+        .map(|v| v.iter().map(|x| x * x).sum::<f32>().sqrt())
+        .unwrap_or(0.0);
+    if let Some(mut acc) = sum.filter(|_| norm > 0.0) {
+        let mean = 1.0 / ids.len().max(1) as f32;
+        for x in &mut acc {
+            *x *= mean;
+        }
+        crate::embed::l2_normalize(&mut acc);
+        conn.execute(
+            "UPDATE subject SET embedding = ?2, sum_vec = NULL, n = ?3, updated = datetime('now')
+              WHERE id = ?1",
+            params![subject_id, vec::to_blob(&acc), n],
+        )?;
+    } else {
+        conn.execute(
+            "UPDATE subject SET embedding = NULL, sum_vec = NULL, n = ?2, updated = datetime('now')
+              WHERE id = ?1",
+            params![subject_id, n],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn clear_embeddings(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "UPDATE subject SET embedding = NULL, sum_vec = NULL, n = 0, updated = datetime('now')",
+        [],
+    )?;
+    Ok(())
 }
 
 fn require_subject_id(conn: &Connection, id: i64) -> Result<i64> {
@@ -236,6 +302,7 @@ pub fn for_rewrite(
                 "UPDATE memory SET subject_id = ?2 WHERE id = ?1 AND subject_id IS NULL",
                 params![memory_id, target],
             )?;
+            refresh_embedding(conn, target)?;
             Ok(Some(target))
         }
         (None, None) => Ok(None),
@@ -260,6 +327,7 @@ mod tests {
                 id INTEGER PRIMARY KEY,
                 key TEXT NOT NULL UNIQUE,
                 body TEXT NOT NULL DEFAULT '',
+                keep_until TEXT,
                 subject_id INTEGER REFERENCES subject(id)
              );",
         )

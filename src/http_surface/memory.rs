@@ -214,6 +214,63 @@ pub async fn subject_search(
     }
 }
 
+pub async fn subject_match(
+    server: Server,
+    _caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+) -> ApiResult<Response> {
+    let params = Params::parse(raw.as_deref());
+    let json = params.json();
+    let subject_id = match params.parse_as::<i64>("subject_id") {
+        Ok(v) => v,
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    let k = match params.parse_as::<usize>("k") {
+        Ok(v) => v,
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    let mut facts = params.all("facts");
+    facts.extend(params.all("fact"));
+    let req = store::subject::filing::Request {
+        group_id: params.maybe("group_id").map(ToString::to_string),
+        facts,
+        subject_key: params.maybe("subject_key").map(ToString::to_string),
+        subject_id,
+        k,
+    };
+    match server
+        .with_read("subject_match", move |s| s.subject_match(req))
+        .await
+    {
+        Ok(matched) => present(
+            StatusCode::OK,
+            json,
+            &report(
+                matched,
+                |matched| json_ok(serde_json::to_value(matched).unwrap_or_default()),
+                |matched| {
+                    let mut out = format!(
+                        "subject match -> {} ({}) high_match={} threshold={:.3} margin={:.3}\n",
+                        matched.chosen_key,
+                        matched.basis,
+                        matched.high_match,
+                        matched.threshold,
+                        matched.margin
+                    );
+                    for c in &matched.candidates {
+                        out.push_str(&format!(
+                            "  {}  id={}  distance={:.4}  memories={}\n",
+                            c.key, c.id, c.distance, c.memory_count
+                        ));
+                    }
+                    out
+                },
+            ),
+        ),
+        Err(e) => Err(ApiError::store(json, e)),
+    }
+}
+
 pub async fn reminisce(
     server: Server,
     _caller: crate::identity::Caller,

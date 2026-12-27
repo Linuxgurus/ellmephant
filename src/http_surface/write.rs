@@ -13,7 +13,8 @@ pub async fn upsert(
     let wait = matches!(params.get("wait"), Some("true") | Some("1"));
     let scope = authorize(&state, &headers, json)?;
     let bytes = body_bytes(body).await.map_err(|e| ApiError::bad(json, e))?;
-    let (patch, as_pen) = parse_patch(&headers, &bytes).map_err(|e| ApiError::bad(json, e))?;
+    let (patch, as_pen, filing, sync_embed) =
+        parse_patch(&headers, &bytes).map_err(|e| ApiError::bad(json, e))?;
     let caller = caller
         .pen()
         .map_err(|r| refusal_response(json, r, StatusCode::UNAUTHORIZED))?
@@ -23,7 +24,12 @@ pub async fn upsert(
         .map(crate::names::Pen::new)
         .transpose()
         .map_err(|e| ApiError::bad(json, e))?;
-    let cmd = crate::ops::Upsert { patch, credit };
+    let cmd = crate::ops::Upsert {
+        patch,
+        credit,
+        filing,
+        sync_embed,
+    };
     match server
         .with_store("memory_upsert", move |s| {
             crate::ops::memory_upsert(s, &caller, cmd)
@@ -38,14 +44,12 @@ pub async fn upsert(
     }
 }
 
-fn parse_patch(
-    headers: &HeaderMap,
-    bytes: &[u8],
-) -> Result<(store::Patch, Option<String>), String> {
+fn parse_patch(headers: &HeaderMap, bytes: &[u8]) -> Result<super::ParsedPatch, String> {
     if is_json_content(headers) {
         memory_patch_json(bytes)
     } else {
         memory_patch_text(&String::from_utf8_lossy(bytes))
+            .map(|(patch, as_pen)| (patch, as_pen, None, false))
     }
 }
 
@@ -91,11 +95,18 @@ async fn stored_response(
         "subject_key": out.subject_key,
         "subject_created": out.subject_created,
     });
+    if let Some(matched) = &out.subject_match {
+        result["subject_match"] = serde_json::to_value(matched).unwrap_or_default();
+    }
     if let Some(id) = out.from_record {
         result["from_record"] = serde_json::json!(id);
     }
     let mut indexed: Option<bool> = None;
-    if wait {
+    if let Some(embedding) = &out.embedding {
+        result["embedding"] = serde_json::json!(embedding);
+        result["indexed"] = serde_json::json!(true);
+        indexed = Some(true);
+    } else if wait {
         indexed = Some(match server.encode_now(&out.key).await {
             Ok(indexed) => indexed,
             Err(err) => {

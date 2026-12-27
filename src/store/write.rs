@@ -119,19 +119,22 @@ fn add_in_tx(
 ) -> Result<(i64, Key, bool, Option<i64>)> {
     let conn = &**tx;
     let key = resolve_key(conn, mem)?;
-    let expired: Option<i64> = conn
+    let expired: Option<(i64, Option<i64>)> = conn
         .query_row(
-            "SELECT id FROM memory
+            "SELECT id, subject_id FROM memory
               WHERE key = ?1 AND keep_until IS NOT NULL AND keep_until <= datetime('now')",
             params![key],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    if let Some(id) = expired {
+    if let Some((id, subject_id)) = expired {
         version::erase(tx, Kind::Memory, &key)?;
         tx.execute("DELETE FROM memory WHERE id = ?1", params![id])?;
         index::vec::purge(tx, id)?;
         encode::forget(tx, &crate::store::links::Kind::Memory.keyslug(&key))?;
+        if let Some(subject_id) = subject_id {
+            super::subject::refresh_embedding(tx, subject_id)?;
+        }
     }
     let prepared = prepare(conn, mem, note)?;
     let queued = prepared.changes_document(mem);
@@ -360,6 +363,8 @@ pub(in crate::store) fn merge_in_tx(
         subject_id,
         subject_key,
         subject_created,
+        embedding: None,
+        subject_match: None,
     })
 }
 
@@ -467,7 +472,15 @@ fn prepare(conn: &Connection, mem: &Memory, note: Option<&str>) -> Result<Prepar
 
 fn apply(tx: &Connection, mem: &Memory, prepared: &Prepared) -> Result<i64> {
     let pending = prepared.changes_document(mem);
-    let id = match prepared.existing {
+    let old_subject: Option<i64> = match prepared.existing {
+        Some((id, _, _, _)) => tx.query_row(
+            "SELECT subject_id FROM memory WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )?,
+        None => None,
+    };
+    let (id, subject_id) = match prepared.existing {
         Some((id, _, _, _)) => {
             let subject_id =
                 super::subject::for_rewrite(tx, id, mem.subject_key.as_deref(), mem.subject_id)?;
@@ -481,12 +494,12 @@ fn apply(tx: &Connection, mem: &Memory, prepared: &Prepared) -> Result<i64> {
                 )?;
             }
             update_row(tx, id, mem, subject_id)?;
-            id
+            (id, subject_id)
         }
         None => {
             let subject_id =
                 super::subject::for_create(tx, mem.subject_key.as_deref(), mem.subject_id)?;
-            insert_row(tx, &prepared.key, mem, subject_id)?
+            (insert_row(tx, &prepared.key, mem, subject_id)?, subject_id)
         }
     };
     write_links(tx, id, &prepared.key, &mem.body)?;
@@ -498,6 +511,12 @@ fn apply(tx: &Connection, mem: &Memory, prepared: &Prepared) -> Result<i64> {
             &mem.body,
             encode::PRIORITY_LIVE,
         )?;
+    }
+    if let Some(old) = old_subject.filter(|old| Some(*old) != subject_id) {
+        super::subject::refresh_embedding(tx, old)?;
+    }
+    if let Some(subject_id) = subject_id {
+        super::subject::refresh_embedding(tx, subject_id)?;
     }
     Ok(id)
 }

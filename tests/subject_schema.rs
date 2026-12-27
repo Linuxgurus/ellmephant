@@ -73,7 +73,7 @@ fn migration_0081_migrates_v80_legacy_rows_and_installs_subject_schema() {
 
     migrate::run(&conn).expect("run 0081");
     assert_eq!(migrate::version(&conn).unwrap(), migrate::latest());
-    assert_eq!(migrate::latest(), 81);
+    assert_eq!(migrate::latest(), 82);
 
     // Rename: about is gone, subject_key carries the legacy phrase verbatim.
     assert!(!column_exists(&conn, "short_term", "about"));

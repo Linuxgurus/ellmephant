@@ -41,6 +41,7 @@ pub const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("memory_rebalance", "hygiene", false),
     ToolSpec::new("memory_search", "core", true),
     ToolSpec::new("subject_search", "core", true),
+    ToolSpec::new("subject_match", "core", true),
     ToolSpec::new("reminisce", "core", true),
     ToolSpec::new("semantic_search", "hygiene", false),
     ToolSpec::new("memory_get", "core", true),
@@ -195,13 +196,14 @@ pub const SETS: &[ToolSet] = &[
     ),
     ToolSet::new(
         "short_term",
-        "provisional short-term queue: groups, claims, neighbours, receipts, reports",
+        "provisional short-term queue: groups, claims, neighbours, subject matching, receipts, reports",
         &[
             "short_term_claim",
             "short_term_group_pull",
             "short_term_group_peek",
             "short_term_group",
             "short_term_neighbours",
+            "subject_match",
             "short_term_receipt",
             "short_term_list",
             "short_term_forget",

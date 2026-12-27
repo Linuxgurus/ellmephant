@@ -167,9 +167,66 @@ pub fn settle_encoded(conn: &Connection, claim: &Claim, vector: &[f32]) -> Resul
         ))
     })?;
     index::vec::upsert(&tx, claim.id, kind.as_str(), key, vector)?;
+    let subject_id: Option<Option<i64>> = tx
+        .query_row(
+            "SELECT subject_id FROM memory WHERE id = ?1",
+            params![claim.id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(Some(subject_id)) = subject_id {
+        crate::store::subject::refresh_embedding(&tx, subject_id)?;
+    }
     settle(&tx, &claim.keyslug, &claim.claimed_content)?;
     tx.commit()?;
     Ok(())
+}
+
+pub fn encode_memory_now(
+    conn: &Connection,
+    embedder: &dyn Embedder,
+    key: &str,
+    title: &str,
+    body: &str,
+) -> Result<Vec<f32>> {
+    let doc = projection::embed_document(key, title, body);
+    let vector = embedder.embed_one(&doc)?;
+    if index::vec::projection_stale(conn)? {
+        return Err(Error::Config(
+            "the vector index is STALE and its rebuild did not run or was refused — refusing to write \
+             a vector that would mix models. Raise `rebuild_max_documents`, roll the config back, or \
+             run `memory_reembed`."
+                .into(),
+        ));
+    }
+    index::vec::ensure(conn, vector.len())?;
+    let tx = conn.unchecked_transaction()?;
+    let keyslug = Kind::Memory.keyslug(key);
+    let id: Option<i64> = tx
+        .query_row("SELECT id FROM memory WHERE key = ?1", params![key], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let Some(id) = id else {
+        return Err(Error::NotFound(key.to_string()));
+    };
+    index::vec::upsert(&tx, id, Kind::Memory.as_str(), key, &vector)?;
+    tx.execute(
+        "DELETE FROM encode_queue WHERE keyslug = ?1 AND content = ?2",
+        params![keyslug, doc],
+    )?;
+    let subject_id: Option<Option<i64>> = tx
+        .query_row(
+            "SELECT subject_id FROM memory WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(Some(subject_id)) = subject_id {
+        crate::store::subject::refresh_embedding(&tx, subject_id)?;
+    }
+    tx.commit()?;
+    Ok(vector)
 }
 
 pub fn encode_one(conn: &Connection, embedder: &dyn Embedder, keyslug: &str) -> Result<bool> {

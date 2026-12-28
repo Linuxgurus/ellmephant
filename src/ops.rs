@@ -38,6 +38,25 @@ pub fn subject_filing(session: &Session, caller: &Pen, cmd: Filing) -> Result<Me
     session.file_memory(&patch, &cmd.request, Some(caller))
 }
 
+pub fn subject_merge(
+    session: &Session,
+    caller: &Pen,
+    from: &[String],
+    into: &str,
+) -> Result<crate::store::subject::admin::MergeOutcome> {
+    session.subject_merge(caller, from, into)
+}
+
+pub fn subject_split(
+    session: &Session,
+    caller: &Pen,
+    key: &str,
+    new_key: &str,
+    keys: &[Key],
+) -> Result<crate::store::subject::admin::SplitOutcome> {
+    session.subject_split(caller, key, new_key, keys)
+}
+
 pub fn memory_delete(session: &Session, caller: &Pen, key: &Key) -> Result<Option<i64>> {
     if !session.rm(key, Some(caller))? {
         return Ok(None);

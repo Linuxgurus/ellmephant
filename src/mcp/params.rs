@@ -508,6 +508,53 @@ pub struct SubjectSearchParams {
     pub limit: Option<usize>,
 }
 
+pub(super) const SUBJECT_MERGE_DESCRIPTION: &str = "\
+Join one or more subjects into one identity. `from` is one subject key or an array of subject keys; \
+`into` is the surviving subject key, either an existing subject or a new slug to create. Every memory \
+attached to each source subject is retargeted to `into`, pending short-term items follow, each source \
+subject row is deleted, and the surviving centroid refreshes in ONE transaction. Use this to collapse \
+overly specific subjects into a broader identity: keep subjects general and split only when needed. \
+Protected memories require their live lease. Refuses `into` in `from`, a missing source, or a new key \
+that collides with an existing memory key. Records a consolidator decision row (action=subject_merge).";
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SubjectMergeParams {
+    #[schemars(
+        description = "One source subject key or several: the identities to absorb. Each must exist and none may equal `into`."
+    )]
+    pub from: OneOrMany,
+    #[schemars(
+        description = "The surviving subject key: an existing subject, or a new slug to mint. Memories, pending short-term items and the refreshed centroid land here."
+    )]
+    pub into: String,
+}
+
+pub(super) const SUBJECT_SPLIT_DESCRIPTION: &str = "\
+Split named memories out of one subject into a NEW subject identity. `key` is the existing source \
+subject, `new_key` is a new subject slug, and `keys` is one memory key or an array of memory keys to \
+move; every named memory must currently belong to the source subject. All named memories move in ONE \
+transaction and both centroids refresh. The source must keep at least one memory: to retarget every \
+memory use subject_merge into the new key. Use this only when a broad subject genuinely holds two \
+identities; keep the general subject until then. Protected memories require their live lease. Refuses \
+an existing new_key, a new key that collides with an existing memory key, and a split that empties the \
+source. Records a consolidator decision row (action=subject_split).";
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SubjectSplitParams {
+    #[schemars(description = "The existing source subject key that keeps the remaining memories.")]
+    pub key: String,
+    #[schemars(
+        description = "New subject slug for the split-off identity. Must not already exist and must not equal an existing memory key."
+    )]
+    pub new_key: String,
+    #[schemars(
+        description = "Memory keys to move out of the source subject: one key or an array. Each must belong to the source subject."
+    )]
+    pub keys: OneOrMany,
+}
+
 pub(super) const SUBJECT_SEARCH_DESCRIPTION: &str = "\
 A subject is the primary person, place, or thing that the memory is about. A subject normally has \
 many memories. List existing subjects with `id`, `key` and `memory_count`, most-attached first. \

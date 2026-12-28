@@ -160,6 +160,14 @@ fn routes(
             "/subjects/filing",
             axum::routing::post(surface::subject_filing),
         )
+        .route(
+            "/subjects/merge",
+            axum::routing::post(surface::subject_merge),
+        )
+        .route(
+            "/subjects/split",
+            axum::routing::post(surface::subject_split),
+        )
         .route("/reminisce", axum::routing::get(surface::reminisce))
         .route("/dupes", axum::routing::get(surface::dupes))
         .route("/garbage", axum::routing::get(surface::garbage))

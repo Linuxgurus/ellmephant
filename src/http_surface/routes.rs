@@ -116,6 +116,16 @@ pub const ROUTES: &[Route] = &[
         tool: "subject_filing",
     },
     Route {
+        method: "POST",
+        path: "/subjects/merge",
+        tool: "subject_merge",
+    },
+    Route {
+        method: "POST",
+        path: "/subjects/split",
+        tool: "subject_split",
+    },
+    Route {
         method: "GET",
         path: "/reminisce",
         tool: "reminisce",

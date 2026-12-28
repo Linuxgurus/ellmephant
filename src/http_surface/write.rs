@@ -91,6 +91,118 @@ pub async fn subject_filing(
     }
 }
 
+pub async fn subject_merge(
+    State(state): State<HttpState>,
+    server: Server,
+    caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Response> {
+    let params = Params::parse(raw.as_deref());
+    let json = params.json();
+    let scope = authorize(&state, &headers, json)?;
+    let bytes = body_bytes(body).await.map_err(|e| ApiError::bad(json, e))?;
+    let p: crate::mcp::SubjectMergeParams = serde_json::from_slice(&bytes)
+        .map_err(|e| ApiError::bad(json, format!("bad JSON: {e}")))?;
+    let caller = caller
+        .pen()
+        .map_err(|r| refusal_response(json, r, StatusCode::UNAUTHORIZED))?
+        .clone();
+    let from = p.from.into_vec();
+    let into = p.into;
+    match server
+        .with_store("subject_merge", move |s| {
+            crate::ops::subject_merge(s, &caller, &from, &into)
+        })
+        .await
+    {
+        Ok(out) => {
+            tracing::info!(
+                area = scope.area,
+                into = %out.into,
+                subjects = out.subjects_removed,
+                memories = out.memories_moved,
+                "subjects merged over http"
+            );
+            present(
+                StatusCode::OK,
+                json,
+                &report(
+                    out,
+                    |out| serde_json::to_string(out).unwrap_or_default(),
+                    |out| {
+                        format!(
+                            "merged {} subject(s) into {} ({} memories moved)",
+                            out.subjects_removed, out.into, out.memories_moved
+                        )
+                    },
+                ),
+            )
+        }
+        Err(e) => Err(ApiError::store(json, e)),
+    }
+}
+
+pub async fn subject_split(
+    State(state): State<HttpState>,
+    server: Server,
+    caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Response> {
+    let params = Params::parse(raw.as_deref());
+    let json = params.json();
+    let scope = authorize(&state, &headers, json)?;
+    let bytes = body_bytes(body).await.map_err(|e| ApiError::bad(json, e))?;
+    let p: crate::mcp::SubjectSplitParams = serde_json::from_slice(&bytes)
+        .map_err(|e| ApiError::bad(json, format!("bad JSON: {e}")))?;
+    let caller = caller
+        .pen()
+        .map_err(|r| refusal_response(json, r, StatusCode::UNAUTHORIZED))?
+        .clone();
+    let keys = p
+        .keys
+        .into_vec()
+        .into_iter()
+        .map(|k| crate::names::Key::new(&k).map_err(|e| ApiError::bad(json, e.to_string())))
+        .collect::<Result<Vec<_>, ApiError>>()?;
+    let key = p.key;
+    let new_key = p.new_key;
+    match server
+        .with_store("subject_split", move |s| {
+            crate::ops::subject_split(s, &caller, &key, &new_key, &keys)
+        })
+        .await
+    {
+        Ok(out) => {
+            tracing::info!(
+                area = scope.area,
+                key = %out.from,
+                new_key = %out.new_key,
+                memories = out.memories_moved,
+                "subject split over http"
+            );
+            present(
+                StatusCode::OK,
+                json,
+                &report(
+                    out,
+                    |out| serde_json::to_string(out).unwrap_or_default(),
+                    |out| {
+                        format!(
+                            "split {} -> {} ({} memories moved, {} remaining)",
+                            out.from, out.new_key, out.memories_moved, out.memories_remaining
+                        )
+                    },
+                ),
+            )
+        }
+        Err(e) => Err(ApiError::store(json, e)),
+    }
+}
+
 fn conflict_response(json: bool, scope: Scope, key: String, current: i64) -> ApiResult<Response> {
     tracing::info!(
         area = scope.area,

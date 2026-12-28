@@ -1,10 +1,29 @@
 use super::Session;
 use crate::error::Result;
 use crate::names::{Key, Pen};
-use crate::store::subject::filing;
+use crate::store::subject::{admin, filing};
 use crate::store::{Patch, encode};
 
 impl Session {
+    pub fn subject_merge(
+        &self,
+        caller: &Pen,
+        from: &[String],
+        into: &str,
+    ) -> Result<admin::MergeOutcome> {
+        admin::merge(&self.conn, from, into, Some(caller))
+    }
+
+    pub fn subject_split(
+        &self,
+        caller: &Pen,
+        key: &str,
+        new_key: &str,
+        keys: &[Key],
+    ) -> Result<admin::SplitOutcome> {
+        admin::split(&self.conn, key, new_key, keys, Some(caller))
+    }
+
     pub fn subject_match(&self, req: filing::Request) -> Result<filing::Match> {
         self.encoder
             .with_optional(|embedder, _err| filing::match_request(&self.conn, embedder, &req))

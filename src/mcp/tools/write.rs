@@ -104,6 +104,93 @@ impl MemoryServer {
     }
 
     #[tool(
+        name = "subject_merge",
+        description = SUBJECT_MERGE_DESCRIPTION,
+        annotations(
+            title = "Merge subjects",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn subject_merge(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<SubjectMergeParams>,
+    ) -> std::result::Result<String, String> {
+        let caller = caller_of(&ctx, self.declared.as_deref(), &self.paths)
+            .pen()
+            .map_err(|r| r.to_string())?
+            .clone();
+        let from = p.from.into_vec();
+        let into = p.into;
+        let log_into = into.clone();
+        let out = self
+            .with_store("subject_merge", move |s| {
+                crate::ops::subject_merge(s, &caller, &from, &into)
+            })
+            .await?;
+        tracing::info!(
+            tool = "subject_merge",
+            into = %log_into,
+            subjects = out.subjects_removed,
+            memories = out.memories_moved,
+            "subjects merged"
+        );
+        Ok(json_ok(
+            serde_json::to_value(&out).map_err(|e| e.to_string())?,
+        ))
+    }
+
+    #[tool(
+        name = "subject_split",
+        description = SUBJECT_SPLIT_DESCRIPTION,
+        annotations(
+            title = "Split subject",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn subject_split(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<SubjectSplitParams>,
+    ) -> std::result::Result<String, String> {
+        let caller = caller_of(&ctx, self.declared.as_deref(), &self.paths)
+            .pen()
+            .map_err(|r| r.to_string())?
+            .clone();
+        let keys = p
+            .keys
+            .into_vec()
+            .into_iter()
+            .map(|k| crate::names::Key::new(&k).map_err(|e| e.to_string()))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let key = p.key;
+        let new_key = p.new_key;
+        let log_key = key.clone();
+        let log_new = new_key.clone();
+        let out = self
+            .with_store("subject_split", move |s| {
+                crate::ops::subject_split(s, &caller, &key, &new_key, &keys)
+            })
+            .await?;
+        tracing::info!(
+            tool = "subject_split",
+            key = %log_key,
+            new_key = %log_new,
+            memories = out.memories_moved,
+            "subject split"
+        );
+        Ok(json_ok(
+            serde_json::to_value(&out).map_err(|e| e.to_string())?,
+        ))
+    }
+
+    #[tool(
         name = "memory_delete",
         description = "Kill one memory by `key` — gone from search and from `memory_get`, no undo. Nothing is LOST: the delete snapshots the state it removes first, so its VERSIONS remain and the NEWEST of them is the content it held (`memory_history KEY`). `memory_history_erase` is the act that truly destroys. Expiry (`keep_until`) is the OPPOSITE promise: a row past its deadline is purged without a snapshot, so no version survives it — delete is recoverable, expiry is not. Use `memory_merge` when another memory should absorb it: a bare delete leaves every `[[key]]` pointing at it dangling, and `memory_stats` will report the store as damaged. Unsure rather than wrong? Reword it instead.",
         annotations(

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::index::vec;
 
+pub mod admin;
 pub mod filing;
 
 pub fn lookup(conn: &Connection, key: &str) -> Result<Option<i64>> {

@@ -137,6 +137,7 @@ fn seed_with_no_neighbours_files_alone_and_marks_the_group() {
     assert_eq!(out.items.len(), 1);
     assert_eq!(out.items[0].id, seed);
     assert!(out.items[0].via.is_none());
+    assert!(out.lexical_error.is_none());
     assert!(
         out.semantic_error
             .as_deref()
@@ -163,43 +164,23 @@ fn seed_with_no_neighbours_files_alone_and_marks_the_group() {
 }
 
 #[test]
-fn same_subject_bucket_is_grouped_and_different_subject_is_not() {
+fn lexical_neighbours_are_consumed_once_as_one_group() {
     let (_dir, conn) = store();
-    let seed = enqueue_about(
-        &conn,
-        "gateway",
-        "gateway\nzanzibar gateway note",
-        &["zanzibar gateway note"],
-        &[],
-    );
+    let seed = enqueue(&conn, "zanzibar gateway note", "stet", None);
     age(&conn, seed, "-2 hours");
-    let same = enqueue_about(
-        &conn,
-        " Gateway ",
-        "gateway\nanother zanzibar memory",
-        &["another zanzibar memory"],
-        &[],
-    );
-    let other = enqueue_about(
-        &conn,
-        "database",
-        "database\nunrelated penguin fact",
-        &["unrelated penguin fact"],
-        &[],
-    );
+    let neighbour = enqueue(&conn, "another zanzibar memory", "stet", None);
+    let other = enqueue(&conn, "unrelated penguin fact", "stet", None);
 
     let out = pull(&conn, None, "stet", 8);
     let group_id = out.group_id.clone().expect("group id");
-    assert_eq!(
-        out.items.iter().map(|i| i.id).collect::<Vec<_>>(),
-        vec![seed, same]
-    );
-    assert_eq!(out.items[1].via.as_deref(), Some("same-subject"));
-    assert_eq!(out.items[0].subject_key, "gateway");
-    assert_eq!(out.items[1].subject_key, " Gateway ");
-    assert!(!out.items.iter().any(|i| i.id == other));
+    assert_eq!(out.items.len(), 2);
+    assert_eq!(out.items[0].id, seed);
+    assert_eq!(out.items[1].id, neighbour);
+    assert_eq!(out.items[1].via.as_deref(), Some("lexical"));
+    assert!(out.items[1].score.is_some());
+    assert!(out.semantic_error.is_some());
 
-    for id in [seed, same] {
+    for id in [seed, neighbour] {
         let (status, gid): (String, Option<String>) = conn
             .query_row(
                 "SELECT status, group_id FROM short_term WHERE id = ?1",
@@ -226,146 +207,91 @@ fn same_subject_bucket_is_grouped_and_different_subject_is_not() {
 }
 
 #[test]
-fn subject_id_partition_joins_rows_with_different_subject_keys() {
+fn semantic_leg_marks_both_and_semantic_neighbours() {
     let (_dir, conn) = store();
-    conn.execute("INSERT INTO subject (key) VALUES ('jane-doe')", [])
-        .unwrap();
-    let sid: i64 = conn
-        .query_row("SELECT id FROM subject WHERE key = 'jane-doe'", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    let seed = enqueue_about(&conn, "jane-face", "jane-face\nface", &["face"], &[]);
+    let seed = enqueue(&conn, "alphaone seed", "stet", None);
     age(&conn, seed, "-2 hours");
-    let other_key = enqueue_about(
-        &conn,
-        "jane-health",
-        "jane-health\nhealth",
-        &["health"],
-        &[],
-    );
-    conn.execute(
-        "UPDATE short_term SET subject_id = ?1 WHERE id IN (?2, ?3)",
-        rusqlite::params![sid, seed, other_key],
-    )
-    .unwrap();
-    let unrelated = enqueue_about(&conn, "bob", "bob\njane health?", &["health"], &[]);
-    conn.execute(
-        "UPDATE short_term SET subject_id = (SELECT id FROM subject WHERE key = 'jane-doe') WHERE id = ?1",
-        [other_key],
-    )
-    .unwrap();
-    let _ = unrelated;
-    let out = pull(&conn, None, "stet", 8);
-    assert_eq!(
-        out.items.iter().map(|i| i.id).collect::<Vec<_>>(),
-        vec![seed, other_key],
-        "subject_id equality joins the bucket"
-    );
-    assert_eq!(out.items[1].subject_id, Some(sid));
-}
-
-#[test]
-fn semantic_orders_same_subject_bucket_by_distance_within_threshold() {
-    let (_dir, conn) = store();
-    let seed = enqueue_about(&conn, "alpha", "alphaone seed", &["alphaone seed"], &[]);
-    age(&conn, seed, "-2 hours");
-    let near = enqueue_about(&conn, "alpha", "alphaone bravo", &["alphaone bravo"], &[]);
-    let far = enqueue_about(&conn, "alpha", "gamma delta", &["gamma delta"], &[]);
+    let both = enqueue(&conn, "alphaone bravo", "stet", None);
+    let sem = enqueue(&conn, "gamma delta", "stet", None);
     create_vec_table(&conn);
-    put_vec(&conn, near, &[0.9, 0.1, 0.0, 0.0]);
-    put_vec(&conn, far, &[0.8, 0.2, 0.0, 0.0]);
+    put_vec(&conn, both, &[0.9, 0.1, 0.0, 0.0]);
+    put_vec(&conn, sem, &[0.8, 0.2, 0.0, 0.0]);
     let embedder = FixedEmbedder {
         vector: vec![1.0, 0.0, 0.0, 0.0],
     };
 
     let out = pull(&conn, Some(&embedder), "stet", 8);
     assert!(out.semantic_error.is_none(), "{:?}", out.semantic_error);
-    assert_eq!(
-        out.items.iter().map(|i| i.id).collect::<Vec<_>>(),
-        vec![seed, near, far],
-        "seed first, then semantic distance"
-    );
-    let near_item = out.items.iter().find(|i| i.id == near).expect("near");
-    assert_eq!(near_item.via.as_deref(), Some("same-subject"));
-    assert!(near_item.distance.expect("near distance") < 0.01);
-    let far_item = out.items.iter().find(|i| i.id == far).expect("far");
-    assert_eq!(far_item.via.as_deref(), Some("same-subject"));
+    assert!(out.lexical_error.is_none());
+    let both_item = out.items.iter().find(|i| i.id == both).expect("both item");
+    assert_eq!(both_item.via.as_deref(), Some("both"));
+    assert!(both_item.distance.is_some());
+    assert!(both_item.score.is_some());
+    let sem_item = out.items.iter().find(|i| i.id == sem).expect("sem item");
+    assert_eq!(sem_item.via.as_deref(), Some("semantic"));
+    assert!(sem_item.distance.is_some());
+    assert!(sem_item.score.is_none());
+    assert_eq!(out.items.len(), 3);
 }
 
 #[test]
-fn bucket_cap_config_limits_group_and_leaves_rest_pending() {
+fn semantic_candidates_rank_by_distance_and_truncate_by_limit() {
     let (_dir, conn) = store();
-    let seed = enqueue_about(&conn, "alpha", "alphaone seed", &["seed"], &[]);
+    let seed = enqueue(&conn, "seedalpha", "stet", None);
     age(&conn, seed, "-2 hours");
-    let near = enqueue_about(&conn, "alpha", "alpha near", &["near"], &[]);
-    let far = enqueue_about(&conn, "alpha", "alpha far", &["far"], &[]);
+    let far = enqueue(&conn, "farbeta", "stet", None);
+    let near = enqueue(&conn, "neargamma", "stet", None);
+    let middle = enqueue(&conn, "middledelta", "stet", None);
     create_vec_table(&conn);
-    put_vec(&conn, near, &[1.0, 0.0, 0.0, 0.0]);
     put_vec(&conn, far, &[0.0, 1.0, 0.0, 0.0]);
+    put_vec(&conn, near, &[1.0, 0.0, 0.0, 0.0]);
+    put_vec(&conn, middle, &[0.6, 0.8, 0.0, 0.0]);
     let embedder = FixedEmbedder {
         vector: vec![1.0, 0.0, 0.0, 0.0],
     };
-    conn.execute(
-        "INSERT OR REPLACE INTO config (key, value, source) VALUES ('short_term_group_bucket_cap', '2', 'test')",
-        [],
-    )
-    .unwrap();
 
-    let out = pull(&conn, Some(&embedder), "stet", 8);
-    assert_eq!(
-        out.items.iter().map(|i| i.id).collect::<Vec<_>>(),
-        vec![seed, near],
-        "bucket cap 2 keeps seed + nearest; far stays pending"
+    let out = pull(&conn, Some(&embedder), "stet", 2);
+    assert!(out.semantic_error.is_none(), "{:?}", out.semantic_error);
+    let ids: Vec<i64> = out.items.iter().map(|i| i.id).collect();
+    assert_eq!(ids, vec![seed, near, middle]);
+    assert!(
+        !ids.contains(&far),
+        "limit truncates the farthest candidate"
     );
-    let status: String = conn
-        .query_row("SELECT status FROM short_term WHERE id = ?1", [far], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    assert_eq!(status, "pending");
+    let near_distance = out.items[1].distance.expect("near distance");
+    let middle_distance = out.items[2].distance.expect("middle distance");
+    assert!(near_distance <= middle_distance);
 }
 
 #[test]
-fn semantic_max_distance_orders_only_within_threshold() {
+fn semantic_max_distance_filters_candidates() {
     let (_dir, conn) = store();
-    let seed = enqueue_about(&conn, "alpha", "alphaseed", &["seed"], &[]);
+    let seed = enqueue(&conn, "alphaseed", "stet", None);
     age(&conn, seed, "-2 hours");
-    let far = enqueue_about(&conn, "alpha", "omegafar", &["far"], &[]);
-    let near = enqueue_about(&conn, "alpha", "betanear", &["near"], &[]);
+    let far = enqueue(&conn, "omegafar", "stet", None);
+    let near = enqueue(&conn, "betanear", "stet", None);
     create_vec_table(&conn);
     put_vec(&conn, far, &[0.0, 1.0, 0.0, 0.0]);
     put_vec(&conn, near, &[0.9, 0.1, 0.0, 0.0]);
     let embedder = FixedEmbedder {
         vector: vec![1.0, 0.0, 0.0, 0.0],
     };
-    conn.execute(
-        "INSERT OR REPLACE INTO config (key, value, source) VALUES ('short_term_group_max_distance', '0.5', 'test')",
-        [],
-    )
-    .unwrap();
 
-    let out = consolidator::group_pull(&conn, Some(&embedder), &pen("stet"), 8, None)
+    let out = consolidator::group_pull(&conn, Some(&embedder), &pen("stet"), 8, Some(0.5))
         .expect("group_pull");
     assert!(out.semantic_error.is_none(), "{:?}", out.semantic_error);
-    assert_eq!(
-        out.items.iter().map(|i| i.id).collect::<Vec<_>>(),
-        vec![seed, near, far]
-    );
-    assert!(out.items[1].distance.is_some(), "near within 0.5");
-    assert!(
-        out.items[2].distance.is_none(),
-        "far beyond 0.5 is still in the same-subject bucket, ordered by id"
-    );
+    let ids: Vec<i64> = out.items.iter().map(|i| i.id).collect();
+    assert_eq!(ids, vec![seed, near]);
+    assert!(!ids.contains(&far));
 }
 
 #[test]
 fn semantic_knn_batches_above_the_sqlite_vec_k_cap() {
     let (_dir, conn) = store();
-    let seed = enqueue_about(&conn, "alpha", "seedepsilon", &["seed"], &[]);
+    let seed = enqueue(&conn, "seedepsilon", "stet", None);
     age(&conn, seed, "-2 hours");
-    let near = enqueue_about(&conn, "alpha", "nearzeta", &["near"], &[]);
-    let far = enqueue_about(&conn, "alpha", "fareta", &["far"], &[]);
+    let near = enqueue(&conn, "nearzeta", "stet", None);
+    let far = enqueue(&conn, "fareta", "stet", None);
     create_vec_table(&conn);
     {
         let tx = conn.unchecked_transaction().expect("tx");
@@ -395,12 +321,10 @@ fn semantic_knn_batches_above_the_sqlite_vec_k_cap() {
 
     let out = pull(&conn, Some(&embedder), "stet", 8);
     assert!(out.semantic_error.is_none(), "{:?}", out.semantic_error);
-    assert_eq!(
-        out.items.iter().map(|i| i.id).collect::<Vec<_>>(),
-        vec![seed, near, far]
-    );
+    let ids: Vec<i64> = out.items.iter().map(|i| i.id).collect();
+    assert_eq!(ids, vec![seed, near, far]);
     let near_item = out.items.iter().find(|i| i.id == near).expect("near");
-    assert_eq!(near_item.via.as_deref(), Some("same-subject"));
+    assert_eq!(near_item.via.as_deref(), Some("semantic"));
     assert!(near_item.distance.expect("near distance") < 0.01);
 }
 
@@ -421,6 +345,7 @@ fn no_neighbours_and_lookup_failed_are_distinguishable() {
         "{:?}",
         failed.semantic_error
     );
+    assert!(failed.lexical_error.is_none());
 
     create_vec_table(&conn);
     let seed2 = enqueue(&conn, "silent glacier fact", "stet", None);
@@ -434,6 +359,7 @@ fn no_neighbours_and_lookup_failed_are_distinguishable() {
     assert_eq!(empty.items.len(), 1);
     assert_eq!(empty.items[0].id, seed2);
     assert!(empty.semantic_error.is_none(), "{:?}", empty.semantic_error);
+    assert!(empty.lexical_error.is_none());
 }
 
 #[test]
@@ -515,7 +441,7 @@ fn enqueue_about(
     let facts_json = serde_json::to_string(facts).unwrap();
     let tags_json = serde_json::to_string(tags).unwrap();
     conn.execute(
-        "INSERT INTO short_term (information, subject_key, facts, tags, pen, kind, status) \
+        "INSERT INTO short_term (information, about, facts, tags, pen, kind, status) \
          VALUES (?1, ?2, ?3, ?4, 'stet', 'remember', 'pending')",
         rusqlite::params![information, about, facts_json, tags_json],
     )
@@ -550,18 +476,21 @@ fn same_about_items_are_pulled_first() {
     );
 
     let out = pull(&conn, None, "stet", 1);
-    assert_eq!(
-        out.items.len(),
-        2,
-        "whole bucket pulled regardless of limit"
-    );
+    assert_eq!(out.items.len(), 2, "about neighbour pulled before limit");
     assert_eq!(out.items[0].id, seed);
-    assert_eq!(out.items[0].subject_key, "gateway");
+    assert_eq!(out.items[0].about, "gateway");
     assert_eq!(out.items[0].facts, vec!["is a pod"]);
     assert_eq!(out.items[0].tags, vec!["network"]);
     assert_eq!(out.items[1].id, same_about);
-    assert_eq!(out.items[1].via.as_deref(), Some("same-subject"));
-    assert_eq!(out.items[1].subject_key, " Gateway ");
+    assert!(
+        out.items[1]
+            .via
+            .as_deref()
+            .is_some_and(|v| v.starts_with("about")),
+        "{:?}",
+        out.items[1].via
+    );
+    assert_eq!(out.items[1].about, " Gateway ");
     assert_eq!(out.items[1].facts, vec!["reached by name"]);
     assert_eq!(out.items[1].tags, vec!["dns"]);
     assert!(!out.items.iter().any(|i| i.id == other));

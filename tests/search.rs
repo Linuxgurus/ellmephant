@@ -42,7 +42,6 @@ fn query(text: Option<&str>) -> Query {
         updated_before: None,
         key: None,
         key_prefix: false,
-        subject_key: None,
         orphans: false,
         untagged: false,
         title: None,
@@ -232,8 +231,6 @@ fn wire_json_is_positional_with_a_cols_header() {
             distance: Some(0.42),
             score: None,
             usage: None,
-            subject_key: "k".into(),
-            subject_id: None,
         }],
         neighbors: vec![],
         search: None,
@@ -246,8 +243,6 @@ fn wire_json_is_positional_with_a_cols_header() {
         serde_json::json!([
             "key",
             "via",
-            "subject_key",
-            "subject_id",
             "title",
             "tags",
             "chars",
@@ -267,8 +262,6 @@ fn wire_json_is_positional_with_a_cols_header() {
         serde_json::json!([
             "k",
             "semantic",
-            "k",
-            null,
             "T",
             ["a", "b"],
             3,
@@ -297,21 +290,11 @@ fn fields_always_include_key_and_keep_canonical_order() {
     let fields = Fields::selection([Field::Distance, Field::Title]);
     assert_eq!(
         fields.names().collect::<Vec<_>>(),
-        [
-            "key",
-            "via",
-            "subject_key",
-            "subject_id",
-            "title",
-            "distance"
-        ]
+        ["key", "via", "title", "distance"]
     );
 
     let empty = Fields::selection(Vec::new());
-    assert_eq!(
-        empty.names().collect::<Vec<_>>(),
-        ["key", "via", "subject_key", "subject_id"]
-    );
+    assert_eq!(empty.names().collect::<Vec<_>>(), ["key", "via"]);
 
     for f in Field::ALL {
         assert_eq!(Field::parse(f.name()), Some(f));

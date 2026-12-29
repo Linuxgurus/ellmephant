@@ -29,15 +29,15 @@ pub(in crate::store) fn delete_rows(
 ) -> Result<bool> {
     may_write(tx, key, acted_by)?;
     encode::forget(tx, &crate::store::links::Kind::Memory.keyslug(key))?;
-    let row: Option<(i64, Option<String>, Option<i64>)> = tx
+    let row: Option<(i64, Option<String>)> = tx
         .query_row(
-            "SELECT id, keep_until, subject_id FROM memory WHERE key = ?1",
+            "SELECT id, keep_until FROM memory WHERE key = ?1",
             params![key],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
     let existed = row.is_some();
-    if let Some((id, keep_until, subject_id)) = row {
+    if let Some((id, keep_until)) = row {
         let now = crate::store::clock::now(tx)?;
         let live = crate::store::clock::live(keep_until.as_deref(), &now);
         if live {
@@ -50,9 +50,6 @@ pub(in crate::store) fn delete_rows(
             index::vec::purge(tx, id)?;
         } else {
             index::vec::delete(tx, id)?;
-        }
-        if let Some(subject_id) = subject_id {
-            crate::store::subject::refresh_embedding(tx, subject_id)?;
         }
     }
     Ok(existed)

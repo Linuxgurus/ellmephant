@@ -20,7 +20,6 @@ mod history;
 mod mail;
 mod record;
 mod short_term;
-mod subject;
 
 pub struct Encoder {
     spec: model::Spec,
@@ -341,15 +340,6 @@ impl Session {
                 &crate::index::vec::Knn { k, max_distance },
             )
         })
-    }
-
-    pub fn subject_search(
-        &self,
-        query: Option<&str>,
-        prefix: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<store::subject::SubjectHit>> {
-        store::subject::search(&self.conn, query, prefix, limit)
     }
 
     pub fn search(&self, q: &Query) -> Result<Bundle> {

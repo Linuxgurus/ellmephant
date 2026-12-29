@@ -23,9 +23,7 @@ pub const K_MAX: usize = 4096;
 pub struct ShortTermItem {
     pub id: i64,
     pub information: String,
-    pub subject_key: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub subject_id: Option<i64>,
+    pub about: String,
     pub facts: Vec<String>,
     pub tags: Vec<String>,
     pub created: String,
@@ -410,7 +408,7 @@ pub fn short_term_semantic_with_vector(
     let hits = knn_all(conn, query_vector, &ids)?;
     let now = clock::now(conn)?;
     let mut stmt = conn.prepare(
-        "SELECT id, information, subject_key, subject_id, facts, tags, created, expiration, status, pen \
+        "SELECT id, information, about, facts, tags, created, expiration, status, pen \
            FROM short_term \
           WHERE id = ?1 AND status IN ('pending', 'grouped')",
     )?;
@@ -422,28 +420,17 @@ pub fn short_term_semantic_with_vector(
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
-                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, Option<String>>(7)?,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, String>(7)?,
                     r.get::<_, String>(8)?,
-                    r.get::<_, String>(9)?,
                 ))
             })
             .optional()?;
-        let Some((
-            id,
-            information,
-            subject_key,
-            subject_id,
-            facts_raw,
-            tags_raw,
-            created,
-            expiration,
-            status,
-            pen,
-        )) = row
+        let Some((id, information, about, facts_raw, tags_raw, created, expiration, status, pen)) =
+            row
         else {
             continue;
         };
@@ -455,8 +442,7 @@ pub fn short_term_semantic_with_vector(
         items.push(ShortTermItem {
             id,
             information,
-            subject_key,
-            subject_id,
+            about,
             facts,
             tags,
             created,

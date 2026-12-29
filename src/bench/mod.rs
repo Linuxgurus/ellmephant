@@ -72,7 +72,6 @@ fn case_query(case: &Case, k: usize) -> Query {
     Query {
         key: None,
         key_prefix: false,
-        subject_key: None,
         orphans: false,
         untagged: false,
         title: None,

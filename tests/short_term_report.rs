@@ -1,5 +1,3 @@
-mod common;
-
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -12,10 +10,8 @@ use ellmephant::http::{HttpState, LockWatch};
 use ellmephant::mcp::{MemoryServer, http_router};
 use ellmephant::model::Spec;
 use ellmephant::names::Pen;
-use ellmephant::store::consolidator::{SplitPart, rebalance, split};
 use ellmephant::store::session::Session;
 use ellmephant::store::short_term::{self, DEFAULT_REPORT_DAYS, DEFAULT_SAMPLE_LIMIT};
-use ellmephant::store::{self, Memory, links};
 use rmcp::model::CallToolRequestParams;
 use rmcp::{Peer, RoleClient, ServiceExt};
 use rusqlite::Connection;
@@ -48,7 +44,7 @@ fn learn(
     conn: &Connection,
     fact: &str,
     expiration: Option<&str>,
-) -> Result<Vec<i64>, ellmephant::Error> {
+) -> Result<i64, ellmephant::Error> {
     let facts = vec![fact.to_string()];
     short_term::learn(conn, "subject", &facts, &[], &[], &pen("stet"), expiration)
 }
@@ -346,7 +342,7 @@ fn refusals_keep_their_text_reason_and_shelf_life_and_report_a_sample() {
     let long = "y".repeat(251);
     short_term::learn(
         &conn,
-        "gateway-facts",
+        "gateway facts",
         std::slice::from_ref(&long),
         &[],
         &[],
@@ -361,7 +357,7 @@ fn refusals_keep_their_text_reason_and_shelf_life_and_report_a_sample() {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .expect("refusal row");
-    assert_eq!(about, "gateway-facts");
+    assert_eq!(about, "gateway facts");
     assert_eq!(facts, serde_json::to_string(&vec![long.clone()]).unwrap());
     assert_eq!(reason, "over_cap");
     assert!(!keep_until.is_empty(), "refusal has a shelf life");
@@ -377,7 +373,7 @@ fn refusals_keep_their_text_reason_and_shelf_life_and_report_a_sample() {
     let out = report(&conn, "stet", 7, 10);
     assert_eq!(out.refusals.count, 1, "expired refusal is off the shelf");
     assert_eq!(out.refusals.sample.len(), 1);
-    assert_eq!(out.refusals.sample[0].about, "gateway-facts");
+    assert_eq!(out.refusals.sample[0].about, "gateway facts");
     assert_eq!(out.refusals.sample[0].facts, vec![long]);
     assert_eq!(out.refusals.sample[0].reason, "over_cap");
     assert_eq!(out.refusals.sample[0].size_chars, 251);
@@ -663,114 +659,4 @@ async fn report_round_trips_over_mcp_and_http() {
     assert_eq!(doc["discard"]["total_relearned"], 1);
     assert_eq!(doc["refusals"]["count"], 1);
     assert_eq!(doc["queue"]["pending"], 1);
-}
-
-#[test]
-fn counters_structural_actions_cross_subject_flags_hit_rate_and_new_subjects() {
-    let (_dir, conn) = store();
-    let embedder = HashEmbedder::new(64);
-    let key = |k: &str| ellmephant::names::Key::new(k).expect("key");
-    let add_mem = |k: &str, body: &str, subject_key: Option<&str>| {
-        store::add(
-            &conn,
-            &Memory {
-                key: key(k),
-                title: k.to_string(),
-                body: body.to_string(),
-                subject_key: subject_key.map(str::to_string),
-                ..Default::default()
-            },
-        )
-        .expect("add memory");
-        common::settle(&conn, &embedder);
-    };
-
-    // One split, one rebalance, one merge -> three structural record actions.
-    add_mem("parent", "fact one\nfact two", None);
-    split(
-        &conn,
-        &key("parent"),
-        vec![
-            SplitPart {
-                key: key("part-a"),
-                title: "A".into(),
-                body: "fact one".into(),
-                tags: None,
-            },
-            SplitPart {
-                key: key("part-b"),
-                title: "B".into(),
-                body: "fact two".into(),
-                tags: None,
-            },
-        ],
-        None,
-    )
-    .expect("split");
-    add_mem("rebal-from", "keep\nmove me", None);
-    add_mem("rebal-to", "target", None);
-    rebalance(&conn, &key("rebal-from"), &key("rebal-to"), "move me", None).expect("rebalance");
-    add_mem("absorbed", "extra line", None);
-    add_mem("survivor", "base line", None);
-    links::merge_into(&conn, &key("absorbed"), &key("survivor"), None).expect("merge");
-
-    // Subject exact-hit rate: one hit (existing subject) and one miss.
-    add_mem("jane-face", "face facts", Some("jane-doe"));
-    conn.execute(
-        "UPDATE subject SET created = datetime('now', '-1 hour') WHERE key = 'jane-doe'",
-        [],
-    )
-    .unwrap();
-    short_term::learn(
-        &conn,
-        "jane-doe",
-        &["a fact".to_string()],
-        &[],
-        &[],
-        &pen("stet"),
-        None,
-    )
-    .expect("exact hit");
-    short_term::learn(
-        &conn,
-        "miss-subject",
-        &["a fact".to_string()],
-        &[],
-        &[],
-        &pen("stet"),
-        None,
-    )
-    .expect("miss");
-
-    // Cross-subject flag: one filed memory received facts from two distinct subject_keys.
-    for (sk, fact) in [("alpha", "a fact"), ("beta", "b fact")] {
-        conn.execute(
-            "INSERT INTO short_term (information, subject_key, facts, pen, kind, status, filed_key, created, resolved_at) \
-             VALUES (?1, ?2, ?3, 'stet', 'remember', 'filed', 'survivor', datetime('now', '-30 days'), datetime('now'))",
-            rusqlite::params![format!("{sk}\n{fact}"), sk, format!("[\"{fact}\"]")],
-        )
-        .unwrap();
-    }
-
-    let out = report(&conn, "stet", 7, 10);
-    assert_eq!(out.counters.splits, 1);
-    assert_eq!(out.counters.rebalances, 1);
-    assert_eq!(out.counters.merges, 1);
-    assert_eq!(out.counters.cross_subject_flags, 1);
-    assert_eq!(out.counters.subject_key_exact_hits, 1);
-    assert_eq!(out.counters.subject_key_learns, 2);
-    assert!(
-        (out.counters.subject_key_exact_hit_rate.expect("rate") - 0.5).abs() < 1e-9,
-        "{:?}",
-        out.counters.subject_key_exact_hit_rate
-    );
-    let subjects: i64 = conn
-        .query_row("SELECT count(*) FROM subject", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(out.counters.new_subjects, subjects);
-    assert!(
-        (out.counters.new_subjects_per_day - subjects as f64 / 7.0).abs() < 1e-9,
-        "{}",
-        out.counters.new_subjects_per_day
-    );
 }

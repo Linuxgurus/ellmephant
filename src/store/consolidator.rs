@@ -17,18 +17,18 @@ use serde::{Deserialize, Serialize};
 use crate::embed::Embedder;
 use crate::error::{Error, Result};
 use crate::names::{Key, Pen};
+use crate::search::{self, Query};
 use crate::store::{clock, pen as pens};
 
-mod candidates;
 mod decisions;
 mod discard;
 mod group;
+mod hints;
 mod rewrite;
 
 use decisions::{body_chars, previous_body_chars, record_decision};
 use discard::move_forget_to_discard;
 
-pub use candidates::CandidateCounts;
 pub(crate) use group::group_pull_with;
 pub use group::{
     DEFAULT_GROUP_LIMIT, DEFAULT_HOLD_SECS, GroupItem, GroupPull, HOLD_CONFIG_KEY, MAX_GROUP_LIMIT,
@@ -46,17 +46,15 @@ pub const MAX_NEIGHBOURS: usize = 50;
 pub const DEFAULT_LIST_LIMIT: usize = 50;
 pub const MAX_LIST_LIMIT: usize = 500;
 
-const COLUMNS: &str = "id, information, subject_key, subject_id, facts, tags, affects, pen, kind, \
-                       target_key, expiration, created, status, claimed_at, claimed_by, group_id, \
+const COLUMNS: &str = "id, information, about, facts, tags, affects, pen, kind, target_key, \
+                       expiration, created, status, claimed_at, claimed_by, group_id, \
                        receipt, filed_key, resolved_at, encoded_at, target_hash";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Item {
     pub id: i64,
     pub information: String,
-    pub subject_key: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub subject_id: Option<i64>,
+    pub about: String,
     pub facts: Vec<String>,
     pub tags: Vec<String>,
     pub affects: Vec<String>,
@@ -125,54 +123,40 @@ pub struct Neighbour {
     pub distance: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub score: Option<f64>,
-    /// True on exact subject_id equality, or on a legacy null row with anchor pass + semantic
-    /// support and top-1/2 by anchor score (#493).
-    pub same_entity: bool,
-    /// Tags shared between the queue group and this candidate (metadata hint, never identity).
-    pub tag_overlap: usize,
-    /// Distinctive shared-token anchor score against the group's normalised subject_key.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub anchor_score: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Neighbours {
     pub item: Item,
-    /// Candidate rows for the item's group (all pending/grouped rows with its group_id; just the
-    /// item when it has no group_id).
     pub neighbours: Vec<Neighbour>,
-    pub counts: CandidateCounts,
-    /// Semantic candidate leg diagnostic (#493): None when all facts were queried cleanly.
-    pub semantic_error: Option<String>,
 }
 
 fn row_to_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     let information: String = r.get(1)?;
-    let facts_raw: String = r.get(4)?;
-    let tags_raw: String = r.get(5)?;
-    let affects_raw: String = r.get(6)?;
+    let facts_raw: String = r.get(3)?;
+    let tags_raw: String = r.get(4)?;
+    let affects_raw: String = r.get(5)?;
     Ok(Item {
         id: r.get(0)?,
         information: information.clone(),
-        subject_key: r.get(2)?,
-        subject_id: r.get(3)?,
+        about: r.get(2)?,
         facts: crate::store::short_term::parse_facts(&facts_raw, &information),
         tags: crate::store::short_term::parse_tags(&tags_raw),
         affects: crate::store::short_term::parse_affects(&affects_raw),
-        pen: r.get(7)?,
-        kind: r.get(8)?,
-        target_key: r.get(9)?,
-        expiration: r.get(10)?,
-        created: r.get(11)?,
-        status: r.get(12)?,
-        claimed_at: r.get(13)?,
-        claimed_by: r.get(14)?,
-        group_id: r.get(15)?,
-        receipt: r.get(16)?,
-        filed_key: r.get(17)?,
-        resolved_at: r.get(18)?,
-        encoded_at: r.get(19)?,
-        target_hash: r.get(20)?,
+        pen: r.get(6)?,
+        kind: r.get(7)?,
+        target_key: r.get(8)?,
+        expiration: r.get(9)?,
+        created: r.get(10)?,
+        status: r.get(11)?,
+        claimed_at: r.get(12)?,
+        claimed_by: r.get(13)?,
+        group_id: r.get(14)?,
+        receipt: r.get(15)?,
+        filed_key: r.get(16)?,
+        resolved_at: r.get(17)?,
+        encoded_at: r.get(18)?,
+        target_hash: r.get(19)?,
         age_s: 0,
     })
 }
@@ -218,7 +202,7 @@ fn sweep_expired(conn: &Connection, now: &str) -> Result<usize> {
         "INSERT INTO short_term_discard
             (information, about, facts, tags, affects, pen, kind, target_key, expiration,
              created, discarded_at, reason, group_id, receipt)
-         SELECT information, subject_key, facts, tags, affects, pen, kind, target_key, expiration,
+         SELECT information, about, facts, tags, affects, pen, kind, target_key, expiration,
                 created, ?1, 'expired', group_id, receipt
            FROM short_term
           WHERE kind = 'remember'
@@ -361,7 +345,7 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'expired', ?12, ?13)",
             params![
                 item.information,
-                item.subject_key,
+                item.about,
                 serde_json::to_string(&item.facts).unwrap_or_else(|_| "[]".into()),
                 serde_json::to_string(&item.tags).unwrap_or_else(|_| "[]".into()),
                 serde_json::to_string(&item.affects).unwrap_or_else(|_| "[]".into()),
@@ -425,11 +409,6 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
                      row is a lie"
                 )));
             }
-            let filed_subject_id: Option<i64> = tx.query_row(
-                "SELECT subject_id FROM memory WHERE key = ?1",
-                params![key.as_str()],
-                |r| r.get(0),
-            )?;
             let after = body_chars(&tx, key.as_str())?;
             let before = if outcome == "rewrite" {
                 previous_body_chars(&tx, key.as_str())?.or(after)
@@ -443,16 +422,9 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
             };
             tx.execute(
                 "UPDATE short_term
-                    SET filed_key = ?1, receipt = ?2, status = 'filed', resolved_at = ?3,
-                        subject_id = COALESCE(subject_id, ?4)
-                  WHERE id = ?5",
-                params![
-                    key.as_str(),
-                    receipt_text.as_deref(),
-                    now,
-                    filed_subject_id,
-                    item.id
-                ],
+                    SET filed_key = ?1, receipt = ?2, status = 'filed', resolved_at = ?3
+                  WHERE id = ?4",
+                params![key.as_str(), receipt_text.as_deref(), now, item.id],
             )?;
             record_decision(&tx, &item, action, "filed", before, after, &now)?;
             tx.commit()?;
@@ -486,7 +458,7 @@ pub fn receipt(conn: &Connection, caller: &Pen, input: &ReceiptInput<'_>) -> Res
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     item.information,
-                    item.subject_key,
+                    item.about,
                     serde_json::to_string(&item.facts).unwrap_or_else(|_| "[]".into()),
                     serde_json::to_string(&item.tags).unwrap_or_else(|_| "[]".into()),
                     serde_json::to_string(&item.affects).unwrap_or_else(|_| "[]".into()),
@@ -708,14 +680,14 @@ pub fn list(conn: &Connection, status: Option<&str>, limit: usize) -> Result<Vec
     Ok(out)
 }
 
-/// Candidate memories for one short-term item's group (#493): exact subject join + per-fact
-/// semantic KNN + affects, tag overlap as hint, same_entity two-signal annotation. No visits/audit.
+/// Advisory long-term neighbours for one short-term item: semantic + lexical via
+/// `search::run` (the existing search path). No visits/audit bump.
 pub fn neighbours(
     conn: &Connection,
     embedder: Option<&dyn Embedder>,
     id: i64,
-    _limit: usize,
-    _max_distance: Option<f32>,
+    limit: usize,
+    max_distance: Option<f32>,
 ) -> Result<Neighbours> {
     let now = clock::now(conn)?;
     let Some(mut item) = fetch(conn, id)? else {
@@ -731,27 +703,35 @@ pub fn neighbours(
         )));
     }
     item.age_s = age_of(conn, &now, &item.created)?;
-    let group_items: Vec<Item> = if let Some(group_id) = item.group_id.as_deref() {
-        let mut stmt = conn.prepare(&format!(
-            "SELECT {COLUMNS} FROM short_term
-              WHERE group_id = ?1
-                AND (expiration IS NULL OR expiration > ?2)
-              ORDER BY id ASC"
-        ))?;
-        let rows = stmt.query_map(params![group_id, now], row_to_item)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
-    } else {
-        vec![item.clone()]
+    let limit = limit.clamp(1, MAX_NEIGHBOURS);
+    let query = Query {
+        text: Some(item.information.clone()),
+        k: limit,
+        max_distance,
+        ..Default::default()
     };
-    let (candidates, counts, semantic_error) = candidates::query(conn, embedder, &group_items)?;
-    let mut neighbours = Vec::with_capacity(candidates.len());
-    for c in &candidates {
-        neighbours.push(candidates::to_neighbour(conn, c)?);
+    let bundle = search::run(conn, embedder, &query)?;
+    let mut neighbours = Vec::new();
+    for hit in bundle.hits.into_iter().take(limit) {
+        let snippet = crate::store::get(conn, &hit.key)?
+            .map(|memory| search::snippet(&memory.body, search::SNIPPET_CHARS))
+            .unwrap_or_default();
+        let via = if item.affects.contains(&hit.key) {
+            "affects".to_string()
+        } else {
+            hit.via.name().to_string()
+        };
+        neighbours.push(Neighbour {
+            key: hit.key,
+            title: hit.title,
+            tags: hit.tags,
+            chars: hit.chars,
+            snippet,
+            via,
+            distance: hit.distance,
+            score: hit.score,
+        });
     }
-    Ok(Neighbours {
-        item,
-        neighbours,
-        counts,
-        semantic_error,
-    })
+    hints::append_affects_hints(conn, &item, &mut neighbours, &now)?;
+    Ok(Neighbours { item, neighbours })
 }

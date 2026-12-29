@@ -99,21 +99,14 @@ pub async fn learn(
         Ok(params) => params,
         Err(e) => return Err(ApiError::bad(json, e)),
     };
-    let subject_key = params.subject_key;
+    let about = params.about;
     let facts = params.facts;
     let tags = params.tags.unwrap_or_default();
     let affects = params.affects.unwrap_or_default();
     let expiration = params.expiration;
-    let ids = server
+    let id = server
         .with_store("learn", move |s| {
-            s.learn(
-                &subject_key,
-                &facts,
-                &tags,
-                &affects,
-                &pen,
-                expiration.as_deref(),
-            )
+            s.learn(&about, &facts, &tags, &affects, &pen, expiration.as_deref())
         })
         .await
         .map_err(|e| ApiError::store(json, e))?;
@@ -121,16 +114,9 @@ pub async fn learn(
         StatusCode::OK,
         json,
         &report(
-            ids,
-            |ids| json_ok(serde_json::json!({ "ids": ids, "status": "pending" })),
-            |ids| {
-                let list = ids
-                    .iter()
-                    .map(|id| format!("#{id}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!("learned {list} (pending)\n")
-            },
+            id,
+            |id| json_ok(serde_json::json!({ "id": id, "status": "pending" })),
+            |id| format!("learned #{id} (pending)\n"),
         ),
     )
 }

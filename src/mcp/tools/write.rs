@@ -22,7 +22,7 @@ impl MemoryServer {
         Parameters(p): Parameters<UpsertParams>,
     ) -> std::result::Result<String, String> {
         let claimed = p.as_pen.clone();
-        let parts = p.into_parts();
+        let patch = p.into_patch()?;
         let caller = caller_of(&ctx, self.declared.as_deref(), &self.paths)
             .pen()
             .map_err(|r| r.to_string())?
@@ -33,14 +33,7 @@ impl MemoryServer {
         };
         let outcome = self
             .with_store("memory_upsert", move |s| {
-                crate::ops::memory_upsert(
-                    s,
-                    &caller,
-                    crate::ops::Upsert {
-                        patch: parts.patch,
-                        credit,
-                    },
-                )
+                crate::ops::memory_upsert(s, &caller, crate::ops::Upsert { patch, credit })
             })
             .await?;
         tracing::info!(
@@ -51,143 +44,33 @@ impl MemoryServer {
             conflict = ?outcome.conflict,
             "memory stored"
         );
-        upsert_reply(outcome)
-    }
-
-    #[tool(
-        name = "subject_filing",
-        description = SUBJECT_FILING_DESCRIPTION,
-        annotations(
-            title = "File memory to a subject",
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        )
-    )]
-    async fn subject_filing(
-        &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
-        Parameters(p): Parameters<SubjectFilingParams>,
-    ) -> std::result::Result<String, String> {
-        let parts = p.into_parts();
-        let caller = caller_of(&ctx, self.declared.as_deref(), &self.paths)
-            .pen()
-            .map_err(|r| r.to_string())?
-            .clone();
-        let credit = match parts.credit {
-            Some(name) => Some(crate::names::Pen::new(&name).map_err(|e| e.to_string())?),
-            None => None,
-        };
-        let outcome = self
-            .with_store("subject_filing", move |s| {
-                crate::ops::subject_filing(
-                    s,
-                    &caller,
-                    crate::ops::Filing {
-                        patch: parts.patch,
-                        credit,
-                        request: parts.request,
-                    },
-                )
-            })
-            .await?;
-        tracing::info!(
-            tool = "subject_filing",
-            key = %outcome.key,
-            created = outcome.created,
-            queued = outcome.queued,
-            conflict = ?outcome.conflict,
-            "memory filed"
-        );
-        upsert_reply(outcome)
-    }
-
-    #[tool(
-        name = "subject_merge",
-        description = SUBJECT_MERGE_DESCRIPTION,
-        annotations(
-            title = "Merge subjects",
-            read_only_hint = false,
-            destructive_hint = true,
-            idempotent_hint = false,
-            open_world_hint = false
-        )
-    )]
-    async fn subject_merge(
-        &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
-        Parameters(p): Parameters<SubjectMergeParams>,
-    ) -> std::result::Result<String, String> {
-        let caller = caller_of(&ctx, self.declared.as_deref(), &self.paths)
-            .pen()
-            .map_err(|r| r.to_string())?
-            .clone();
-        let from = p.from.into_vec();
-        let into = p.into;
-        let log_into = into.clone();
-        let out = self
-            .with_store("subject_merge", move |s| {
-                crate::ops::subject_merge(s, &caller, &from, &into)
-            })
-            .await?;
-        tracing::info!(
-            tool = "subject_merge",
-            into = %log_into,
-            subjects = out.subjects_removed,
-            memories = out.memories_moved,
-            "subjects merged"
-        );
-        Ok(json_ok(
-            serde_json::to_value(&out).map_err(|e| e.to_string())?,
-        ))
-    }
-
-    #[tool(
-        name = "subject_split",
-        description = SUBJECT_SPLIT_DESCRIPTION,
-        annotations(
-            title = "Split subject",
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = false,
-            open_world_hint = false
-        )
-    )]
-    async fn subject_split(
-        &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
-        Parameters(p): Parameters<SubjectSplitParams>,
-    ) -> std::result::Result<String, String> {
-        let caller = caller_of(&ctx, self.declared.as_deref(), &self.paths)
-            .pen()
-            .map_err(|r| r.to_string())?
-            .clone();
-        let keys = p
-            .keys
-            .into_vec()
-            .into_iter()
-            .map(|k| crate::names::Key::new(&k).map_err(|e| e.to_string()))
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        let key = p.key;
-        let new_key = p.new_key;
-        let log_key = key.clone();
-        let log_new = new_key.clone();
-        let out = self
-            .with_store("subject_split", move |s| {
-                crate::ops::subject_split(s, &caller, &key, &new_key, &keys)
-            })
-            .await?;
-        tracing::info!(
-            tool = "subject_split",
-            key = %log_key,
-            new_key = %log_new,
-            memories = out.memories_moved,
-            "subject split"
-        );
-        Ok(json_ok(
-            serde_json::to_value(&out).map_err(|e| e.to_string())?,
-        ))
+        if let Some(current) = outcome.conflict {
+            return Ok(json_ok(serde_json::json!({
+                "status": "conflict",
+                "key": outcome.key,
+                "current_version": current,
+            })));
+        }
+        let mut reply = serde_json::json!({
+            "status": if outcome.created { "created" } else { "updated" },
+            "key": outcome.key,
+            "queued": outcome.queued,
+            "body_chars": outcome.body_chars,
+            "links": outcome.links,
+        });
+        if let Some(id) = outcome.from_record {
+            reply["from_record"] = serde_json::json!(id);
+        }
+        // A `null` is not the same claim as an absent key: the doc says the hint is omitted
+        // when no rule fires, so insert it only when it fired.
+        if let Some(style) = outcome.style {
+            let style = serde_json::to_value(style).map_err(|e| e.to_string())?;
+            reply
+                .as_object_mut()
+                .expect("the reply is an object")
+                .insert("style".to_string(), style);
+        }
+        Ok(json_ok(reply))
     }
 
     #[tool(
@@ -630,42 +513,4 @@ impl MemoryServer {
             serde_json::to_value(&out).map_err(|e| e.to_string())?,
         ))
     }
-}
-
-fn upsert_reply(outcome: store::MergeOutcome) -> std::result::Result<String, String> {
-    if let Some(current) = outcome.conflict {
-        return Ok(json_ok(serde_json::json!({
-            "status": "conflict",
-            "key": outcome.key,
-            "current_version": current,
-        })));
-    }
-    let mut reply = serde_json::json!({
-        "status": if outcome.created { "created" } else { "updated" },
-        "key": outcome.key,
-        "queued": outcome.queued,
-        "body_chars": outcome.body_chars,
-        "links": outcome.links,
-        "subject_id": outcome.subject_id,
-        "subject_key": outcome.subject_key,
-        "subject_created": outcome.subject_created,
-    });
-    if let Some(matched) = &outcome.subject_match {
-        reply["subject_match"] = serde_json::to_value(matched).map_err(|e| e.to_string())?;
-    }
-    if let Some(embedding) = &outcome.embedding {
-        reply["embedding"] = serde_json::json!(embedding);
-        reply["indexed"] = serde_json::json!(true);
-    }
-    if let Some(id) = outcome.from_record {
-        reply["from_record"] = serde_json::json!(id);
-    }
-    if let Some(style) = outcome.style {
-        let style = serde_json::to_value(style).map_err(|e| e.to_string())?;
-        reply
-            .as_object_mut()
-            .expect("the reply is an object")
-            .insert("style".to_string(), style);
-    }
-    Ok(json_ok(reply))
 }

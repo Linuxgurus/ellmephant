@@ -226,11 +226,6 @@ pub fn split(
         ..Default::default()
     };
     write::merge_in_tx(&tx, &hub_patch)?;
-    let parent_subject_id: Option<i64> = tx.query_row(
-        "SELECT subject_id FROM memory WHERE key = ?1",
-        params![source],
-        |r| r.get(0),
-    )?;
 
     let mut written_parts: Vec<String> = Vec::new();
     let mut after_chars = hub.chars().count();
@@ -248,7 +243,6 @@ pub fn split(
             asserted_by: acted_by.cloned(),
             origin: source_mem.origin.clone(),
             version_note: Some(format!("split from {source}")),
-            subject_id: parent_subject_id,
             ..Default::default()
         };
         if let Some(stamp) = &source_mem.keep_until {

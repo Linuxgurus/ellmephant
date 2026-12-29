@@ -61,11 +61,9 @@ fn fixture() -> (tempfile::TempDir, Connection, HashEmbedder) {
     (dir, conn, embedder)
 }
 
-const ALL_COLS: [&str; 16] = [
+const ALL_COLS: [&str; 14] = [
     "key",
     "via",
-    "subject_key",
-    "subject_id",
     "title",
     "tags",
     "chars",
@@ -126,7 +124,7 @@ fn assert_matrix(
     for (row, (key, via)) in rows.iter().zip(hits) {
         assert_eq!(row[0], serde_json::json!(key));
         assert_eq!(row[1], serde_json::json!(via));
-        assert!(row[6].as_u64().is_some_and(|chars| chars > 0));
+        assert!(row[4].as_u64().is_some_and(|chars| chars > 0));
     }
     let wire_search = &wire["search"];
     assert_eq!(wire_search["max_distance"], serde_json::json!(max_distance));
@@ -238,16 +236,12 @@ fn semantic_only_filters_the_leg_arrays_before_fusion_and_the_cut() {
             .collect::<Vec<_>>(),
         ["both-row", "semantic-row"]
     );
-    assert!(
-        bundle.lexical.is_none(),
-        "semantic_only skips the lexical leg entirely (no lexical array), not just filters it"
-    );
-    let hits: Vec<&str> = bundle.hits.iter().map(|h| h.key.as_str()).collect();
-    assert!(hits.contains(&"both-row"), "{hits:?}");
-    assert!(hits.contains(&"semantic-row"), "{hits:?}");
-    assert!(
-        !hits.contains(&"lexical-row"),
-        "lexical-only row stays out of the semantic_only hits: {hits:?}"
+    let lexical = bundle.lexical.as_ref().expect("lexical leg ran");
+    assert_eq!(
+        lexical.iter().map(|h| h.key.as_str()).collect::<Vec<_>>(),
+        ["both-row"],
+        "the lexical array descends from the semantic_only-filtered union: {:?}",
+        lexical.iter().map(|h| &h.key).collect::<Vec<_>>()
     );
 }
 

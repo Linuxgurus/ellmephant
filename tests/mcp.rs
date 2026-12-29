@@ -210,10 +210,7 @@ async fn tools_round_trip_over_the_transport() {
     )
     .await;
     let found: serde_json::Value = serde_json::from_str(&text(&found)).expect("search json");
-    assert_eq!(
-        found["cols"],
-        serde_json::json!(["key", "via", "subject_key", "subject_id"])
-    );
+    assert_eq!(found["cols"], serde_json::json!(["key", "via"]));
     assert_eq!(found["hits"][0][0], serde_json::json!("infra-logs"));
 
     let named = call(
@@ -225,14 +222,7 @@ async fn tools_round_trip_over_the_transport() {
     let named: serde_json::Value = serde_json::from_str(&text(&named)).expect("search json");
     assert_eq!(
         named["cols"],
-        serde_json::json!([
-            "key",
-            "via",
-            "subject_key",
-            "subject_id",
-            "title",
-            "distance"
-        ])
+        serde_json::json!(["key", "via", "title", "distance"])
     );
     assert_eq!(named["hits"][0][0], serde_json::json!("infra-logs"));
 
@@ -635,10 +625,7 @@ async fn search_filters_round_trip() {
     )
     .await;
     let filtered: serde_json::Value = serde_json::from_str(&text(&filtered)).expect("search json");
-    assert_eq!(
-        filtered["cols"],
-        serde_json::json!(["key", "via", "subject_key", "subject_id"])
-    );
+    assert_eq!(filtered["cols"], serde_json::json!(["key", "via"]));
     assert_eq!(filtered["hits"].as_array().unwrap().len(), 1);
     assert_eq!(filtered["hits"][0][0], serde_json::json!("note-long"));
 
@@ -1594,95 +1581,4 @@ async fn an_unproven_caller_cannot_digest_or_prune_the_record_shelf() {
     }
 
     handle.abort();
-}
-
-#[tokio::test]
-async fn subject_search_lists_subjects_and_upsert_reports_subject_creation() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = MemoryServer::new(session(dir.path())).with_identity("tester");
-    let (server_io, client_io) = tokio::io::duplex(64 * 1024);
-    let handle = tokio::spawn(async move {
-        server
-            .serve(server_io)
-            .await
-            .expect("serve")
-            .waiting()
-            .await
-            .expect("wait");
-    });
-    let client = ().serve(client_io).await.expect("client handshake");
-
-    let created = call(
-        &client,
-        "memory_upsert",
-        serde_json::json!({
-            "key": "jane-face",
-            "title": "Jane face",
-            "body": "face facts",
-            "subject_key": "jane-doe"
-        }),
-    )
-    .await;
-    let created: serde_json::Value = serde_json::from_str(&text(&created)).expect("upsert json");
-    assert_eq!(created["subject_key"], serde_json::json!("jane-doe"));
-    assert_eq!(created["subject_created"], serde_json::json!(true));
-    assert!(created["subject_id"].as_i64().is_some());
-
-    let reused = call(
-        &client,
-        "memory_upsert",
-        serde_json::json!({
-            "key": "jane-health",
-            "title": "Jane health",
-            "body": "health facts",
-            "subject_key": "jane-doe"
-        }),
-    )
-    .await;
-    let reused: serde_json::Value = serde_json::from_str(&text(&reused)).expect("upsert json");
-    assert_eq!(reused["subject_created"], serde_json::json!(false));
-    assert_eq!(reused["subject_id"], created["subject_id"]);
-
-    let plain = call(
-        &client,
-        "memory_upsert",
-        serde_json::json!({ "key": "plain", "title": "Plain", "body": "no subject" }),
-    )
-    .await;
-    let plain: serde_json::Value = serde_json::from_str(&text(&plain)).expect("upsert json");
-    assert!(plain["subject_id"].is_null());
-    assert_eq!(plain["subject_created"], serde_json::json!(false));
-
-    let found = call(
-        &client,
-        "subject_search",
-        serde_json::json!({ "query": "jane" }),
-    )
-    .await;
-    assert!(!found.is_error.unwrap_or(false), "{}", text(&found));
-    let found: serde_json::Value = serde_json::from_str(&text(&found)).expect("subjects json");
-    assert_eq!(found["count"], serde_json::json!(1));
-    assert_eq!(found["subjects"][0]["key"], serde_json::json!("jane-doe"));
-    assert_eq!(found["subjects"][0]["memory_count"], serde_json::json!(2));
-    assert_eq!(found["subjects"][0]["id"], created["subject_id"]);
-
-    let prefix = call(
-        &client,
-        "subject_search",
-        serde_json::json!({ "prefix": "jane-d", "limit": 1 }),
-    )
-    .await;
-    let prefix: serde_json::Value = serde_json::from_str(&text(&prefix)).expect("subjects json");
-    assert_eq!(prefix["count"], serde_json::json!(1));
-    let none = call(
-        &client,
-        "subject_search",
-        serde_json::json!({ "query": "nobody" }),
-    )
-    .await;
-    let none: serde_json::Value = serde_json::from_str(&text(&none)).expect("subjects json");
-    assert_eq!(none["count"], serde_json::json!(0));
-
-    client.cancel().await.expect("cancel");
-    handle.await.expect("join");
 }

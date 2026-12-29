@@ -494,8 +494,8 @@ pub fn report(conn: &Connection, days: i64, sample_limit: usize) -> Result<Repor
         }
     }
     let attempts = refusal_count + accepted_count;
-    let rate = (attempts > 0).then(|| refusal_count as f64 / attempts as f64);
-    let over_cap_rate = (attempts > 0).then(|| over_cap_count as f64 / attempts as f64);
+    let rate = (attempts > 0).then_some(refusal_count as f64 / attempts as f64);
+    let over_cap_rate = (attempts > 0).then_some(over_cap_count as f64 / attempts as f64);
 
     let latency_rows: Vec<Option<i64>> = {
         let mut stmt = conn.prepare(

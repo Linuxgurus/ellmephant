@@ -394,7 +394,7 @@ fn rates(measures: &Measures, s: &stats::Stats) -> Rates {
         woven_inbound: percent(measures.woven_inbound, s.memories),
         woven_outbound: percent(measures.woven_outbound, s.memories),
         cold30: percent(measures.cold30_count, measures.cold30_population),
-        edges_per_row: (s.memories > 0).then(|| s.edges as f64 / s.memories as f64),
+        edges_per_row: (s.memories > 0).then_some(s.edges as f64 / s.memories as f64),
     }
 }
 

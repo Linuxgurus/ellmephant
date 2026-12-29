@@ -172,7 +172,7 @@ pub(crate) fn log_search(
         tracing::info!(
             short_term_id = item.id,
             pen = %item.pen,
-            subject_key = %item.subject_key,
+            about = %item.about,
             "  provisional"
         );
     }

@@ -297,8 +297,6 @@ fn key_is_an_address_not_a_field() {
             version_note: None,
             expected_version: None,
             force: false,
-            subject_key: None,
-            subject_id: None,
         },
     )
     .expect("merge everything");

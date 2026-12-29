@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -12,70 +12,10 @@ use crate::store::{clock, config};
 
 use super::{CLAIM_HOLD_SECS, COLUMNS, Item, age_of, recover_stale, row_to_item, sweep_expired};
 
-pub const DEFAULT_GROUP_LIMIT: usize = 40;
+pub const DEFAULT_GROUP_LIMIT: usize = 8;
 pub const MAX_GROUP_LIMIT: usize = 50;
 pub const DEFAULT_HOLD_SECS: i64 = 3600;
 pub const HOLD_CONFIG_KEY: &str = "short_term_hold_secs";
-pub const DEFAULT_GROUP_MAX_DISTANCE: f32 = 0.52;
-pub const MAX_DISTANCE_CONFIG_KEY: &str = "short_term_group_max_distance";
-pub const DEFAULT_BUCKET_CAP: usize = 40;
-pub const BUCKET_CAP_CONFIG_KEY: &str = "short_term_group_bucket_cap";
-
-/// One normaliser for the queue's subject_key partition (lowercase, non-[a-z0-9] runs -> '-', trim).
-fn normalise_subject_key(raw: &str) -> String {
-    let mut out = String::new();
-    let mut dash = false;
-    for ch in raw.trim().to_lowercase().chars() {
-        if ch.is_ascii_lowercase() || ch.is_ascii_digit() {
-            out.push(ch);
-            dash = false;
-        } else if !dash {
-            out.push('-');
-            dash = true;
-        }
-    }
-    out.trim_matches('-').to_string()
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Partition {
-    Subject(i64),
-    Key(String),
-}
-
-fn partition_of(item: &Item) -> Partition {
-    match item.subject_id {
-        Some(id) => Partition::Subject(id),
-        None => Partition::Key(normalise_subject_key(&item.subject_key)),
-    }
-}
-
-fn group_max_distance(conn: &Connection, requested: Option<f32>) -> Result<f32> {
-    // The short-term grouping config item wins when present (seeded 0.52 by 0081);
-    // fall back to the caller's session default, then the built-in default.
-    let Some(item) = config::get(conn, MAX_DISTANCE_CONFIG_KEY)? else {
-        return Ok(requested.unwrap_or(DEFAULT_GROUP_MAX_DISTANCE));
-    };
-    item.value.trim().parse::<f32>().map_err(|_| {
-        Error::Invalid(format!(
-            "config `{MAX_DISTANCE_CONFIG_KEY}` must be a number, got `{}`",
-            item.value
-        ))
-    })
-}
-
-fn bucket_cap(conn: &Connection) -> Result<usize> {
-    let Some(item) = config::get(conn, BUCKET_CAP_CONFIG_KEY)? else {
-        return Ok(DEFAULT_BUCKET_CAP);
-    };
-    let cap = item.value.trim().parse::<usize>().map_err(|_| {
-        Error::Invalid(format!(
-            "config `{BUCKET_CAP_CONFIG_KEY}` must be a positive integer, got `{}`",
-            item.value
-        ))
-    })?;
-    Ok(cap.clamp(1, MAX_GROUP_LIMIT))
-}
 
 /// sqlite-vec 0.1.9 caps `k` on vec0 KNN queries at `SQLITE_VEC_VEC0_K_MAX`.
 /// Larger searches iterate over candidate id sets in batches of this size.
@@ -165,9 +105,7 @@ fn semantic_knn(conn: &Connection, query: &[f32], total: usize) -> Result<Vec<(i
 pub struct GroupItem {
     pub id: i64,
     pub information: String,
-    pub subject_key: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub subject_id: Option<i64>,
+    pub about: String,
     pub facts: Vec<String>,
     pub tags: Vec<String>,
     pub affects: Vec<String>,
@@ -178,6 +116,8 @@ pub struct GroupItem {
     pub via: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub distance: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub score: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -188,6 +128,7 @@ pub struct GroupPull {
     pub stale_claims: i64,
     /// Read-only wake signal: expired pending/grouped items that a pull would sweep to discard.
     pub expired: i64,
+    pub lexical_error: Option<String>,
     pub semantic_error: Option<String>,
 }
 
@@ -283,9 +224,10 @@ fn select_group(
     embedder: Option<&dyn Embedder>,
     embedder_error: Option<&str>,
     caller: Option<&Pen>,
-    _limit: usize,
+    limit: usize,
     max_distance: Option<f32>,
 ) -> Result<GroupPull> {
+    let limit = limit.clamp(1, MAX_GROUP_LIMIT);
     let tx = rusqlite::Transaction::new_unchecked(
         conn,
         if caller.is_some() {
@@ -309,7 +251,7 @@ fn select_group(
     let cutoff: String = tx.query_row("SELECT datetime(?1, ?2)", params![now, offset], |r| {
         r.get(0)
     })?;
-    let pending: Vec<Item> = {
+    let candidates: Vec<Item> = {
         let mut stmt = tx.prepare(&format!(
             "SELECT {COLUMNS} FROM short_term
               WHERE status = 'pending'
@@ -317,116 +259,165 @@ fn select_group(
                 AND claimed_at IS NULL
                 AND claimed_by IS NULL
                 AND (expiration IS NULL OR expiration > ?1)
+                AND created <= ?2
               ORDER BY id ASC"
         ))?;
-        let rows = stmt.query_map(params![now], row_to_item)?;
+        let rows = stmt.query_map(params![now, cutoff], row_to_item)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    let Some(seed) = pending
-        .iter()
-        .find(|item| item.created.as_str() <= cutoff.as_str())
-        .cloned()
-    else {
+    let Some(seed) = candidates.into_iter().next() else {
         tx.commit()?;
         return Ok(GroupPull {
             group_id: None,
             items: Vec::new(),
             stale_claims,
             expired,
+            lexical_error: None,
             semantic_error: None,
         });
     };
-    let seed_partition = partition_of(&seed);
-    let gap = group_max_distance(&tx, max_distance)?;
-    let cap = bucket_cap(&tx)?;
-
-    // Whole same-partition bucket: subject_id when set, else normalised subject_key.
-    let mut bucket: Vec<Item> = pending
+    let eligible_rows: Vec<Item> = {
+        let mut stmt = tx.prepare(&format!(
+            "SELECT {COLUMNS} FROM short_term
+              WHERE status = 'pending'
+                AND kind = 'remember'
+                AND claimed_at IS NULL
+                AND claimed_by IS NULL
+                AND (expiration IS NULL OR expiration > ?1)
+                AND id <> ?2
+              ORDER BY id ASC"
+        ))?;
+        let rows = stmt.query_map(params![now, seed.id], row_to_item)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let eligible: HashMap<i64, Item> = eligible_rows
         .into_iter()
-        .filter(|item| partition_of(item) == seed_partition)
+        .map(|item| (item.id, item))
         .collect();
-
+    let mut lexical_error = None;
+    let mut lex_hits: HashMap<i64, f64> = HashMap::new();
+    if let Some(expr) = index::fts::match_expr(&seed.information) {
+        let result = (|| -> Result<Vec<(i64, f64)>> {
+            let mut stmt = tx.prepare(
+                "SELECT rowid, bm25(short_term_fts) FROM short_term_fts
+                  WHERE short_term_fts MATCH ?1 ORDER BY rank",
+            )?;
+            let rows = stmt.query_map(params![expr], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })();
+        match result {
+            Ok(rows) => {
+                for (id, score) in rows {
+                    if eligible.contains_key(&id) {
+                        lex_hits.insert(id, score);
+                    }
+                }
+            }
+            Err(err) => lexical_error = Some(err.to_string()),
+        }
+    }
     let mut semantic_error = None;
     let mut sem_hits: HashMap<i64, f32> = HashMap::new();
-    {
-        let table_exists: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'short_term_vec')",
-            [],
-            |r| Ok(r.get::<_, i64>(0)? != 0),
-        )?;
-        let mut sem_reasons = Vec::new();
-        if !table_exists {
-            sem_reasons.push("short_term_vec table is absent".to_string());
+    let table_exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'short_term_vec')",
+        [],
+        |r| Ok(r.get::<_, i64>(0)? != 0),
+    )?;
+    let mut sem_reasons = Vec::new();
+    if !table_exists {
+        sem_reasons.push("short_term_vec table is absent".to_string());
+    }
+    if embedder.is_none() {
+        match embedder_error {
+            Some(err) => sem_reasons.push(format!("embedder is unavailable: {err}")),
+            None => sem_reasons.push("embedder is unavailable".to_string()),
         }
-        if embedder.is_none() {
-            match embedder_error {
-                Some(err) => sem_reasons.push(format!("embedder is unavailable: {err}")),
-                None => sem_reasons.push("embedder is unavailable".to_string()),
+    }
+    if !sem_reasons.is_empty() {
+        semantic_error = Some(format!(
+            "semantic leg unavailable: {}",
+            sem_reasons.join("; ")
+        ));
+    } else if let Some(embedder) = embedder {
+        let vector = (|| -> Result<Vec<f32>> {
+            let stored: Option<Vec<u8>> = tx
+                .query_row(
+                    "SELECT embedding FROM short_term_vec WHERE vector_id = ?1",
+                    params![seed.id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match stored {
+                Some(blob) => Ok(index::vec::from_blob(&blob)),
+                None => embedder.embed_query(&seed.information),
             }
-        }
-        if !sem_reasons.is_empty() {
-            semantic_error = Some(format!(
-                "semantic leg unavailable: {}",
-                sem_reasons.join("; ")
-            ));
-        } else if let Some(embedder) = embedder {
-            let vector = (|| -> Result<Vec<f32>> {
-                let stored: Option<Vec<u8>> = tx
-                    .query_row(
-                        "SELECT embedding FROM short_term_vec WHERE vector_id = ?1",
-                        params![seed.id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                match stored {
-                    Some(blob) => Ok(index::vec::from_blob(&blob)),
-                    None => embedder.embed_query(&seed.information),
-                }
-            })();
-            match vector {
-                Err(err) => semantic_error = Some(format!("semantic leg failed: {err}")),
-                Ok(vector) => {
-                    let result = (|| -> Result<Vec<(i64, f32)>> {
-                        let total: i64 =
-                            tx.query_row("SELECT count(*) FROM short_term_vec", [], |r| r.get(0))?;
-                        let total = usize::try_from(total)
-                            .map_err(|_| Error::Config("short_term_vec count overflow".into()))?;
-                        semantic_knn(&tx, &vector, total)
-                    })();
-                    match result {
-                        Ok(rows) => {
-                            let ids: HashSet<i64> = bucket.iter().map(|item| item.id).collect();
-                            for (id, distance) in rows {
-                                if ids.contains(&id) && distance <= gap {
-                                    sem_hits.insert(id, distance);
-                                }
+        })();
+        match vector {
+            Err(err) => semantic_error = Some(format!("semantic leg failed: {err}")),
+            Ok(vector) => {
+                let result = (|| -> Result<Vec<(i64, f32)>> {
+                    let total: i64 =
+                        tx.query_row("SELECT count(*) FROM short_term_vec", [], |r| r.get(0))?;
+                    let total = usize::try_from(total)
+                        .map_err(|_| Error::Config("short_term_vec count overflow".into()))?;
+                    semantic_knn(&tx, &vector, total)
+                })();
+                match result {
+                    Ok(rows) => {
+                        for (id, distance) in rows {
+                            if eligible.contains_key(&id)
+                                && max_distance.is_none_or(|max| distance <= max)
+                            {
+                                sem_hits.insert(id, distance);
                             }
                         }
-                        Err(err) => semantic_error = Some(format!("semantic leg failed: {err}")),
                     }
+                    Err(err) => semantic_error = Some(format!("semantic leg failed: {err}")),
                 }
             }
         }
     }
-
-    // Seed first, then semantic seed-anchored order within the bucket (within gap by distance,
-    // beyond/without a vector by id), capped by the configurable bucket cap.
-    let mut rest: Vec<Item> = bucket.drain(..).filter(|item| item.id != seed.id).collect();
-    rest.sort_by(|a, b| {
-        let da = sem_hits.get(&a.id).copied();
-        let db = sem_hits.get(&b.id).copied();
-        match (da, db) {
-            (Some(x), Some(y)) => x.total_cmp(&y).then_with(|| a.id.cmp(&b.id)),
+    let about_key = seed.about.trim().to_lowercase();
+    let mut about_hits: Vec<i64> = if about_key.is_empty() {
+        Vec::new()
+    } else {
+        eligible
+            .values()
+            .filter(|item| item.about.trim().to_lowercase() == about_key)
+            .map(|item| item.id)
+            .collect()
+    };
+    about_hits.sort_unstable();
+    let mut ids = BTreeSet::new();
+    ids.extend(about_hits.iter().copied());
+    ids.extend(lex_hits.keys().copied());
+    ids.extend(sem_hits.keys().copied());
+    let mut ranked: Vec<i64> = ids.into_iter().collect();
+    ranked.sort_by(|a, b| {
+        let a_about = about_hits.binary_search(a).is_ok();
+        let b_about = about_hits.binary_search(b).is_ok();
+        if a_about != b_about {
+            return if a_about {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            };
+        }
+        match (sem_hits.get(a), sem_hits.get(b)) {
+            (Some(da), Some(db)) => da.total_cmp(db).then_with(|| a.cmp(b)),
             (Some(_), None) => Ordering::Less,
             (None, Some(_)) => Ordering::Greater,
-            (None, None) => a.id.cmp(&b.id),
+            (None, None) => {
+                let sa = lex_hits.get(a).copied().unwrap_or(f64::INFINITY);
+                let sb = lex_hits.get(b).copied().unwrap_or(f64::INFINITY);
+                sa.total_cmp(&sb).then_with(|| a.cmp(b))
+            }
         }
     });
     let mut items = vec![GroupItem {
         id: seed.id,
         information: seed.information.clone(),
-        subject_key: seed.subject_key.clone(),
-        subject_id: seed.subject_id,
+        about: seed.about.clone(),
         facts: seed.facts.clone(),
         tags: seed.tags.clone(),
         affects: seed.affects.clone(),
@@ -435,21 +426,38 @@ fn select_group(
         expiration: seed.expiration.clone(),
         via: None,
         distance: None,
+        score: None,
     }];
-    for item in rest.into_iter().take(cap.saturating_sub(1)) {
+    for id in ranked.into_iter().take(limit) {
+        let Some(item) = eligible.get(&id) else {
+            continue;
+        };
+        let has_about = about_hits.binary_search(&id).is_ok();
+        let has_lex = lex_hits.contains_key(&id);
+        let has_sem = sem_hits.contains_key(&id);
+        let via = match (has_about, has_lex, has_sem) {
+            (true, true, true) => "about+both",
+            (true, true, false) => "about+lexical",
+            (true, false, true) => "about+semantic",
+            (true, false, false) => "about",
+            (false, true, true) => "both",
+            (false, true, false) => "lexical",
+            (false, false, true) => "semantic",
+            (false, false, false) => continue,
+        };
         items.push(GroupItem {
             id: item.id,
-            information: item.information,
-            subject_key: item.subject_key,
-            subject_id: item.subject_id,
-            facts: item.facts,
-            tags: item.tags,
-            affects: item.affects,
-            pen: item.pen,
-            created: item.created,
-            expiration: item.expiration,
-            via: Some("same-subject".to_string()),
-            distance: sem_hits.get(&item.id).copied(),
+            information: item.information.clone(),
+            about: item.about.clone(),
+            facts: item.facts.clone(),
+            tags: item.tags.clone(),
+            affects: item.affects.clone(),
+            pen: item.pen.clone(),
+            created: item.created.clone(),
+            expiration: item.expiration.clone(),
+            via: Some(via.to_string()),
+            distance: sem_hits.get(&id).copied(),
+            score: lex_hits.get(&id).copied(),
         });
     }
     let group_id = if let Some(caller) = caller {
@@ -478,6 +486,7 @@ fn select_group(
         items,
         stale_claims,
         expired,
+        lexical_error,
         semantic_error,
     })
 }

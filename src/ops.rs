@@ -8,53 +8,18 @@ pub struct Upsert {
     pub credit: Option<Pen>,
 }
 
-pub struct Filing {
-    pub patch: Patch,
-    pub credit: Option<Pen>,
-    pub request: crate::store::subject::filing::Request,
-}
-
 pub fn memory_upsert(session: &Session, caller: &Pen, cmd: Upsert) -> Result<MergeOutcome> {
     let mut patch = cmd.patch;
-    let credited = cmd.credit.filter(|credit| credit != caller);
     patch.key = patch.key.map(|key| crate::names::Key::slug(key.as_str()));
+
+    let credited = cmd.credit.filter(|credit| credit != caller);
     patch.asserted_by = Some(credited.clone().unwrap_or_else(|| caller.clone()));
     patch.acted_by = Some(caller.clone());
+
     if let Some(credit) = &credited {
         session.may_act_as(caller, credit)?;
     }
     session.memory_merge(&patch)
-}
-
-pub fn subject_filing(session: &Session, caller: &Pen, cmd: Filing) -> Result<MergeOutcome> {
-    let mut patch = cmd.patch;
-    patch.key = patch.key.map(|key| crate::names::Key::slug(key.as_str()));
-    let credited = cmd.credit.filter(|credit| credit != caller);
-    patch.asserted_by = Some(credited.clone().unwrap_or_else(|| caller.clone()));
-    patch.acted_by = Some(caller.clone());
-    if let Some(credit) = &credited {
-        session.may_act_as(caller, credit)?;
-    }
-    session.file_memory(&patch, &cmd.request, Some(caller))
-}
-
-pub fn subject_merge(
-    session: &Session,
-    caller: &Pen,
-    from: &[String],
-    into: &str,
-) -> Result<crate::store::subject::admin::MergeOutcome> {
-    session.subject_merge(caller, from, into)
-}
-
-pub fn subject_split(
-    session: &Session,
-    caller: &Pen,
-    key: &str,
-    new_key: &str,
-    keys: &[Key],
-) -> Result<crate::store::subject::admin::SplitOutcome> {
-    session.subject_split(caller, key, new_key, keys)
 }
 
 pub fn memory_delete(session: &Session, caller: &Pen, key: &Key) -> Result<Option<i64>> {

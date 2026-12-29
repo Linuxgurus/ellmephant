@@ -38,168 +38,14 @@ pub async fn upsert(
     }
 }
 
-fn parse_patch(headers: &HeaderMap, bytes: &[u8]) -> Result<super::ParsedPatch, String> {
+fn parse_patch(
+    headers: &HeaderMap,
+    bytes: &[u8],
+) -> Result<(store::Patch, Option<String>), String> {
     if is_json_content(headers) {
         memory_patch_json(bytes)
     } else {
         memory_patch_text(&String::from_utf8_lossy(bytes))
-    }
-}
-
-pub async fn subject_filing(
-    State(state): State<HttpState>,
-    server: Server,
-    caller: crate::identity::Caller,
-    RawQuery(raw): RawQuery,
-    headers: HeaderMap,
-    body: Body,
-) -> ApiResult<Response> {
-    let params = Params::parse(raw.as_deref());
-    let json = params.json();
-    let wait = matches!(params.get("wait"), Some("true") | Some("1"));
-    let scope = authorize(&state, &headers, json)?;
-    let bytes = body_bytes(body).await.map_err(|e| ApiError::bad(json, e))?;
-    let p: crate::mcp::SubjectFilingParams = serde_json::from_slice(&bytes)
-        .map_err(|e| ApiError::bad(json, format!("bad JSON: {e}")))?;
-    let parts = p.into_parts();
-    let caller = caller
-        .pen()
-        .map_err(|r| refusal_response(json, r, StatusCode::UNAUTHORIZED))?
-        .clone();
-    let credit = parts
-        .credit
-        .as_deref()
-        .map(crate::names::Pen::new)
-        .transpose()
-        .map_err(|e| ApiError::bad(json, e))?;
-    let cmd = crate::ops::Filing {
-        patch: parts.patch,
-        credit,
-        request: parts.request,
-    };
-    match server
-        .with_store("subject_filing", move |s| {
-            crate::ops::subject_filing(s, &caller, cmd)
-        })
-        .await
-    {
-        Ok(out) => match out.conflict {
-            Some(current) => conflict_response(json, scope, out.key.to_string(), current),
-            None => stored_response(server, json, scope, wait, out).await,
-        },
-        Err(e) => Err(ApiError::store(json, e)),
-    }
-}
-
-pub async fn subject_merge(
-    State(state): State<HttpState>,
-    server: Server,
-    caller: crate::identity::Caller,
-    RawQuery(raw): RawQuery,
-    headers: HeaderMap,
-    body: Body,
-) -> ApiResult<Response> {
-    let params = Params::parse(raw.as_deref());
-    let json = params.json();
-    let scope = authorize(&state, &headers, json)?;
-    let bytes = body_bytes(body).await.map_err(|e| ApiError::bad(json, e))?;
-    let p: crate::mcp::SubjectMergeParams = serde_json::from_slice(&bytes)
-        .map_err(|e| ApiError::bad(json, format!("bad JSON: {e}")))?;
-    let caller = caller
-        .pen()
-        .map_err(|r| refusal_response(json, r, StatusCode::UNAUTHORIZED))?
-        .clone();
-    let from = p.from.into_vec();
-    let into = p.into;
-    match server
-        .with_store("subject_merge", move |s| {
-            crate::ops::subject_merge(s, &caller, &from, &into)
-        })
-        .await
-    {
-        Ok(out) => {
-            tracing::info!(
-                area = scope.area,
-                into = %out.into,
-                subjects = out.subjects_removed,
-                memories = out.memories_moved,
-                "subjects merged over http"
-            );
-            present(
-                StatusCode::OK,
-                json,
-                &report(
-                    out,
-                    |out| serde_json::to_string(out).unwrap_or_default(),
-                    |out| {
-                        format!(
-                            "merged {} subject(s) into {} ({} memories moved)",
-                            out.subjects_removed, out.into, out.memories_moved
-                        )
-                    },
-                ),
-            )
-        }
-        Err(e) => Err(ApiError::store(json, e)),
-    }
-}
-
-pub async fn subject_split(
-    State(state): State<HttpState>,
-    server: Server,
-    caller: crate::identity::Caller,
-    RawQuery(raw): RawQuery,
-    headers: HeaderMap,
-    body: Body,
-) -> ApiResult<Response> {
-    let params = Params::parse(raw.as_deref());
-    let json = params.json();
-    let scope = authorize(&state, &headers, json)?;
-    let bytes = body_bytes(body).await.map_err(|e| ApiError::bad(json, e))?;
-    let p: crate::mcp::SubjectSplitParams = serde_json::from_slice(&bytes)
-        .map_err(|e| ApiError::bad(json, format!("bad JSON: {e}")))?;
-    let caller = caller
-        .pen()
-        .map_err(|r| refusal_response(json, r, StatusCode::UNAUTHORIZED))?
-        .clone();
-    let keys = p
-        .keys
-        .into_vec()
-        .into_iter()
-        .map(|k| crate::names::Key::new(&k).map_err(|e| ApiError::bad(json, e.to_string())))
-        .collect::<Result<Vec<_>, ApiError>>()?;
-    let key = p.key;
-    let new_key = p.new_key;
-    match server
-        .with_store("subject_split", move |s| {
-            crate::ops::subject_split(s, &caller, &key, &new_key, &keys)
-        })
-        .await
-    {
-        Ok(out) => {
-            tracing::info!(
-                area = scope.area,
-                key = %out.from,
-                new_key = %out.new_key,
-                memories = out.memories_moved,
-                "subject split over http"
-            );
-            present(
-                StatusCode::OK,
-                json,
-                &report(
-                    out,
-                    |out| serde_json::to_string(out).unwrap_or_default(),
-                    |out| {
-                        format!(
-                            "split {} -> {} ({} memories moved, {} remaining)",
-                            out.from, out.new_key, out.memories_moved, out.memories_remaining
-                        )
-                    },
-                ),
-            )
-        }
-        Err(e) => Err(ApiError::store(json, e)),
     }
 }
 
@@ -241,22 +87,12 @@ async fn stored_response(
         "queued": out.queued,
         "body_chars": out.body_chars,
         "links": out.links,
-        "subject_id": out.subject_id,
-        "subject_key": out.subject_key,
-        "subject_created": out.subject_created,
     });
-    if let Some(matched) = &out.subject_match {
-        result["subject_match"] = serde_json::to_value(matched).unwrap_or_default();
-    }
     if let Some(id) = out.from_record {
         result["from_record"] = serde_json::json!(id);
     }
     let mut indexed: Option<bool> = None;
-    if let Some(embedding) = &out.embedding {
-        result["embedding"] = serde_json::json!(embedding);
-        result["indexed"] = serde_json::json!(true);
-        indexed = Some(true);
-    } else if wait {
+    if wait {
         indexed = Some(match server.encode_now(&out.key).await {
             Ok(indexed) => indexed,
             Err(err) => {

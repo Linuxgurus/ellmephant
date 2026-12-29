@@ -43,18 +43,12 @@ pub enum Field {
     InLinks,
     #[schemars(description = "Number of distinct memory targets this row links to.")]
     OutLinks,
-    #[schemars(description = "Subject (identity) key — always returned; reuse it in learn().")]
-    SubjectKey,
-    #[schemars(description = "Subject id, or null on a legacy row — always returned.")]
-    SubjectId,
 }
 
 impl Field {
-    pub const ALL: [Field; 16] = [
+    pub const ALL: [Field; 14] = [
         Field::Key,
         Field::Via,
-        Field::SubjectKey,
-        Field::SubjectId,
         Field::Title,
         Field::Tags,
         Field::Chars,
@@ -85,8 +79,6 @@ impl Field {
             Field::Versions => "versions",
             Field::InLinks => "in_links",
             Field::OutLinks => "out_links",
-            Field::SubjectKey => "subject_key",
-            Field::SubjectId => "subject_id",
         }
     }
 
@@ -121,12 +113,7 @@ impl Fields {
         Self(
             Field::ALL
                 .into_iter()
-                .filter(|f| {
-                    matches!(
-                        f,
-                        Field::Key | Field::Via | Field::SubjectKey | Field::SubjectId
-                    ) || wanted.contains(f)
-                })
+                .filter(|f| matches!(f, Field::Key | Field::Via) || wanted.contains(f))
                 .collect(),
         )
     }
@@ -159,8 +146,6 @@ impl Fields {
             Field::Versions => serde_json::json!(h.usage.as_ref().map(|u| u.versions)),
             Field::InLinks => serde_json::json!(h.usage.as_ref().map(|u| u.in_links)),
             Field::OutLinks => serde_json::json!(h.usage.as_ref().map(|u| u.out_links)),
-            Field::SubjectKey => serde_json::json!(h.subject_key),
-            Field::SubjectId => serde_json::json!(h.subject_id),
         }
     }
 }

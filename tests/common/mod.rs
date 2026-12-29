@@ -132,21 +132,3 @@ pub fn scalar(db: &std::path::Path, sql: &str) -> i64 {
         .expect("open read-only");
     conn.query_row(sql, [], |r| r.get(0)).expect("scalar")
 }
-
-/// Undo the 0081 subject schema on a latest-schema fixture before lowering `user_version`
-/// to replay older migrations (tests/db.rs, tests/project_memory_migration.rs).
-pub fn strip_0081(conn: &Connection) {
-    let _ = conn.execute("DROP INDEX IF EXISTS memory_subject", []);
-    let _ = conn.execute("DROP INDEX IF EXISTS short_term_subject", []);
-    let _ = conn.execute("ALTER TABLE memory DROP COLUMN subject_id", []);
-    let _ = conn.execute("ALTER TABLE short_term DROP COLUMN subject_id", []);
-    let _ = conn.execute(
-        "ALTER TABLE short_term RENAME COLUMN subject_key TO about",
-        [],
-    );
-    let _ = conn.execute("DROP TABLE IF EXISTS subject", []);
-    let _ = conn.execute(
-        "DELETE FROM config WHERE key IN ('short_term_group_max_distance', 'short_term_group_bucket_cap')",
-        [],
-    );
-}

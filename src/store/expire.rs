@@ -24,26 +24,23 @@ pub fn expired_unswept(conn: &Connection) -> Result<i64> {
 
 /// Purge every expired row. Returns how many went — the only trace kept.
 pub fn sweep(conn: &Connection) -> Result<usize> {
-    let rows: Vec<(i64, String, Option<i64>)> = {
+    let rows: Vec<(i64, String)> = {
         let mut stmt = conn.prepare(
-            "SELECT id, key, subject_id FROM memory
+            "SELECT id, key FROM memory
               WHERE keep_until IS NOT NULL AND keep_until <= datetime('now')
               ORDER BY id",
         )?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
 
     let mut removed = 0;
-    for (id, key, subject_id) in rows {
+    for (id, key) in rows {
         let tx = conn.unchecked_transaction()?;
         crate::store::version::erase(&tx, Kind::Memory, &key)?;
         tx.execute("DELETE FROM memory WHERE id = ?1", params![id])?;
         crate::index::vec::purge(&tx, id)?;
         crate::store::encode::forget(&tx, &Kind::Memory.keyslug(&key))?;
-        if let Some(subject_id) = subject_id {
-            crate::store::subject::refresh_embedding(&tx, subject_id)?;
-        }
         tx.commit()?;
         removed += 1;
     }

@@ -184,71 +184,8 @@ impl MemoryServer {
     }
 
     #[tool(
-        name = "subject_search",
-        description = SUBJECT_SEARCH_DESCRIPTION,
-        annotations(
-            title = "Search subjects",
-            read_only_hint = true,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        )
-    )]
-    async fn subject_search(
-        &self,
-        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
-        Parameters(p): Parameters<SubjectSearchParams>,
-    ) -> std::result::Result<String, String> {
-        let query = p.query;
-        let prefix = p.prefix;
-        let limit = p
-            .limit
-            .unwrap_or(crate::store::subject::SEARCH_DEFAULT_LIMIT)
-            .clamp(1, crate::store::subject::SEARCH_MAX_LIMIT);
-        let rows = self
-            .with_read("subject_search", move |s| {
-                s.subject_search(query.as_deref(), prefix.as_deref(), limit)
-            })
-            .await?;
-        let count = rows.len();
-        tracing::info!(
-            tool = "subject_search",
-            subjects = count,
-            "subjects searched"
-        );
-        Ok(json_ok(serde_json::json!({
-            "subjects": rows,
-            "count": count,
-        })))
-    }
-
-    #[tool(
-        name = "subject_match",
-        description = SUBJECT_MATCH_DESCRIPTION,
-        annotations(
-            title = "Match subjects by centroid embedding",
-            read_only_hint = true,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        )
-    )]
-    async fn subject_match(
-        &self,
-        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
-        Parameters(p): Parameters<SubjectMatchParams>,
-    ) -> std::result::Result<String, String> {
-        let req = p.into_request();
-        let matched = self
-            .with_read("subject_match", move |s| s.subject_match(req))
-            .await
-            .map_err(|e| e.to_string())?;
-        serde_json::to_string(&matched).map_err(|e| e.to_string())
-    }
-
-    #[tool(
         name = "memory_get",
-        description = "Pull one memory whole by `key` — the only read that returns a body. Returns `subject_key` and `subject_id` beside `key`: reuse the `subject_key` from the hit you just read in `learn()` (legacy row: subject_id null, subject_key = memory key); if new, a short slug like jane-doe. Pass one key or an array (`key` or `keys`) to read several in request order. Set `audit: true` to return the body without counting a `visit` (default false): hygiene must not make a memory look used. If it shaped your task, `memory_upvote` it. ★ A MISS IS A CLAIM ABOUT THIS STORE, NOT ABOUT THE KEY, and the reply says which: it names the store, how many rows it holds, the schema version, and whether the writer connection agrees it is absent — and if versions exist for the key it says so, so `no such memory` never means `it was never written`. Do not re-write a memory a miss says is absent until you have read that sentence and the one in `memory_history`.",
+        description = "Pull one memory whole by `key` — the only read that returns a body. Pass one key or an array (`key` or `keys`) to read several in request order. Set `audit: true` to return the body without counting a `visit` (default false): hygiene must not make a memory look used. If it shaped your task, `memory_upvote` it. ★ A MISS IS A CLAIM ABOUT THIS STORE, NOT ABOUT THE KEY, and the reply says which: it names the store, how many rows it holds, the schema version, and whether the writer connection agrees it is absent — and if versions exist for the key it says so, so `no such memory` never means `it was never written`. Do not re-write a memory a miss says is absent until you have read that sentence and the one in `memory_history`.",
         annotations(
             title = "Get memory",
             read_only_hint = true,
@@ -716,7 +653,6 @@ fn query_from(p: SearchParams, k: usize, max_distance: Option<f32>, wants_usage:
         updated_before: p.updated_before,
         key: p.key,
         key_prefix: p.key_prefix.unwrap_or(false),
-        subject_key: p.subject_key,
         orphans: p.orphans.unwrap_or(false),
         untagged: p.untagged.unwrap_or(false),
         never_voted: p.never_voted.unwrap_or(false),

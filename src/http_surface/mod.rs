@@ -237,17 +237,12 @@ fn memory_patch_text(text: &str) -> Result<(store::Patch, Option<String>), Strin
             version_note: fm.version_note,
             expected_version: None,
             force: fm.force.unwrap_or(false),
-            subject_key: None,
-            subject_id: None,
         },
         None,
     ))
 }
 
-type ParsedPatch = (store::Patch, Option<String>);
-
 #[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 struct MemoryJson {
     key: Option<String>,
     title: Option<String>,
@@ -263,12 +258,9 @@ struct MemoryJson {
     from_record: Option<i64>,
     expected_version: Option<i64>,
     force: Option<bool>,
-    subject_key: Option<String>,
-    #[serde(default)]
-    subject_id: Option<i64>,
 }
 
-fn memory_patch_json(bytes: &[u8]) -> Result<ParsedPatch, String> {
+fn memory_patch_json(bytes: &[u8]) -> Result<(store::Patch, Option<String>), String> {
     let m: MemoryJson = serde_json::from_slice(bytes).map_err(|e| format!("bad JSON: {e}"))?;
     let as_pen = m.as_pen;
     Ok((
@@ -286,8 +278,6 @@ fn memory_patch_json(bytes: &[u8]) -> Result<ParsedPatch, String> {
             version_note: m.version_note,
             expected_version: m.expected_version,
             force: m.force.unwrap_or(false),
-            subject_key: m.subject_key,
-            subject_id: m.subject_id,
         },
         as_pen,
     ))
@@ -399,7 +389,6 @@ fn search_params(p: &Params) -> Result<SearchParams, String> {
         updated_after: p.maybe("updated_after").map(ToString::to_string),
         updated_before: p.maybe("updated_before").map(ToString::to_string),
         key: p.maybe("key").map(ToString::to_string),
-        subject_key: p.maybe("subject_key").map(ToString::to_string),
         key_prefix: p
             .maybe("key_prefix")
             .map(|v| bool_param(v, "key_prefix"))

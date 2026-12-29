@@ -418,6 +418,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0083_subject_match_enabled.sql"),
         "subject match kill switch config seed: OFF by default (#511)",
     ),
+    (
+        84,
+        include_str!("../../migrations/0084_drop_subjects.sql"),
+        "drop subject identity: subject table, subject_id columns, subject config seeds, restore short_term.about",
+    ),
 ];
 
 pub const COMMONS_REPORT: &str = "migration.0065.commons_state";

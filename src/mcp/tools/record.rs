@@ -67,12 +67,12 @@ impl MemoryServer {
         Parameters(p): Parameters<LearnParams>,
     ) -> std::result::Result<String, String> {
         let pen = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        let ids = self
+        let id = self
             .with_store("learn", move |s| {
                 let tags = p.tags.unwrap_or_default();
                 let affects = p.affects.unwrap_or_default();
                 s.learn(
-                    &p.subject_key,
+                    &p.about,
                     &p.facts,
                     &tags,
                     &affects,
@@ -83,7 +83,7 @@ impl MemoryServer {
             .await
             .map_err(|e| e.to_string())?;
         Ok(json_ok(serde_json::json!({
-            "ids": ids,
+            "id": id,
             "status": "pending",
         })))
     }

@@ -102,31 +102,6 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
-        path: "/subjects",
-        tool: "subject_search",
-    },
-    Route {
-        method: "GET",
-        path: "/subjects/match",
-        tool: "subject_match",
-    },
-    Route {
-        method: "POST",
-        path: "/subjects/filing",
-        tool: "subject_filing",
-    },
-    Route {
-        method: "POST",
-        path: "/subjects/merge",
-        tool: "subject_merge",
-    },
-    Route {
-        method: "POST",
-        path: "/subjects/split",
-        tool: "subject_split",
-    },
-    Route {
-        method: "GET",
         path: "/reminisce",
         tool: "reminisce",
     },

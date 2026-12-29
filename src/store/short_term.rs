@@ -1,6 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -8,6 +8,7 @@ use crate::index;
 use crate::names::Pen;
 use crate::store::clock;
 
+pub const MAX_ABOUT_CHARS: usize = 200;
 pub const MAX_INFORMATION_CHARS: usize = 250;
 pub const MAX_FACTS: usize = 20;
 pub const MAX_AFFECTS: usize = 16;
@@ -15,20 +16,14 @@ pub const MAX_TAGS: usize = 8;
 pub const MAX_TAG_CHARS: usize = 64;
 pub const OVER_CAP_REFUSAL: &str = "too long: learn takes facts up to 250 characters each — split the long fact and send the facts one at a time";
 
-pub(crate) fn normalise_subject_key(raw: &str) -> String {
-    let mut out = String::new();
-    let mut dash = false;
-    for ch in raw.trim().to_lowercase().chars() {
-        if ch.is_ascii_lowercase() || ch.is_ascii_digit() {
-            out.push(ch);
-            dash = false;
-        } else if !dash {
-            out.push('-');
-            dash = true;
-        }
-    }
-    out.trim_matches('-').to_string()
-}
+pub const DEFAULT_REPORT_DAYS: i64 = 7;
+pub const MAX_REPORT_DAYS: i64 = 365;
+pub const DEFAULT_SAMPLE_LIMIT: usize = 10;
+pub const MAX_SAMPLE_LIMIT: usize = 100;
+
+const SIZE_BUCKETS: &[&str] = &[
+    "0", "1-50", "51-100", "101-150", "151-200", "201-250", "251+",
+];
 
 fn encode_list(items: &[String]) -> String {
     serde_json::to_string(items).unwrap_or_else(|_| "[]".to_string())
@@ -77,74 +72,47 @@ pub(crate) fn parse_affects(raw: &str) -> Vec<String> {
     serde_json::from_str(raw).unwrap_or_default()
 }
 
-fn exact_subject_lookup(conn: &Connection, key: &str) -> Result<(Option<i64>, bool)> {
-    // Returns (subject_id, was_known_key). Known key = subject.key hit, or memory.key hit
-    // (legacy row: attach its subject_id if any, else null -> backfill-on-touch at filing).
-    let subject: Option<i64> = conn
-        .query_row("SELECT id FROM subject WHERE key = ?1", params![key], |r| {
-            r.get(0)
-        })
-        .optional()?;
-    if let Some(id) = subject {
-        return Ok((Some(id), true));
+pub(crate) fn searchable_information(about: &str, facts: &[String]) -> String {
+    if about.is_empty() {
+        facts.join("\n")
+    } else {
+        format!("{about}\n{}", facts.join("\n"))
     }
-    let mem: Option<Option<i64>> = conn
-        .query_row(
-            "SELECT subject_id FROM memory WHERE key = ?1",
-            params![key],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if let Some(subject_id) = mem {
-        return Ok((subject_id, true));
-    }
-    Ok((None, false))
 }
 
 pub fn learn(
     conn: &Connection,
-    subject_key: &str,
+    about: &str,
     facts: &[String],
     tags: &[String],
     affects: &[String],
     pen: &Pen,
     expiration: Option<&str>,
-) -> Result<Vec<i64>> {
+) -> Result<i64> {
     let size = facts.iter().map(|f| f.chars().count()).max().unwrap_or(0);
     let mut clean_facts: Vec<String> = facts.iter().map(|f| f.trim().to_string()).collect();
-    let raw_key = subject_key.trim();
-    if raw_key.is_empty() {
-        record_refusal(conn, pen, raw_key, facts, size, "subject_key_required")?;
-        return Err(Error::Invalid(format!(
-            "subject_key is required: learn takes the key of the subject the facts are about — {}",
-            crate::store::subject::SUBJECT_KEY_HELP
-        )));
+    let about = about.trim();
+    if about.is_empty() {
+        record_refusal(conn, pen, about, facts, size, "about_required")?;
+        return Err(Error::Invalid(
+            "about is required: learn takes the thing the facts are about".into(),
+        ));
     }
-    // Raw-string exact lookup first: reuse of an existing key is always accepted,
-    // never refused by the shape/length cap.
-    let (mut resolved_subject_id, known_key) = exact_subject_lookup(conn, raw_key)?;
-    let mut key = raw_key.to_string();
-    if !known_key {
-        // One shared rule with #491's subject helpers (no drift between learn and upsert).
-        key = match crate::store::subject::validate_new_key_with_reason(raw_key) {
-            Ok(key) => key,
-            Err((reason, err)) => {
-                record_refusal(conn, pen, raw_key, facts, size, reason)?;
-                return Err(err);
-            }
-        };
-        let (id, _) = exact_subject_lookup(conn, &key)?;
-        resolved_subject_id = id;
+    if about.chars().count() > MAX_ABOUT_CHARS {
+        record_refusal(conn, pen, about, facts, size, "about_too_long")?;
+        return Err(Error::Invalid(format!(
+            "about is too long: keep the subject to {MAX_ABOUT_CHARS} characters"
+        )));
     }
     clean_facts.retain(|f| !f.is_empty());
     if clean_facts.is_empty() {
-        record_refusal(conn, pen, raw_key, facts, size, "facts_required")?;
+        record_refusal(conn, pen, about, facts, size, "facts_required")?;
         return Err(Error::Invalid(
             "facts are required: learn takes one or more facts".into(),
         ));
     }
     if clean_facts.len() > MAX_FACTS {
-        record_refusal(conn, pen, raw_key, facts, size, "too_many_facts")?;
+        record_refusal(conn, pen, about, facts, size, "too_many_facts")?;
         return Err(Error::Invalid(format!(
             "too many facts: learn takes at most {MAX_FACTS} facts at a time"
         )));
@@ -155,7 +123,7 @@ pub fn learn(
         .max()
         .filter(|n| *n > MAX_INFORMATION_CHARS)
     {
-        record_refusal(conn, pen, raw_key, facts, longest, "over_cap")?;
+        record_refusal(conn, pen, about, facts, longest, "over_cap")?;
         return Err(Error::Invalid(OVER_CAP_REFUSAL.into()));
     }
     let mut clean_tags: Vec<String> = Vec::new();
@@ -194,39 +162,29 @@ pub fn learn(
         Some(raw) => Some(clock::canonical(conn, raw)?),
         None => None,
     };
+    let information = searchable_information(about, &clean_facts);
+    let facts_json = encode_list(&clean_facts);
     let tags_json = encode_list(&clean_tags);
     let affects_json = encode_list(&clean_affects);
-    let mut ids = Vec::with_capacity(clean_facts.len());
-    {
-        let tx = conn.unchecked_transaction()?;
-        for fact in &clean_facts {
-            let information = format!("{key}\n{fact}");
-            let facts_json = encode_list(std::slice::from_ref(fact));
-            tx.execute(
-                "INSERT INTO short_term \
-                   (information, subject_key, subject_id, facts, tags, affects, pen, kind, expiration, status) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'remember', ?8, 'pending')",
-                params![
-                    information,
-                    key,
-                    resolved_subject_id,
-                    facts_json,
-                    tags_json,
-                    affects_json,
-                    pen.as_str(),
-                    expiration
-                ],
-            )?;
-            ids.push(tx.last_insert_rowid());
-        }
-        tx.commit()?;
+    conn.execute(
+        "INSERT INTO short_term \
+           (information, about, facts, tags, affects, pen, kind, expiration, status) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'remember', ?7, 'pending')",
+        params![
+            information,
+            about,
+            facts_json,
+            tags_json,
+            affects_json,
+            pen.as_str(),
+            expiration
+        ],
+    )?;
+    let id = conn.last_insert_rowid();
+    if let Err(err) = record_relearning(conn, &clean_facts.join("\n"), pen) {
+        tracing::warn!(%err, "short-term relearning lookup failed");
     }
-    for fact in &clean_facts {
-        if let Err(err) = record_relearning(conn, fact, pen) {
-            tracing::warn!(%err, "short-term relearning lookup failed");
-        }
-    }
-    Ok(ids)
+    Ok(id)
 }
 
 fn record_relearning(conn: &Connection, information: &str, _pen: &Pen) -> Result<usize> {
@@ -266,11 +224,381 @@ fn record_relearning(conn: &Connection, information: &str, _pen: &Pen) -> Result
     Ok(ids.len())
 }
 
-pub use crate::store::short_term_report::{
-    DEFAULT_REPORT_DAYS, DEFAULT_SAMPLE_LIMIT, DiscardSample, MAX_REPORT_DAYS, MAX_SAMPLE_LIMIT,
-    RefusalSample, Report, ReportCounters, ReportDiscard, ReportLatency, ReportQueue,
-    ReportRefusals, ReportWindow, report,
-};
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Report {
+    pub window: ReportWindow,
+    pub discard: ReportDiscard,
+    pub refusals: ReportRefusals,
+    pub latency: ReportLatency,
+    pub queue: ReportQueue,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportWindow {
+    pub days: i64,
+    pub since: String,
+    pub until: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscardSample {
+    pub id: i64,
+    pub information: String,
+    pub about: String,
+    pub facts: Vec<String>,
+    pub tags: Vec<String>,
+    pub pen: String,
+    pub kind: String,
+    pub reason: String,
+    pub discarded_at: String,
+    pub relearn_count: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_relearned_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportDiscard {
+    pub count: i64,
+    pub by_reason: BTreeMap<String, i64>,
+    pub sample: Vec<DiscardSample>,
+    pub total_relearned: i64,
+    pub relearned_rows: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RefusalSample {
+    pub id: i64,
+    pub about: String,
+    pub facts: Vec<String>,
+    pub pen: String,
+    pub size_chars: i64,
+    pub reason: String,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportRefusals {
+    pub count: i64,
+    pub over_cap_count: i64,
+    pub accepted_count: i64,
+    pub rate: Option<f64>,
+    pub over_cap_rate: Option<f64>,
+    pub by_size_bucket: BTreeMap<String, i64>,
+    pub sample: Vec<RefusalSample>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportLatency {
+    pub filed_count: i64,
+    pub p50_seconds: Option<i64>,
+    pub p90_seconds: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportQueue {
+    pub pending: i64,
+    pub oldest_pending_age_s: Option<i64>,
+    pub grouped: i64,
+    pub discarded: i64,
+    pub groups_of_one: i64,
+}
+
+struct DiscardRow {
+    id: i64,
+    information: String,
+    about: String,
+    facts: String,
+    tags: String,
+    pen: String,
+    kind: String,
+    reason: String,
+    discarded_at: String,
+    relearn_count: i64,
+    last_relearned_at: Option<String>,
+    receipt: Option<String>,
+}
+
+fn size_bucket(size: i64) -> &'static str {
+    match size {
+        s if s <= 0 => "0",
+        1..=50 => "1-50",
+        51..=100 => "51-100",
+        101..=150 => "101-150",
+        151..=200 => "151-200",
+        201..=250 => "201-250",
+        _ => "251+",
+    }
+}
+
+fn percentile(sorted: &[i64], p: f64) -> Option<i64> {
+    if sorted.is_empty() {
+        return None;
+    }
+    let rank = ((p * sorted.len() as f64).ceil() as usize)
+        .max(1)
+        .min(sorted.len());
+    Some(sorted[rank - 1])
+}
+
+fn age_seconds(conn: &Connection, now: &str, created: &str) -> Result<i64> {
+    let age = conn.query_row(
+        "SELECT CAST(strftime('%s', ?1) - strftime('%s', ?2) AS INTEGER)",
+        params![now, created],
+        |r| r.get::<_, Option<i64>>(0),
+    )?;
+    Ok(age.unwrap_or(0).max(0))
+}
+
+pub fn report(conn: &Connection, days: i64, sample_limit: usize) -> Result<Report> {
+    let days = days.clamp(1, MAX_REPORT_DAYS);
+    let sample_limit = sample_limit.clamp(1, MAX_SAMPLE_LIMIT);
+    let until = clock::now(conn)?;
+    let since: String = conn.query_row(
+        "SELECT datetime(?1, ?2)",
+        params![until, format!("-{days} days")],
+        |r| r.get(0),
+    )?;
+
+    let discard_rows: Vec<DiscardRow> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, information, about, facts, tags, pen, kind, reason,
+                    discarded_at, relearn_count, last_relearned_at, receipt
+               FROM short_term_discard
+              WHERE discarded_at >= ?1 AND discarded_at <= ?2
+              ORDER BY discarded_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map(params![since, until], |r| {
+            let information: String = r.get(1)?;
+            let facts_raw: String = r.get(3)?;
+            Ok(DiscardRow {
+                id: r.get(0)?,
+                about: r.get(2)?,
+                facts: facts_raw,
+                tags: r.get(4)?,
+                information,
+                pen: r.get(5)?,
+                kind: r.get(6)?,
+                reason: r.get(7)?,
+                discarded_at: r.get(8)?,
+                relearn_count: r.get(9)?,
+                last_relearned_at: r.get(10)?,
+                receipt: r.get(11)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut discard_count = 0i64;
+    let mut by_reason = BTreeMap::new();
+    let mut sample = Vec::new();
+    for row in discard_rows {
+        discard_count += 1;
+        *by_reason.entry(row.reason.clone()).or_insert(0) += 1;
+        if sample.len() < sample_limit {
+            let facts = parse_facts(&row.facts, &row.information);
+            sample.push(DiscardSample {
+                id: row.id,
+                information: row.information,
+                about: row.about,
+                facts,
+                tags: parse_tags(&row.tags),
+                pen: row.pen,
+                kind: row.kind,
+                reason: row.reason,
+                discarded_at: row.discarded_at,
+                relearn_count: row.relearn_count,
+                last_relearned_at: row.last_relearned_at,
+                receipt: row.receipt,
+            });
+        }
+    }
+
+    let relearn_rows: Vec<i64> = {
+        let mut stmt = conn.prepare(
+            "SELECT e.discard_id
+               FROM short_term_relearn e
+               JOIN short_term_discard d ON d.id = e.discard_id
+              WHERE e.at >= ?1 AND e.at <= ?2",
+        )?;
+        let rows = stmt.query_map(params![since, until], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut total_relearned = 0i64;
+    let mut relearned_ids = HashSet::new();
+    for id in relearn_rows {
+        total_relearned += 1;
+        relearned_ids.insert(id);
+    }
+    let relearned_rows = relearned_ids.len() as i64;
+
+    let accepted_count: i64 = {
+        let a: i64 = conn.query_row(
+            "SELECT count(*) FROM short_term \
+              WHERE kind = 'remember' AND created >= ?1 AND created <= ?2",
+            params![since, until],
+            |r| r.get(0),
+        )?;
+        let b: i64 = conn.query_row(
+            "SELECT count(*) FROM short_term_discard \
+              WHERE kind = 'remember' AND created >= ?1 AND created <= ?2",
+            params![since, until],
+            |r| r.get(0),
+        )?;
+        a + b
+    };
+
+    let refusal_rows: Vec<(i64, String, String, String, i64, String, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, pen, about, facts, size_chars, reason, at FROM short_term_refusal
+              WHERE at >= ?1 AND at <= ?2
+                AND (keep_until IS NULL OR keep_until > ?2)
+              ORDER BY at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map(params![since, until], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut refusal_count = 0i64;
+    let mut over_cap_count = 0i64;
+    let mut refusal_sample = Vec::new();
+    let mut by_size_bucket: BTreeMap<String, i64> =
+        SIZE_BUCKETS.iter().map(|b| ((*b).to_string(), 0)).collect();
+    for (id, pen, about, facts, size_chars, reason, at) in refusal_rows {
+        refusal_count += 1;
+        if size_chars > MAX_INFORMATION_CHARS as i64 {
+            over_cap_count += 1;
+        }
+        *by_size_bucket
+            .entry(size_bucket(size_chars).to_string())
+            .or_insert(0) += 1;
+        if refusal_sample.len() < sample_limit {
+            refusal_sample.push(RefusalSample {
+                id,
+                about,
+                facts: serde_json::from_str(&facts).unwrap_or_default(),
+                pen,
+                size_chars,
+                reason,
+                at,
+            });
+        }
+    }
+    let attempts = refusal_count + accepted_count;
+    let rate = (attempts > 0).then_some(refusal_count as f64 / attempts as f64);
+    let over_cap_rate = (attempts > 0).then_some(over_cap_count as f64 / attempts as f64);
+
+    let latency_rows: Vec<Option<i64>> = {
+        let mut stmt = conn.prepare(
+            "SELECT CAST(strftime('%s', resolved_at) - strftime('%s', created) AS INTEGER)
+               FROM short_term
+              WHERE kind = 'remember'
+                AND status = 'filed'
+                AND resolved_at IS NOT NULL
+                AND resolved_at >= ?1 AND resolved_at <= ?2",
+        )?;
+        let rows = stmt.query_map(params![since, until], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut latencies: Vec<i64> = latency_rows
+        .into_iter()
+        .flatten()
+        .map(|s| s.max(0))
+        .collect();
+    latencies.sort_unstable();
+    let filed_count = latencies.len() as i64;
+    let p50_seconds = percentile(&latencies, 0.5);
+    let p90_seconds = percentile(&latencies, 0.9);
+
+    let pending_rows: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT created FROM short_term
+              WHERE kind = 'remember'
+                AND status = 'pending'
+                AND (expiration IS NULL OR expiration > ?1)",
+        )?;
+        let rows = stmt.query_map(params![until], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let pending = pending_rows.len() as i64;
+    let mut oldest_created: Option<String> = None;
+    for created in pending_rows {
+        if oldest_created
+            .as_deref()
+            .is_none_or(|oldest| created.as_str() < oldest)
+        {
+            oldest_created = Some(created);
+        }
+    }
+    let oldest_pending_age_s = match oldest_created {
+        Some(created) => Some(age_seconds(conn, &until, &created)?),
+        None => None,
+    };
+
+    let grouped_rows: Vec<Option<String>> = {
+        let mut stmt = conn.prepare(
+            "SELECT group_id FROM short_term
+              WHERE kind = 'remember'
+                AND status = 'grouped'
+                AND (expiration IS NULL OR expiration > ?1)",
+        )?;
+        let rows = stmt.query_map(params![until], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let grouped = grouped_rows.len() as i64;
+    let mut group_sizes: HashMap<String, i64> = HashMap::new();
+    for group_id in grouped_rows.into_iter().flatten() {
+        *group_sizes.entry(group_id).or_insert(0) += 1;
+    }
+    let groups_of_one = group_sizes.values().filter(|&&n| n == 1).count() as i64;
+
+    let discarded: i64 = conn.query_row(
+        "SELECT count(*) FROM short_term_discard WHERE kind = 'remember'",
+        [],
+        |r| r.get(0),
+    )?;
+
+    Ok(Report {
+        window: ReportWindow { days, since, until },
+        discard: ReportDiscard {
+            count: discard_count,
+            by_reason,
+            sample,
+            total_relearned,
+            relearned_rows,
+        },
+        refusals: ReportRefusals {
+            count: refusal_count,
+            over_cap_count,
+            accepted_count,
+            rate,
+            over_cap_rate,
+            by_size_bucket,
+            sample: refusal_sample,
+        },
+        latency: ReportLatency {
+            filed_count,
+            p50_seconds,
+            p90_seconds,
+        },
+        queue: ReportQueue {
+            pending,
+            oldest_pending_age_s,
+            grouped,
+            discarded,
+            groups_of_one,
+        },
+    })
+}
 
 pub const NO_SUCH_TARGET: &str = "no such target";
 

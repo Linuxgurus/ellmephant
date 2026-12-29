@@ -96,6 +96,16 @@ pub const ROUTES: &[Route] = &[
         tool: "memory_rebalance",
     },
     Route {
+        method: "POST",
+        path: "/memory/relate",
+        tool: "memory_relate",
+    },
+    Route {
+        method: "POST",
+        path: "/memory/unrelate",
+        tool: "memory_unrelate",
+    },
+    Route {
         method: "GET",
         path: "/search",
         tool: "memory_search",
@@ -122,18 +132,8 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
-        path: "/memory/{key}/backlinks",
-        tool: "memory_backlinks",
-    },
-    Route {
-        method: "GET",
         path: "/memory/{key}/diff",
         tool: "memory_diff",
-    },
-    Route {
-        method: "GET",
-        path: "/dangling",
-        tool: "memory_dangling",
     },
     Route {
         method: "POST",
@@ -174,11 +174,6 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/reembed",
         tool: "memory_reembed",
-    },
-    Route {
-        method: "POST",
-        path: "/reparse",
-        tool: "memory_reparse",
     },
     Route {
         method: "GET",

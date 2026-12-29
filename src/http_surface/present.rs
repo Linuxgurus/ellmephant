@@ -12,6 +12,7 @@ pub fn present<T: Present>(status: StatusCode, json: bool, value: &T) -> ApiResu
 pub struct MemoryCard<'a> {
     pub mem: &'a store::Memory,
     pub version: Option<i64>,
+    pub links: Option<Vec<crate::store::links::Link>>,
 }
 
 impl Present for MemoryCard<'_> {
@@ -20,6 +21,9 @@ impl Present for MemoryCard<'_> {
         if let Some(obj) = value.as_object_mut() {
             if let Some(n) = self.version {
                 obj.insert("version".to_string(), serde_json::json!(n));
+            }
+            if let Some(links) = &self.links {
+                obj.insert("links".to_string(), serde_json::json!(links));
             }
             obj.insert("_nudge".to_string(), serde_json::json!(GET_NUDGE));
         }
@@ -168,27 +172,29 @@ pub(super) fn stats_text(s: &store::stats::Stats) -> String {
             format!("{} / {} memories", s.tagged, s.memories),
         ),
         ("untagged".to_string(), s.untagged.to_string()),
-        ("link edges".to_string(), s.edges.to_string()),
-        ("linked".to_string(), s.linked.to_string()),
         (
-            "cited edges".to_string(),
+            "link edges".to_string(),
             format!(
-                "{} (+{} tail, {} unresolved)",
-                s.cited_total, s.cited_tail, s.cited_unresolved
+                "{} ({} judged, {} legacy)",
+                s.edges, s.judged_edges, s.legacy_edges
             ),
         ),
+        ("linked".to_string(), s.linked.to_string()),
         (
-            "cited dist".to_string(),
+            "connected deg".to_string(),
+            format!("{} (+{} tail)", s.connected_total, s.connected_tail),
+        ),
+        (
+            "degree dist".to_string(),
             format!(
                 "0:{} 1:{} 2-5:{} 6+:{}",
-                s.cited_distribution.zero,
-                s.cited_distribution.one,
-                s.cited_distribution.two_to_five,
-                s.cited_distribution.six_plus
+                s.connected_distribution.zero,
+                s.connected_distribution.one,
+                s.connected_distribution.two_to_five,
+                s.connected_distribution.six_plus
             ),
         ),
         ("orphans".to_string(), s.orphans.to_string()),
-        ("dangling".to_string(), s.dangling.to_string()),
         ("visits".to_string(), s.visits_total.to_string()),
         ("useful".to_string(), s.useful_total.to_string()),
         (
@@ -231,8 +237,8 @@ pub(super) fn stats_text(s: &store::stats::Stats) -> String {
     for (key, count) in &s.top_useful {
         out.push_str(&format!("  useful        {key} ({count})\n"));
     }
-    for (key, count) in &s.top_cited {
-        out.push_str(&format!("  cited         {key} ({count})\n"));
+    for (key, count) in &s.top_connected {
+        out.push_str(&format!("  connected     {key} ({count})\n"));
     }
     out
 }
@@ -262,14 +268,18 @@ pub(super) fn health_text(h: &store::health::Health) -> String {
             },
         ),
         ("woven", pct(h.woven)),
-        ("woven_inbound", pct(h.woven_inbound)),
-        ("woven_outbound", pct(h.woven_outbound)),
         ("cold30", pct(h.cold30)),
         ("cold30_population", h.cold30_population.to_string()),
         ("tag_distinct", h.tag_distinct.to_string()),
         ("tag_singletons", h.tag_singletons.to_string()),
         ("rows_untagged", h.rows_untagged.to_string()),
-        ("edges", h.edges.to_string()),
+        (
+            "edges",
+            format!(
+                "{} ({} judged, {} legacy)",
+                h.edges, h.judged_edges, h.legacy_edges
+            ),
+        ),
         (
             "edges_per_row",
             match h.edges_per_row {
@@ -277,7 +287,6 @@ pub(super) fn health_text(h: &store::health::Health) -> String {
                 None => "null".to_string(),
             },
         ),
-        ("dangling", h.dangling.to_string()),
         ("expired_unswept", h.expired_unswept.to_string()),
         ("versions", h.versions.to_string()),
         ("version_bytes", h.version_bytes.to_string()),

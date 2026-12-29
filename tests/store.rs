@@ -61,7 +61,7 @@ fn memory(key: &str, title: &str, body: &str, tags: &[&str]) -> Memory {
 }
 
 #[test]
-fn add_writes_row_one_vector_tags_and_links() {
+fn add_writes_row_one_vector_tags_and_no_prose_links() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");
     let embedder = CountingEmbedder::new();
@@ -93,14 +93,12 @@ fn add_writes_row_one_vector_tags_and_links() {
         .unwrap();
     assert_eq!(tags, "infra,k8s");
 
-    let target: String = conn
-        .query_row(
-            "SELECT to_key FROM memory_link WHERE from_id = ?1",
-            params![id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(target, "ghost");
+    assert_eq!(
+        count(&conn, "SELECT count(*) FROM memory_link"),
+        0,
+        "authoring [[ghost]] prose creates no edge; links are judged edges"
+    );
+    assert_eq!(got.body, "the quick brown fox sees [[ghost]]");
 }
 
 #[test]

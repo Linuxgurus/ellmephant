@@ -57,7 +57,7 @@ pub use pen_life::{Minted, Whois, ensure_name_uniqueness, may_act_as, mint, whoi
 pub use telemetry::{UsefulSweep, record_useful, record_useful_many, record_visit};
 pub use write::{MAX_BODY_CHARS, PROTECTED, add, live_version, merge};
 
-pub(in crate::store) use write::{guard_protected, guard_protected_lease, may_write, write_links};
+pub(in crate::store) use write::{guard_protected, guard_protected_lease, may_write};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Memory {
@@ -79,7 +79,7 @@ pub struct Memory {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub keep_until: Option<String>,
     /// The record shelf row (`record.id`) this memory was promoted from (#258). A plain stamp,
-    /// not an edge: it outlives the record's prune and is never touched by `links::reparse`.
+    /// not an edge: it outlives the record's prune and is never touched by link operations.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub from_record: Option<i64>,
     #[serde(default)]
@@ -113,6 +113,14 @@ pub struct Patch {
     pub force: bool,
     pub version_note: Option<String>,
     pub expected_version: Option<i64>,
+    /// Optional judged edges to upsert in the SAME transaction after the row write (#523).
+    pub links: Option<Vec<LinkSpec>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LinkSpec {
+    pub key: Key,
+    pub why: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]

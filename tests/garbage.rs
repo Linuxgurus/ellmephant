@@ -110,13 +110,22 @@ fn protected_rows_are_excluded_until_asked_for() {
         &memory("b", "cites cited too", &["t"], ""),
     );
     add(&conn, &embedder, &memory("c", "and again", &["t"], ""));
-    conn.execute(
-        "UPDATE memory SET body = 'see [[cited]]' WHERE key IN ('a','b','c')",
-        [],
-    )
-    .unwrap();
-    // Re-derive the edges from the bodies (the fixture wrote the bodies after the write path).
-    ellmephant::store::links::reparse(&conn).unwrap();
+    let cited_id: i64 = conn
+        .query_row("SELECT id FROM memory WHERE key = 'cited'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    for key in ["a", "b", "c"] {
+        let id: i64 = conn
+            .query_row("SELECT id FROM memory WHERE key = ?1", [key], |r| r.get(0))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO memory_link (a_id, b_id, why, asserted_by, asserted_at)
+             VALUES (min(?1, ?2), max(?1, ?2), 'extends', 'tester', datetime('now'))",
+            params![id, cited_id],
+        )
+        .unwrap();
+    }
     let report = garbage::find(&conn, &Args::default()).unwrap();
     let keys: Vec<&str> = report.rows.iter().map(|r| r.key.as_str()).collect();
     assert!(!keys.contains(&"voted"), "5 votes is protected: {keys:?}");

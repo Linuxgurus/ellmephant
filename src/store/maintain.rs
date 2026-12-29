@@ -4,7 +4,7 @@ use crate::db::meta;
 use crate::embed::{VecSpec, projection};
 use crate::error::Result;
 use crate::index;
-use crate::store::{encode, links, short_term_vec};
+use crate::store::{encode, short_term_vec};
 
 pub const REBUILD: &str = "rebuild";
 
@@ -155,27 +155,11 @@ fn now_epoch(conn: &Connection) -> Result<i64> {
 }
 
 #[derive(Debug, Clone)]
-pub struct Reparse {
-    pub rows: usize,
-    pub edges: usize,
-}
-
-pub fn reparse(conn: &Connection) -> Result<Reparse> {
-    let rows = links::reparse(conn)?;
-    let edges: i64 = conn.query_row("SELECT COUNT(*) FROM memory_link", [], |r| r.get(0))?;
-    Ok(Reparse {
-        rows,
-        edges: edges.max(0) as usize,
-    })
-}
-
-#[derive(Debug, Clone)]
 pub struct Report {
     pub queued: usize,
     pub dim: usize,
     pub rebuilt: bool,
     pub model: String,
-    pub linked: usize,
 }
 
 pub fn reembed(conn: &Connection, spec: &VecSpec, instruction: &str) -> Result<Report> {
@@ -212,13 +196,10 @@ pub fn reembed(conn: &Connection, spec: &VecSpec, instruction: &str) -> Result<R
     }
     tx.commit()?;
 
-    let linked = links::reparse(conn)?;
-
     Ok(Report {
         queued,
         dim,
         rebuilt,
         model: spec.model_id.clone(),
-        linked,
     })
 }

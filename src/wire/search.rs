@@ -39,9 +39,13 @@ pub enum Field {
     Updated,
     #[schemars(description = "Version snapshots held for this row.")]
     Versions,
-    #[schemars(description = "Number of distinct memories that link TO this row.")]
+    #[schemars(
+        description = "Undirected degree: number of distinct live memories linked to this row (inbound/outbound collapsed)."
+    )]
     InLinks,
-    #[schemars(description = "Number of distinct memory targets this row links to.")]
+    #[schemars(
+        description = "Undirected degree: same value as `in_links`; links have no direction."
+    )]
     OutLinks,
 }
 

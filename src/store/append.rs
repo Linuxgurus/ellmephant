@@ -118,7 +118,7 @@ fn refuse_oversized(key: &str, next: &str) -> Result<()> {
     if next.chars().count() > crate::store::MAX_BODY_CHARS {
         return Err(Error::TooLarge(format!(
             "{key} would pass {} chars: a subject this large is several subjects — write the new one \
-             as its own memory and link the two with `[[{key}]]`",
+             as its own memory and relate the two with `memory_relate(a, b, why)`",
             crate::store::MAX_BODY_CHARS
         )));
     }
@@ -144,7 +144,6 @@ fn apply_line(
         "UPDATE memory SET body = ?2, edited_by = ?3, updated = datetime('now') WHERE id = ?1",
         params![stored.id, next, acted_by],
     )?;
-    crate::store::write_links(tx, stored.id, key, next)?;
     let doc = projection::embed_document(key, &stored.title, next);
     crate::store::encode::enqueue(
         tx,

@@ -4,7 +4,7 @@ use common::{count, temp_store};
 use ellmephant::db;
 use ellmephant::db::migrate;
 use ellmephant::index::vec;
-use ellmephant::store::project_memory;
+use ellmephant::store::{links, project_memory};
 use rusqlite::Connection;
 
 fn legacy_project_tables(conn: &Connection) {
@@ -41,6 +41,19 @@ fn legacy_project_tables(conn: &Connection) {
 fn downgrade(conn: &Connection) {
     let _ = conn.execute("ALTER TABLE short_term DROP COLUMN affects", []);
     let _ = conn.execute("ALTER TABLE short_term_discard DROP COLUMN affects", []);
+    let _ = conn.execute("DROP INDEX IF EXISTS idx_link_b", []);
+    let _ = conn.execute("DROP TABLE memory_link", []);
+    conn.execute_batch(
+        "CREATE TABLE memory_link (
+           from_id INTEGER NOT NULL REFERENCES memory(id) ON DELETE CASCADE,
+           to_key  TEXT    NOT NULL,
+           rel     TEXT    NOT NULL DEFAULT 'see',
+           to_type TEXT    NOT NULL DEFAULT 'memory',
+           PRIMARY KEY (from_id, to_key, rel)
+         ) WITHOUT ROWID;
+         CREATE INDEX idx_link_to ON memory_link(to_key);",
+    )
+    .unwrap();
     conn.pragma_update(None, "user_version", 75).unwrap();
 }
 
@@ -57,6 +70,7 @@ fn insert_memory(conn: &Connection, key: &str, body: &str, tags: &str) {
 fn projects_migrate_to_tagged_memories_and_their_links_follow() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).unwrap();
+    downgrade(&conn);
     legacy_project_tables(&conn);
     insert_memory(
         &conn,
@@ -64,10 +78,11 @@ fn projects_migrate_to_tagged_memories_and_their_links_follow() {
         "member sees [[prj:alpha]] and `[[prj:alpha]]`",
         "prj:alpha,topic",
     );
+    insert_memory(&conn, "p1", "p1 body", "");
     conn.execute(
         "INSERT INTO project (key, title, goal, state, status, owner, tags, mem_preload,
                               created, updated, start_date, end_date, asserted_by, last_written_by)
-         VALUES ('alpha', 'Alpha', 'ship it', 'line one\nline two [[ghost]]', 'active',
+         VALUES ('alpha', 'Alpha', 'ship it', 'line one\nline two [[ghost]]\n[[p1]]', 'active',
                  'Cline,James', 'team,infra', 'p1,p2',
                  '2026-01-01 00:00:00', '2026-01-02 00:00:00', '2026-01-03', '',
                  'stet', 'cline')",
@@ -93,7 +108,6 @@ fn projects_migrate_to_tagged_memories_and_their_links_follow() {
     let tx = conn.unchecked_transaction().unwrap();
     vec::upsert(&tx, (1i64 << 40) + 1, "project", "alpha", &[1.0, 0.0]).unwrap();
     tx.commit().unwrap();
-    downgrade(&conn);
     drop(conn);
 
     let conn = db::open(&paths).expect("reopen runs 0076");
@@ -117,7 +131,7 @@ fn projects_migrate_to_tagged_memories_and_their_links_follow() {
         .unwrap();
     assert_eq!(row.0, "Alpha");
     assert!(row.1.contains("## Goal\nship it"));
-    assert!(row.1.contains("line one\nline two [[ghost]]"));
+    assert!(row.1.contains("line one\nline two ghost"));
     assert!(!row.1.contains("owner:"));
     assert!(!row.1.contains("preload:"));
     assert!(row.2.split(',').any(|t| t == "project"));
@@ -132,7 +146,10 @@ fn projects_migrate_to_tagged_memories_and_their_links_follow() {
     let doc = project_memory::parse("alpha", "Alpha", &row.2, &row.1).unwrap();
     assert_eq!(doc.status, "active");
     assert_eq!(doc.goal, "ship it");
-    assert_eq!(doc.state, "line one\nline two [[ghost]]");
+    assert_eq!(
+        doc.state, "line one\nline two ghost\np1",
+        "migration 0085 strips active tokens to plain key text"
+    );
     assert_eq!(doc.start_date, "2026-01-03");
 
     let member: (String, String) = conn
@@ -140,27 +157,26 @@ fn projects_migrate_to_tagged_memories_and_their_links_follow() {
             Ok((r.get(0)?, r.get(1)?))
         })
         .unwrap();
-    assert_eq!(member.0, "member sees [[alpha]] and `[[prj:alpha]]`");
+    assert_eq!(member.0, "member sees alpha and `[[prj:alpha]]`");
     assert!(member.1.split(',').any(|t| t == "prj:alpha"));
 
-    assert_eq!(
-        count(
-            &conn,
-            "SELECT count(*) FROM memory_link WHERE from_id = (SELECT id FROM memory WHERE key = 'm1')
-               AND to_key = 'alpha' AND to_type = 'memory'"
-        ),
-        1,
-        "a project link edge becomes a memory edge"
+    let m1_links = links::links_of(&conn, "m1").unwrap();
+    assert!(
+        m1_links
+            .iter()
+            .any(|l| l.key == "alpha" && l.why.starts_with("legacy [[link]]")),
+        "a project link edge becomes a legacy undirected memory edge: {m1_links:?}"
     );
-    assert_eq!(
-        count(
-            &conn,
-            "SELECT count(*) FROM memory_link l JOIN memory m ON m.id = l.from_id
-              WHERE m.key = 'alpha' AND l.to_key IN ('p1', 'ghost') AND l.to_type = 'memory'"
-        ),
-        2,
-        "edges authored in project state migrate to the project memory"
+    let alpha_links = links::links_of(&conn, "alpha").unwrap();
+    assert!(alpha_links.iter().any(|l| l.key == "p1"), "{alpha_links:?}");
+    assert!(
+        !alpha_links.iter().any(|l| l.key == "ghost"),
+        "unresolved ghost target is dropped by migration 0085: {alpha_links:?}"
     );
+    let report = db::meta::get(&conn, "migration.0085.links")
+        .unwrap()
+        .unwrap();
+    assert!(report.contains("ghost"), "{report}");
     assert_eq!(
         count(
             &conn,
@@ -208,12 +224,14 @@ fn projects_migrate_to_tagged_memories_and_their_links_follow() {
 fn colliding_project_keys_get_a_deterministic_new_key_and_links_rewrite() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).unwrap();
+    downgrade(&conn);
     legacy_project_tables(&conn);
     insert_memory(&conn, "alpha", "the existing memory", "");
     insert_memory(&conn, "alpha-project", "already taken", "");
     insert_memory(&conn, "m", "sees [[prj:alpha]]", "prj:alpha");
+    insert_memory(&conn, "other", "other memory", "");
     conn.execute(
-        "INSERT INTO project (key, title, state, tags) VALUES ('alpha', 'Project Alpha', '[[other]]', 'prj:alpha,process'),
+        "INSERT INTO project (key, title, state, tags) VALUES ('alpha', 'Project Alpha', '[[other]] [[beta]]', 'prj:alpha,process'),
                 ('beta', 'Beta', 'x', 'prj:beta-project-2')",
         [],
     )
@@ -230,7 +248,6 @@ fn colliding_project_keys_get_a_deterministic_new_key_and_links_rewrite() {
         [],
     )
     .unwrap();
-    downgrade(&conn);
     drop(conn);
 
     let conn = db::open(&paths).expect("reopen runs 0076");
@@ -257,7 +274,7 @@ fn colliding_project_keys_get_a_deterministic_new_key_and_links_rewrite() {
         conn.query_row("SELECT body FROM memory WHERE key = 'm'", [], |r| r
             .get::<_, String>(0))
             .unwrap(),
-        "sees [[alpha-project-2]]"
+        "sees alpha-project-2"
     );
     assert_eq!(
         conn.query_row("SELECT tags FROM memory WHERE key = 'm'", [], |r| r
@@ -265,22 +282,15 @@ fn colliding_project_keys_get_a_deterministic_new_key_and_links_rewrite() {
             .unwrap(),
         "prj:alpha-project-2"
     );
-    assert_eq!(
-        count(
-            &conn,
-            "SELECT count(*) FROM memory_link WHERE from_id = (SELECT id FROM memory WHERE key = 'm')
-               AND to_key = 'alpha-project-2' AND to_type = 'memory'"
-        ),
-        1
-    );
-    assert_eq!(
-        count(
-            &conn,
-            "SELECT count(*) FROM memory_link l JOIN memory m ON m.id = l.from_id
-              WHERE m.key = 'alpha-project-2' AND l.to_key IN ('other', 'beta')"
-        ),
-        2
-    );
+    let m_links = links::links_of(&conn, "m").unwrap();
+    assert!(m_links.iter().any(|l| l.key == "alpha-project-2"));
+    let hub_links = links::links_of(&conn, "alpha-project-2").unwrap();
+    for target in ["other", "beta", "m"] {
+        assert!(
+            hub_links.iter().any(|l| l.key == target),
+            "{target}: {hub_links:?}"
+        );
+    }
     let map = db::meta::get(&conn, "migration.0076.project_keys")
         .unwrap()
         .unwrap();
@@ -317,6 +327,7 @@ fn project_reader_lists_open_tagged_memories_only() {
 fn dangling_project_tokens_are_left_alone_and_recorded() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).unwrap();
+    downgrade(&conn);
     legacy_project_tables(&conn);
     insert_memory(&conn, "m", "see [[prj:real]] and [[prj:ghost]]", "");
     conn.execute(
@@ -325,7 +336,12 @@ fn dangling_project_tokens_are_left_alone_and_recorded() {
         [],
     )
     .unwrap();
-    downgrade(&conn);
+    conn.execute(
+        "INSERT INTO memory_link (from_id, to_key, to_type, rel)
+         SELECT id, 'real', 'project', 'see' FROM memory WHERE key = 'm'",
+        [],
+    )
+    .unwrap();
     drop(conn);
 
     let conn = db::open(&paths).expect("reopen");
@@ -338,7 +354,7 @@ fn dangling_project_tokens_are_left_alone_and_recorded() {
     let member: String = conn
         .query_row("SELECT body FROM memory WHERE key = 'm'", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(member, "see [[real]] and [[prj:ghost]]");
+    assert_eq!(member, "see real and [[prj:ghost]]");
     let dangling = db::meta::get(&conn, "migration.0076.dangling_project_tokens")
         .unwrap()
         .unwrap();

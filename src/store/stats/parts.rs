@@ -7,7 +7,7 @@ use crate::error::Result;
 use crate::store::scope::Scope;
 use crate::store::tags;
 
-use super::{CitedDistribution, TOP_CITED, TOP_TAGS, TOP_UNVOTED, TOP_USEFUL, UNVOTED_MIN_VISITS};
+use super::{TOP_CONNECTED, TOP_TAGS, TOP_UNVOTED, TOP_USEFUL, UNVOTED_MIN_VISITS};
 
 pub(super) fn query_row<T>(
     conn: &Connection,
@@ -135,74 +135,83 @@ pub(super) fn row_index(conn: &Connection) -> Result<Vec<RowInfo>> {
 
 pub(super) struct LinkSummary {
     pub(super) edges: i64,
+    pub(super) legacy_edges: i64,
+    pub(super) judged_edges: i64,
     pub(super) orphans: i64,
-    pub(super) dangling: i64,
     pub(super) components: i64,
     pub(super) largest: i64,
+    pub(super) top: Vec<(String, i64)>,
+    pub(super) total: i64,
+    pub(super) tail: i64,
+    pub(super) distribution: super::DegreeDistribution,
+}
+
+/// Every link row, kept only when BOTH ends are live rows. Returns the undirected pair ids.
+fn live_edges(conn: &Connection, live: &HashSet<i64>) -> Result<Vec<(i64, i64, String)>> {
+    let all = rows(
+        conn,
+        "SELECT a_id, b_id, why FROM memory_link ORDER BY a_id, b_id",
+        &[],
+        |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        },
+    )?;
+    Ok(all
+        .into_iter()
+        .filter(|(a, b, _)| live.contains(a) && live.contains(b))
+        .collect())
 }
 
 pub(super) fn link_summary(conn: &Connection, indexed: &[RowInfo]) -> Result<LinkSummary> {
-    let edges: i64 = query_row(
-        conn,
-        "SELECT count(*) FROM memory_link l JOIN memory m ON m.id = l.from_id \
-          WHERE l.to_type = 'memory' AND {pred}",
-        &[],
-        |r| r.get(0),
-    )?;
-    let orphans: i64 = query_row(
-        conn,
-        "SELECT count(*) FROM memory m WHERE {pred} \
-           AND NOT EXISTS (SELECT 1 FROM memory_link l WHERE l.from_id = m.id \
-             AND l.to_type = 'memory' \
-             AND (l.to_key NOT IN (SELECT key FROM memory) \
-                  OR l.to_key IN (SELECT key FROM memory WHERE {pred}))) \
-           AND NOT EXISTS (SELECT 1 FROM memory_link l JOIN memory r ON r.id = l.from_id \
-             WHERE l.to_type = 'memory' AND l.to_key = m.key AND ({pred}))",
-        &[],
-        |r| r.get(0),
-    )?;
-    let dangling_rows = rows(
-        conn,
-        "SELECT DISTINCT l.to_key, l.to_type FROM memory_link l \
-           JOIN memory m ON m.id = l.from_id \
-          WHERE l.to_type = 'memory' AND l.to_key NOT IN (SELECT key FROM memory) \
-            AND {pred}",
-        &[],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-    )?;
-    let dangling = dangling_rows.into_iter().collect::<HashSet<_>>().len() as i64;
-    let edges_rows = rows(
-        conn,
-        "SELECT l.from_id, l.to_key FROM memory_link l JOIN memory m ON m.id = l.from_id \
-          WHERE l.to_type = 'memory' AND {pred}",
-        &[],
-        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
-    )?;
-    let (components, largest) = component_summaries(indexed, &edges_rows);
+    let live: HashSet<i64> = indexed.iter().map(|row| row.id).collect();
+    let edges_rows = live_edges(conn, &live)?;
+    let edges = edges_rows.len() as i64;
+    let legacy_edges = edges_rows
+        .iter()
+        .filter(|(_, _, why)| why.starts_with(crate::store::links::LEGACY_WHY_PREFIX))
+        .count() as i64;
+    let judged_edges = edges - legacy_edges;
+    let undirected: Vec<(i64, i64)> = edges_rows.iter().map(|(a, b, _)| (*a, *b)).collect();
+    let (components, largest) = component_summaries(indexed, &undirected);
+    let mut degree: HashMap<i64, i64> = HashMap::new();
+    for (a, b) in &undirected {
+        *degree.entry(*a).or_default() += 1;
+        *degree.entry(*b).or_default() += 1;
+    }
+    let orphans = indexed
+        .iter()
+        .filter(|row| degree.get(&row.id).copied().unwrap_or(0) == 0)
+        .count() as i64;
+    let distribution = summarize_degree(indexed, &degree);
     Ok(LinkSummary {
         edges,
+        legacy_edges,
+        judged_edges,
         orphans,
-        dangling,
         components,
         largest,
+        top: distribution.top,
+        total: distribution.total,
+        tail: distribution.tail,
+        distribution: distribution.distribution,
     })
 }
 
-pub(super) fn component_summaries(rows: &[RowInfo], edges: &[(i64, String)]) -> (i64, i64) {
+pub(super) fn component_summaries(rows: &[RowInfo], edges: &[(i64, i64)]) -> (i64, i64) {
     let mut pos: HashMap<i64, usize> = HashMap::new();
-    let mut by_key: HashMap<&str, usize> = HashMap::new();
     for (i, row) in rows.iter().enumerate() {
         pos.insert(row.id, i);
-        by_key.insert(row.key.as_str(), i);
     }
     let mut parent: Vec<usize> = (0..rows.len()).collect();
-    for (from_id, to_key) in edges {
-        let Some(&from_idx) = pos.get(from_id) else {
+    for (a, b) in edges {
+        let (Some(&ai), Some(&bi)) = (pos.get(a), pos.get(b)) else {
             continue;
         };
-        if let Some(&to_idx) = by_key.get(to_key.as_str()) {
-            union(&mut parent, from_idx, to_idx);
-        }
+        union(&mut parent, ai, bi);
     }
     let mut sizes: HashMap<usize, i64> = HashMap::new();
     for i in 0..rows.len() {
@@ -220,20 +229,18 @@ pub(super) fn component_summaries(rows: &[RowInfo], edges: &[(i64, String)]) -> 
     (components, largest)
 }
 
-pub(super) struct CitationResult {
+pub(super) struct DegreeSummary {
     pub(super) top: Vec<(String, i64)>,
     pub(super) total: i64,
     pub(super) tail: i64,
-    pub(super) unresolved: i64,
-    pub(super) distribution: CitedDistribution,
+    pub(super) distribution: super::DegreeDistribution,
 }
 
-pub(super) fn summarize_citations(keys: &[&str], inbound: &HashMap<String, i64>) -> CitationResult {
-    let visible: HashSet<&str> = keys.iter().copied().collect();
-    let mut distribution = CitedDistribution::default();
+pub(super) fn summarize_degree(rows: &[RowInfo], degree: &HashMap<i64, i64>) -> DegreeSummary {
+    let mut distribution = super::DegreeDistribution::default();
     let mut ranked: Vec<(String, i64)> = Vec::new();
-    for key in keys {
-        let count = inbound.get(*key).copied().unwrap_or(0);
+    for row in rows {
+        let count = degree.get(&row.id).copied().unwrap_or(0);
         match count {
             0 => distribution.zero += 1,
             1 => distribution.one += 1,
@@ -241,38 +248,19 @@ pub(super) fn summarize_citations(keys: &[&str], inbound: &HashMap<String, i64>)
             _ => distribution.six_plus += 1,
         }
         if count > 0 {
-            ranked.push(((*key).to_string(), count));
+            ranked.push((row.key.clone(), count));
         }
     }
-    let unresolved: i64 = inbound
-        .iter()
-        .filter(|(key, _)| !visible.contains(key.as_str()))
-        .map(|(_, count)| *count)
-        .sum();
     ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let total: i64 = ranked.iter().map(|(_, count)| count).sum();
-    ranked.truncate(TOP_CITED);
+    ranked.truncate(TOP_CONNECTED);
     let top_total: i64 = ranked.iter().map(|(_, count)| count).sum();
-    CitationResult {
+    DegreeSummary {
         top: ranked,
         total,
         tail: total - top_total,
-        unresolved,
         distribution,
     }
-}
-
-pub(super) fn citation_summary(conn: &Connection, indexed: &[RowInfo]) -> Result<CitationResult> {
-    let inbound_rows = rows(
-        conn,
-        "SELECT l.to_key, count(*) FROM memory_link l JOIN memory m ON m.id = l.from_id \
-          WHERE l.to_type = 'memory' AND {pred} GROUP BY l.to_key",
-        &[],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
-    )?;
-    let inbound: HashMap<String, i64> = inbound_rows.into_iter().collect();
-    let keys: Vec<&str> = indexed.iter().map(|row| row.key.as_str()).collect();
-    Ok(summarize_citations(&keys, &inbound))
 }
 
 pub(super) struct Rankings {

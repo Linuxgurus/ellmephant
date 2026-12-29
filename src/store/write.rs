@@ -31,37 +31,6 @@ fn resolve_key(conn: &Connection, mem: &Memory) -> Result<Key> {
     )))
 }
 
-fn non_self_links(key: &str, body: &str) -> Vec<(links::Kind, String)> {
-    links::extract_links(body)
-        .into_iter()
-        .filter(|(kind, target)| !(*kind == links::Kind::Memory && target == key))
-        .collect()
-}
-
-fn reply_link((_kind, target): (links::Kind, String)) -> String {
-    target
-}
-
-pub(in crate::store) fn write_links(
-    conn: &Connection,
-    id: i64,
-    key: &str,
-    body: &str,
-) -> Result<()> {
-    conn.execute(
-        "DELETE FROM memory_link WHERE from_id = ?1 AND rel = 'see'",
-        params![id],
-    )?;
-    for (kind, target) in non_self_links(key, body) {
-        conn.execute(
-            "INSERT OR IGNORE INTO memory_link (from_id, to_key, to_type, rel)
-             VALUES (?1, ?2, ?3, 'see')",
-            params![id, target, kind.as_str()],
-        )?;
-    }
-    Ok(())
-}
-
 pub fn add(conn: &Connection, mem: &Memory) -> Result<(i64, Key)> {
     check_body(&mem.body)?;
     if let Some(stamp) = &mem.keep_until {
@@ -261,15 +230,6 @@ pub(in crate::store) fn merge_in_tx(
     let now = crate::store::clock::now(conn)?;
     let existing =
         get(conn, &key)?.filter(|m| crate::store::clock::live(m.keep_until.as_deref(), &now));
-    let prior_links: HashSet<String> = existing
-        .as_ref()
-        .map(|m| {
-            non_self_links(key.as_str(), &m.body)
-                .into_iter()
-                .map(reply_link)
-                .collect()
-        })
-        .unwrap_or_default();
     let was_tags = existing
         .as_ref()
         .map(|m| m.tags.clone())
@@ -313,21 +273,26 @@ pub(in crate::store) fn merge_in_tx(
     } else {
         None
     };
-    let links = if conflict.is_some() {
-        Vec::new()
-    } else {
-        non_self_links(key.as_str(), &mem.body)
-            .into_iter()
-            .map(reply_link)
-            .filter(|link| !prior_links.contains(link))
-            .collect()
-    };
+    let mut applied_links: Vec<String> = Vec::new();
+    if conflict.is_none()
+        && let Some(specs) = &patch.links
+    {
+        for spec in specs {
+            let change = links::relate_tx(tx, &key, &spec.key, &spec.why, writer)?;
+            if change.created || change.updated {
+                let neighbour = spec.key.to_string();
+                if !applied_links.contains(&neighbour) {
+                    applied_links.push(neighbour);
+                }
+            }
+        }
+    }
     Ok(MergeOutcome {
         key,
         created: created && conflict.is_none(),
         queued,
         body_chars: mem.body.chars().count(),
-        links,
+        links: applied_links,
         conflict,
         style,
         from_record: mem.from_record,
@@ -448,7 +413,6 @@ fn apply(tx: &Connection, mem: &Memory, prepared: &Prepared) -> Result<i64> {
         }
         None => insert_row(tx, &prepared.key, mem)?,
     };
-    write_links(tx, id, &prepared.key, &mem.body)?;
     if pending {
         encode::enqueue_memory(
             tx,

@@ -232,25 +232,66 @@ async fn tools_round_trip_over_the_transport() {
         serde_json::json!({
             "key": "infra-observability",
             "title": "Observability",
-            "body": "Dashboards are in Grafana; see [[infra-logs]] for the pipeline."
+            "body": "Dashboards are in Grafana; linked to the logs pipeline."
         }),
     )
     .await;
-    let back = call(
+    let related = call(
         &client,
-        "memory_backlinks",
-        serde_json::json!({ "key": "infra-logs" }),
+        "memory_relate",
+        serde_json::json!({
+            "a": "infra-observability",
+            "b": "infra-logs",
+            "why": "same pipeline as logs"
+        }),
     )
     .await;
-    let back: serde_json::Value = serde_json::from_str(&text(&back)).expect("backlinks json");
+    assert!(!related.is_error.unwrap_or(false), "{}", text(&related));
+    let got = call(
+        &client,
+        "memory_get",
+        serde_json::json!({ "key": "infra-logs", "audit": true }),
+    )
+    .await;
+    let got: serde_json::Value = serde_json::from_str(&text(&got)).expect("memory json");
     assert_eq!(
-        back["cols"],
-        serde_json::json!(["key", "title", "from_type"])
-    );
-    assert_eq!(
-        back["backlinks"][0][0],
+        got["links"][0]["key"],
         serde_json::json!("infra-observability")
     );
+    assert_eq!(
+        got["links"][0]["why"],
+        serde_json::json!("same pipeline as logs")
+    );
+    let same = call(
+        &client,
+        "memory_get",
+        serde_json::json!({ "key": "infra-observability", "audit": true }),
+    )
+    .await;
+    let same: serde_json::Value = serde_json::from_str(&text(&same)).expect("memory json");
+    assert_eq!(same["links"][0]["key"], serde_json::json!("infra-logs"));
+    let bad_why = call(
+        &client,
+        "memory_relate",
+        serde_json::json!({ "a": "infra-observability", "b": "infra-logs", "why": "related" }),
+    )
+    .await;
+    assert!(bad_why.is_error.unwrap_or(false), "{}", text(&bad_why));
+    let unrelated = call(
+        &client,
+        "memory_unrelate",
+        serde_json::json!({ "a": "infra-logs", "b": "infra-observability" }),
+    )
+    .await;
+    assert!(!unrelated.is_error.unwrap_or(false), "{}", text(&unrelated));
+    let gone_link = call(
+        &client,
+        "memory_get",
+        serde_json::json!({ "key": "infra-logs", "audit": true }),
+    )
+    .await;
+    let gone_link: serde_json::Value = serde_json::from_str(&text(&gone_link)).expect("json");
+    assert_eq!(gone_link["links"], serde_json::json!([]));
     settle(dir.path());
 
     let upserted = call(
@@ -332,7 +373,10 @@ async fn tools_round_trip_over_the_transport() {
     let r = call(
         &client,
         "memory_upsert",
-        serde_json::json!({ "key": "merge-ref", "title": "ref", "body": "see [[merge-old]]" }),
+        serde_json::json!({
+            "key": "merge-ref", "title": "ref", "body": "ref",
+            "links": [{ "key": "merge-old", "why": "extends" }]
+        }),
     )
     .await;
     assert!(!r.is_error.unwrap_or(false), "{}", text(&r));
@@ -349,8 +393,8 @@ async fn tools_round_trip_over_the_transport() {
     assert_eq!(out["into"], serde_json::json!("merge-new"));
     assert_eq!(
         out["bodies"],
-        serde_json::json!(1),
-        "the referrer was rewritten"
+        serde_json::json!(0),
+        "bodies are not rewritten; edges remap by row id"
     );
     assert_eq!(
         out["integrated"],
@@ -371,11 +415,10 @@ async fn tools_round_trip_over_the_transport() {
         serde_json::json!({ "key": "merge-ref" }),
     )
     .await;
-    assert!(
-        text(&referrer).contains("[[merge-new]]"),
-        "the reference followed the merge: {}",
-        text(&referrer)
-    );
+    let referrer: serde_json::Value = serde_json::from_str(&text(&referrer)).expect("json");
+    assert_eq!(referrer["body"], serde_json::json!("ref"));
+    assert_eq!(referrer["links"][0]["key"], serde_json::json!("merge-new"));
+    assert_eq!(referrer["links"][0]["why"], serde_json::json!("extends"));
 
     for (key, body) in [
         ("fold-source", "line from the source"),
@@ -755,50 +798,65 @@ async fn upsert_patches_one_field_over_the_transport() {
     let g: serde_json::Value = serde_json::from_str(&text(&got)).expect("json");
     assert_eq!(g["tags"], serde_json::json!([]));
 
+    for neighbour in ["other", "chronos", "elsewhere", "fresh"] {
+        call(
+            &client,
+            "memory_upsert",
+            serde_json::json!({
+                "key": neighbour, "title": neighbour, "body": "a neighbour body"
+            }),
+        )
+        .await;
+    }
+
     let linked = call(
         &client,
         "memory_upsert",
         serde_json::json!({
-            "key": "note", "body": "the facts [[other]] and [[chronos]]"
+            "key": "note",
+            "links": [
+                { "key": "other", "why": "extends" },
+                { "key": "chronos", "why": "same incident as" }
+            ]
         }),
     )
     .await;
     let v: serde_json::Value = serde_json::from_str(&text(&linked)).expect("json");
-    assert_eq!(v["body_chars"], serde_json::json!(35));
+    assert_eq!(v["body_chars"], serde_json::json!(9));
     assert_eq!(
         v["links"],
         serde_json::json!(["other", "chronos"]),
-        "the reply names the edges in the written body"
+        "the reply names the judged edges this write created"
     );
 
     let self_link = call(
         &client,
         "memory_upsert",
         serde_json::json!({
-            "key": "selfy", "title": "Selfy", "body": "see [[selfy]] and [[elsewhere]]"
+            "key": "selfy", "title": "Selfy", "body": "body",
+            "links": [{ "key": "selfy", "why": "extends" }]
         }),
     )
     .await;
-    let v: serde_json::Value = serde_json::from_str(&text(&self_link)).expect("json");
-    assert_eq!(
-        v["links"],
-        serde_json::json!(["elsewhere"]),
-        "a self-link is not an edge and is excluded from the reply"
-    );
+    assert!(self_link.is_error.unwrap_or(false), "{}", text(&self_link));
 
     let grown = call(
         &client,
         "memory_upsert",
         serde_json::json!({
-            "key": "selfy", "body": "keep [[elsewhere]], add [[fresh]] and [[selfy]]"
+            "key": "selfy",
+            "title": "Selfy",
+            "body": "body two",
+            "links": [{ "key": "fresh", "why": "supersedes" }]
         }),
     )
     .await;
+    assert!(!grown.is_error.unwrap_or(false), "{}", text(&grown));
     let v: serde_json::Value = serde_json::from_str(&text(&grown)).expect("json");
     assert_eq!(
         v["links"],
         serde_json::json!(["fresh"]),
-        "an update reports only edges the previous body did not carry"
+        "an update names the judged edge it created"
     );
 
     let non_body = call(
@@ -811,7 +869,7 @@ async fn upsert_patches_one_field_over_the_transport() {
     assert_eq!(
         v["links"],
         serde_json::json!([]),
-        "a patch that does not touch the body creates no edges"
+        "a patch that does not name links creates none"
     );
 
     let bad = call(

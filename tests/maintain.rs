@@ -5,7 +5,7 @@ use common::temp_store;
 use ellmephant::db;
 use ellmephant::embed::{Embedder, HashEmbedder, VecSpec, projection};
 use ellmephant::index::vec;
-use ellmephant::store::{self, Memory, links, maintain, short_term_vec};
+use ellmephant::store::{self, Memory, maintain, short_term_vec};
 use rusqlite::{Connection, params};
 
 fn memory(key: &str, body: &str, tags_: &[&str]) -> Memory {
@@ -254,51 +254,27 @@ fn a_projection_rebuild_clears_short_term_vec_and_resets_encoded_at() {
 }
 
 #[test]
-fn reembed_rebuilds_the_link_graph_from_the_bodies() {
+fn reembed_never_touches_judged_links() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");
     let embedder = HashEmbedder::new(8);
-    let a = add(&conn, &embedder, "a", "points at [[b]]", &[]);
+    add(&conn, &embedder, "a", "the source", &[]);
     add(&conn, &embedder, "b", "the target", &[]);
-    assert_eq!(edge_count(&conn), 1);
-
-    conn.execute(
-        "INSERT INTO memory_link (from_id, to_key, to_type, rel) VALUES (?1, 'ghost', 'memory', 'see')",
-        params![a],
+    ellmephant::store::links::relate(
+        &conn,
+        &ellmephant::names::Key::new("a").unwrap(),
+        &ellmephant::names::Key::new("b").unwrap(),
+        "extends",
+        &ellmephant::names::Pen::new("tester").unwrap(),
     )
-    .expect("stale edge");
-    assert_eq!(edge_count(&conn), 2, "[[b]] plus the stale [[ghost]]");
-
-    let report = maintain::reembed(&conn, &VecSpec::of(&embedder), "").expect("reembed");
-    assert_eq!(report.linked, 2, "both rows were re-parsed");
-    assert_eq!(
-        edge_count(&conn),
-        1,
-        "the stale edge is gone; [[b]] remains"
-    );
-    assert!(links::dangling(&conn).unwrap().is_empty());
-}
-
-#[test]
-fn reparse_applies_the_code_span_rule_to_an_existing_body() {
-    let (_dir, paths) = temp_store();
-    let conn = db::open(&paths).expect("open");
-    let embedder = HashEmbedder::new(8);
-    let a = add(&conn, &embedder, "doc", "write `[[key]]` to link", &[]);
-    assert_eq!(edge_count(&conn), 0);
-
-    conn.execute(
-        "INSERT INTO memory_link (from_id, to_key, to_type, rel) VALUES (?1, 'key', 'memory', 'see')",
-        params![a],
-    )
-    .expect("legacy edge");
+    .expect("relate");
     assert_eq!(edge_count(&conn), 1);
 
     maintain::reembed(&conn, &VecSpec::of(&embedder), "").expect("reembed");
     assert_eq!(
         edge_count(&conn),
-        0,
-        "the code-span token is no longer an edge"
+        1,
+        "a re-embed leaves the link table alone"
     );
 }
 
@@ -499,17 +475,4 @@ fn a_half_deleted_row_can_be_deleted_again() {
         1,
         "one tombstone, not two"
     );
-}
-
-#[test]
-fn maintain_reparse_rebuilds_edges_and_counts_them() {
-    let (_dir, paths) = temp_store();
-    let conn = db::open(&paths).expect("open");
-    let embedder = HashEmbedder::new(8);
-    add(&conn, &embedder, "a", "see [[b]]", &[]);
-    add(&conn, &embedder, "b", "target", &[]);
-    let report = maintain::reparse(&conn).expect("reparse");
-    assert_eq!(report.rows, 2);
-    assert_eq!(report.edges, 1);
-    assert_eq!(edge_count(&conn), 1);
 }

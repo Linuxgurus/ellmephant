@@ -10,7 +10,7 @@ use axum::response::Response;
 use rusqlite::{Connection, OpenFlags};
 
 use crate::config::{Config, Paths};
-use crate::store::{encode, links, tags};
+use crate::store::{encode, tags};
 use crate::{db, index};
 
 fn now_ms() -> u64 {
@@ -127,7 +127,6 @@ pub(crate) struct HealthReport {
     pub(crate) vectors: i64,
     pub(crate) projection: String,
     pub(crate) links: i64,
-    pub(crate) links_dangling: usize,
     pub(crate) tags: usize,
     pub(crate) versions: i64,
     pub(crate) version_bytes: i64,
@@ -155,7 +154,6 @@ impl HealthReport {
             vectors: 0,
             projection: "unknown".to_string(),
             links: 0,
-            links_dangling: 0,
             tags: 0,
             versions: 0,
             version_bytes: 0,
@@ -185,10 +183,7 @@ impl HealthReport {
             "vectors", self.vectors, self.memories
         ));
         out.push_str(&format!("  {:<12}{}\n", "projection", self.projection));
-        out.push_str(&format!(
-            "  {:<12}{} edge(s), {} dangling\n",
-            "links", self.links, self.links_dangling
-        ));
+        out.push_str(&format!("  {:<12}{} edge(s)\n", "links", self.links));
         out.push_str(&format!("  {:<12}{} tag(s)\n", "tags", self.tags));
         out.push_str(&format!(
             "  {:<12}{} row(s), {} bytes\n",
@@ -240,7 +235,6 @@ impl HealthReport {
             "vectors": self.vectors,
             "projection": self.projection,
             "links": self.links,
-            "links_dangling": self.links_dangling,
             "tags": self.tags,
             "versions": self.versions,
             "version_bytes": self.version_bytes,
@@ -266,7 +260,6 @@ pub(crate) fn probe(paths: &Paths, watch: &LockWatch, started: Instant) -> Healt
         vectors: 0,
         projection: "unrecorded".to_string(),
         links: 0,
-        links_dangling: 0,
         tags: 0,
         versions: 0,
         version_bytes: 0,
@@ -320,7 +313,6 @@ fn read_store(paths: &Paths, report: &mut HealthReport) -> crate::error::Result<
     };
     let stale = index::vec::projection_stale(&conn)?;
     report.links = conn.query_row("SELECT count(*) FROM memory_link", [], |r| r.get(0))?;
-    report.links_dangling = links::dangling(&conn)?.len();
     report.tags = tags::list(&conn)?.len();
     let (versions, version_bytes) = crate::store::version::count(&conn)?;
     report.versions = versions;

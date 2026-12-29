@@ -146,3 +146,22 @@ pub fn mail_surrogate_revoke(
     let surrogate = Pen::new(surrogate)?;
     session.mail_revoke(&grantor, &surrogate)
 }
+
+pub fn memory_relate(
+    session: &Session,
+    caller: &Pen,
+    a: &Key,
+    b: &Key,
+    why: &str,
+) -> Result<crate::store::links::LinkChange> {
+    session.relate(caller, a, b, why)
+}
+
+pub fn memory_unrelate(
+    session: &Session,
+    caller: &Pen,
+    a: &Key,
+    b: &Key,
+) -> Result<crate::store::links::UnlinkOutcome> {
+    session.unrelate(caller, a, b)
+}

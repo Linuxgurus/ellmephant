@@ -36,6 +36,14 @@ fn rename_is_one_transaction_and_links_follow_it() {
     add(&conn, "old", "the old body", Some("tester"));
     add(&conn, "ref", "see [[old]] and `[[old]]`", Some("tester"));
     add(&conn, "other", "unrelated", Some("tester"));
+    links::relate(
+        &conn,
+        &Key::new("old").unwrap(),
+        &Key::new("other").unwrap(),
+        "extends",
+        &Pen::new("tester").unwrap(),
+    )
+    .unwrap();
     let before_versions: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM memory_version WHERE type = 'memory' AND key = 'old'",
@@ -52,11 +60,8 @@ fn rename_is_one_transaction_and_links_follow_it() {
     )
     .expect("rename");
     assert_eq!(out.key, "renamed");
-    assert_eq!(
-        out.bodies, 1,
-        "the referrer's prose token moved; the code span did not"
-    );
-    assert_eq!(out.edges, 1, "the link edge repointed");
+    assert_eq!(out.bodies, 0, "rename rewrites no body");
+    assert_eq!(out.edges, 0, "edges are by id and need no rewrite");
     assert_eq!(out.versions_retained, before_versions);
 
     assert!(store::get(&conn, "old").unwrap().is_none());
@@ -67,9 +72,12 @@ fn rename_is_one_transaction_and_links_follow_it() {
     );
     assert_eq!(
         store::get(&conn, "ref").unwrap().unwrap().body,
-        "see [[renamed]] and `[[old]]`",
-        "only prose links are rewritten"
+        "see [[old]] and `[[old]]`",
+        "prose is never rewritten"
     );
+    let from_new = links::links_of(&conn, "renamed").unwrap();
+    assert_eq!(from_new.len(), 1);
+    assert_eq!(from_new[0].key, "other");
 }
 
 #[test]

@@ -29,6 +29,7 @@ pub async fn memory_get(
                 &MemoryCard {
                     mem: &past,
                     version: Some(n),
+                    links: None,
                 },
             ),
             Ok(None) => Err(ApiError::not_found(
@@ -38,57 +39,32 @@ pub async fn memory_get(
             Err(e) => Err(ApiError::store(json, e)),
         };
     }
+    let show_key = lookup.clone();
     match server
-        .with_read("memory_get", move |s| s.show(&lookup))
+        .with_read("memory_get", move |s| s.show(&show_key))
         .await
     {
         Ok(mut mem) => {
             if !audit && let Some(seen) = server.bump_visit(&key) {
                 mem.visits = seen;
             }
+            let links_key = lookup.clone();
+            let links = match server
+                .with_read("memory_get", move |s| s.links_of(&links_key))
+                .await
+            {
+                Ok(links) => links,
+                Err(e) => return Err(ApiError::store(json, e)),
+            };
             present(
                 StatusCode::OK,
                 json,
                 &MemoryCard {
                     mem: &mem,
                     version: None,
+                    links: Some(links),
                 },
             )
-        }
-        Err(e) => Err(ApiError::store(json, e)),
-    }
-}
-
-pub async fn backlinks(
-    server: Server,
-    _caller: crate::identity::Caller,
-    Path(key): Path<String>,
-    RawQuery(raw): RawQuery,
-) -> ApiResult<Response> {
-    let json = Params::parse(raw.as_deref()).json();
-    let lookup = crate::names::Key::new(&key).map_err(|e| ApiError::store(json, e))?;
-    match server
-        .with_read("memory_backlinks", move |s| s.backlinks(&lookup))
-        .await
-    {
-        Ok(rows) => {
-            let wire = backlinks_to_wire_json(&rows).map_err(|e| ApiError::store(json, e))?;
-            present(StatusCode::OK, json, &Table::new("backlinks", wire))
-        }
-        Err(e) => Err(ApiError::store(json, e)),
-    }
-}
-
-pub async fn dangling(
-    server: Server,
-    _caller: crate::identity::Caller,
-    RawQuery(raw): RawQuery,
-) -> ApiResult<Response> {
-    let json = Params::parse(raw.as_deref()).json();
-    match server.with_read("memory_dangling", |s| s.dangling()).await {
-        Ok(audit) => {
-            let wire = dangling_to_wire_json(&audit).map_err(|e| ApiError::store(json, e))?;
-            present(StatusCode::OK, json, &Table::new("dangling", wire))
         }
         Err(e) => Err(ApiError::store(json, e)),
     }

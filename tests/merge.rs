@@ -205,7 +205,7 @@ fn empty_clears_where_it_is_a_fact_and_is_refused_where_it_is_not() {
 }
 
 #[test]
-fn a_body_write_moves_the_link_graph() {
+fn a_body_write_never_derives_links_and_upsert_links_can_move_them() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");
     let embedder = HashEmbedder::new(DIM);
@@ -223,12 +223,27 @@ fn a_body_write_moves_the_link_graph() {
         },
     )
     .expect("merge body");
-
-    let back = links::backlinks(&conn, "target").expect("backlinks");
     assert!(
-        back.iter().any(|b| b.key == key),
-        "the link graph moves with the body: {back:?}"
+        links::links_of(&conn, "target").unwrap().is_empty(),
+        "authoring [[key]] prose is inert; links are judged edges"
     );
+
+    common::merge_now(
+        &conn,
+        &embedder,
+        &store::Patch {
+            keep_until: None,
+            acted_by: None,
+            links: Some(vec![store::LinkSpec {
+                key: TryInto::<ellmephant::names::Key>::try_into("target").unwrap(),
+                why: "extends".into(),
+            }]),
+            ..bare(&key)
+        },
+    )
+    .expect("merge links");
+    let back = links::links_of(&conn, "target").unwrap();
+    assert!(back.iter().any(|b| b.key == key), "{back:?}");
 }
 
 #[test]
@@ -297,6 +312,7 @@ fn key_is_an_address_not_a_field() {
             version_note: None,
             expected_version: None,
             force: false,
+            links: None,
         },
     )
     .expect("merge everything");
@@ -536,8 +552,8 @@ wait for the green light.";
     assert!(err.contains("SUPERSEDED"), "the word that fired: {err}");
     assert!(err.contains("memory_delete"), "the exit deletes: {err}");
     assert!(
-        err.to_lowercase().contains("wikilink"),
-        "the exit must not trade one rot for a dangling edge: {err}"
+        err.contains("memory_relate") && !err.to_lowercase().contains("wikilink"),
+        "the exit points at judged edges, not prose tokens: {err}"
     );
     assert!(err.contains("force: true"), "the override is named: {err}");
     assert!(

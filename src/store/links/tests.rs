@@ -1,28 +1,6 @@
 use super::*;
 
 #[test]
-fn rewrite_links_touches_prose_and_leaves_inert_shapes_alone() {
-    let (out, changed) = rewrite_links("see [[from]] and `[[from]]`", "from", "to");
-    assert!(changed);
-    assert_eq!(out, "see [[to]] and `[[from]]`");
-
-    let (out, changed) = rewrite_links("only `[[from]]` here", "from", "to");
-    assert!(!changed, "a code-span token is not an edge");
-    assert_eq!(out, "only `[[from]]` here");
-
-    let (out, changed) = rewrite_links("[[other]] and [[from|alias]]", "from", "to");
-    assert!(
-        !changed,
-        "a different key and an unparseable shape stay verbatim"
-    );
-    assert_eq!(out, "[[other]] and [[from|alias]]");
-
-    let (out, changed) = rewrite_links("a `code` b", "from", "to");
-    assert!(!changed);
-    assert_eq!(out, "a `code` b", "backticks are re-emitted exactly");
-}
-
-#[test]
 fn finds_and_dedupes_in_order() {
     let body = "see [[b]] then [[a]] and [[b]] again";
     assert_eq!(
@@ -86,24 +64,26 @@ fn no_links_is_empty() {
 }
 
 #[test]
-fn backlinks_wire_is_positional_with_a_cols_header() {
-    let rows = vec![
-        Backlink {
-            key: "a".into(),
-            title: "A".into(),
-            from_type: Kind::Memory,
-        },
-        Backlink {
-            key: "b".into(),
-            title: "B".into(),
-            from_type: Kind::Memory,
-        },
-    ];
-    let wire = crate::wire::links::backlinks_to_wire_json(&rows).unwrap();
-    let v: serde_json::Value = serde_json::from_str(&wire).unwrap();
-    assert_eq!(v["cols"], serde_json::json!(["key", "title", "from_type"]));
-    assert_eq!(v["backlinks"][0], serde_json::json!(["a", "A", "memory"]));
-    assert_eq!(v["backlinks"][1], serde_json::json!(["b", "B", "memory"]));
-    assert!(!wire.contains("\"key\":"), "no per-row keys: {wire}");
-    assert_eq!(wire.lines().count(), 4, "scannable rows: {wire}");
+fn strip_active_tokens_replaces_prose_with_key_and_leaves_code_untouched() {
+    let (out, n) = strip_active_tokens("see [[old]] and `[[old]]` too");
+    assert_eq!(out, "see old and `[[old]]` too");
+    assert_eq!(n, 1);
+    assert!(verify_strip("see [[old]] and `[[old]]` too", &out));
+    assert!(!verify_strip(
+        "see [[old]] and `[[old]]` too",
+        "see old and `[[old]]` changed"
+    ));
+}
+
+#[test]
+fn why_validation_refuses_empty_long_newline_and_bare_placeholders() {
+    assert!(validate_why("extends").is_ok());
+    for bad in [
+        "", "  ", "see", "See Also", "RELATED", "similar", "link", "links",
+    ] {
+        assert!(validate_why(bad).is_err(), "{bad:?}");
+    }
+    assert!(validate_why("one\nline").is_err());
+    assert!(validate_why(&"x".repeat(121)).is_err());
+    assert_eq!(validate_why(&"x".repeat(120)).unwrap().len(), 120);
 }

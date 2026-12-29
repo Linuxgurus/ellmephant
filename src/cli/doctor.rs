@@ -26,22 +26,6 @@ pub fn run(paths: &Paths, cfg: &Config, spec: &model::Spec, verify: bool) -> Res
     Ok(())
 }
 
-pub fn reparse(paths: &Paths, cfg: &Config) -> Result<()> {
-    paths.ensure()?;
-    let conn = db::open_with(paths, cfg)?;
-    let report = maintain::reparse(&conn)?;
-    println!(
-        "re-parsed {} document(s); the graph now holds {} edge(s)",
-        report.rows, report.edges
-    );
-    let audit = links::audit(&conn)?;
-    println!(
-        "  dangling targets  {}",
-        links::dangling_targets(&audit.dangling)
-    );
-    Ok(())
-}
-
 fn print_env(paths: &Paths, cfg: &Config, schema: i32, objects: i64, conn: &Connection) {
     println!("ellmephant {}", crate::VERSION);
     println!("  root           {}", paths.root().display());
@@ -139,9 +123,15 @@ fn print_index_health(conn: &Connection) -> Result<()> {
     }
 
     let edges: i64 = conn.query_row("SELECT count(*) FROM memory_link", [], |r| r.get(0))?;
-    let audit = links::audit(conn)?;
-    let dangling = links::dangling_targets(&audit.dangling);
-    println!("  links          {edges} edge(s), {dangling} dangling");
+    let legacy: i64 = conn.query_row(
+        "SELECT count(*) FROM memory_link WHERE why LIKE ?1",
+        [format!("{}%", links::LEGACY_WHY_PREFIX)],
+        |r| r.get(0),
+    )?;
+    println!(
+        "  links          {edges} edge(s), {} judged, {legacy} legacy",
+        edges - legacy
+    );
     let tag_count = tags::list(conn)?.len();
     println!("  tags           {tag_count} tag(s)");
     let (versions, version_bytes) = version::count(conn)?;

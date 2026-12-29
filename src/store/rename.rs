@@ -4,7 +4,7 @@ use serde::Serialize;
 use crate::embed::projection;
 use crate::error::{Error, Result};
 use crate::names::{Key, Pen};
-use crate::store::links::{Kind, rewrite_bodies};
+use crate::store::links::Kind;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RenameOutcome {
@@ -82,12 +82,8 @@ fn rename_inner(
           WHERE id = ?1",
         params![id, new, actor],
     )?;
-    let bodies = rewrite_bodies(&tx, &old, &new, None, &format!("rename {old} -> {new}"))?;
-    let edges = tx.execute(
-        "UPDATE OR REPLACE memory_link SET to_key = ?2
-          WHERE to_key = ?1 AND to_type = 'memory'",
-        params![old, new],
-    )?;
+    let bodies = 0;
+    let edges = 0;
     crate::store::encode::enqueue(
         &tx,
         &Kind::Memory.keyslug(&new),

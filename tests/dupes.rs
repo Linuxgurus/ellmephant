@@ -433,10 +433,17 @@ fn row_id(conn: &rusqlite::Connection, key: &str) -> i64 {
 }
 
 fn cite(conn: &rusqlite::Connection, from: &str, to: &str) {
-    let id = row_id(conn, from);
+    let from_id = row_id(conn, from);
+    let to_id = row_id(conn, to);
+    let (a_id, b_id) = if from_id < to_id {
+        (from_id, to_id)
+    } else {
+        (to_id, from_id)
+    };
     conn.execute(
-        "INSERT OR IGNORE INTO memory_link (from_id, to_key, rel, to_type) VALUES (?1, ?2, 'see', 'memory')",
-        rusqlite::params![id, to],
+        "INSERT OR IGNORE INTO memory_link (a_id, b_id, why, asserted_by, asserted_at)
+         VALUES (?1, ?2, 'extends', 'tester', datetime('now'))",
+        rusqlite::params![a_id, b_id],
     )
     .unwrap();
 }

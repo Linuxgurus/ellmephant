@@ -1,6 +1,5 @@
 pub mod dupes;
 pub mod garbage;
-pub mod links;
 pub mod search;
 
 use serde::Serialize;

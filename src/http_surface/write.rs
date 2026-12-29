@@ -817,53 +817,6 @@ pub async fn rebalance(
     )
 }
 
-pub async fn reparse(
-    State(state): State<HttpState>,
-    server: Server,
-    caller: crate::identity::Caller,
-    RawQuery(raw): RawQuery,
-    headers: HeaderMap,
-) -> ApiResult<Response> {
-    let json = Params::parse(raw.as_deref()).json();
-    let scope = authorize(&state, &headers, json)?;
-    let caller = proven_pen(&caller, json)?;
-    match server
-        .with_store("memory_reparse", move |s| s.reparse())
-        .await
-    {
-        Ok(report) => {
-            tracing::info!(
-                area = scope.area,
-                pen = %caller,
-                rows = report.rows,
-                edges = report.edges,
-                "re-parsed the link graph over http"
-            );
-            present(
-                StatusCode::OK,
-                json,
-                &super::report(
-                    report,
-                    |report| {
-                        json_ok(serde_json::json!({
-                            "status": "reparsed",
-                            "rows": report.rows,
-                            "edges": report.edges,
-                        }))
-                    },
-                    |report| {
-                        format!(
-                            "re-parsed {} document(s); the graph now holds {} edge(s)",
-                            report.rows, report.edges
-                        )
-                    },
-                ),
-            )
-        }
-        Err(e) => Err(ApiError::store(json, e)),
-    }
-}
-
 pub async fn reembed(
     State(state): State<HttpState>,
     server: Server,
@@ -993,4 +946,98 @@ pub async fn rename(
         }
         Err(e) => Err(ApiError::store(json, e)),
     }
+}
+
+pub async fn relate(
+    State(state): State<HttpState>,
+    server: Server,
+    caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Response> {
+    let json = Params::parse(raw.as_deref()).json();
+    let scope = authorize(&state, &headers, json)?;
+    let pen = proven_pen(&caller, json)?;
+    let doc = match json_body(&headers, body).await {
+        Ok(Some(v)) => v,
+        Ok(None) => return Err(ApiError::bad(json, "a JSON body is required")),
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    let a_raw = body_str(&doc, "a", json)?;
+    let b_raw = body_str(&doc, "b", json)?;
+    let why = body_str(&doc, "why", json)?;
+    let a = crate::names::Key::new(&a_raw).map_err(|e| ApiError::store(json, e))?;
+    let b = crate::names::Key::new(&b_raw).map_err(|e| ApiError::store(json, e))?;
+    let out = server
+        .with_store("memory_relate", move |s| {
+            crate::ops::memory_relate(s, &pen, &a, &b, &why)
+        })
+        .await
+        .map_err(|e| ApiError::store(json, e))?;
+    tracing::info!(
+        area = scope.area,
+        a = %out.a,
+        b = %out.b,
+        "memories related over http"
+    );
+    present(
+        StatusCode::OK,
+        json,
+        &report(
+            out,
+            |out| json_ok(serde_json::to_value(out).unwrap_or_default()),
+            |out| format!("related {} <-> {}: {}", out.a, out.b, out.why),
+        ),
+    )
+}
+
+pub async fn unrelate(
+    State(state): State<HttpState>,
+    server: Server,
+    caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Response> {
+    let json = Params::parse(raw.as_deref()).json();
+    let scope = authorize(&state, &headers, json)?;
+    let pen = proven_pen(&caller, json)?;
+    let doc = match json_body(&headers, body).await {
+        Ok(Some(v)) => v,
+        Ok(None) => return Err(ApiError::bad(json, "a JSON body is required")),
+        Err(e) => return Err(ApiError::bad(json, e)),
+    };
+    let a_raw = body_str(&doc, "a", json)?;
+    let b_raw = body_str(&doc, "b", json)?;
+    let a = crate::names::Key::new(&a_raw).map_err(|e| ApiError::store(json, e))?;
+    let b = crate::names::Key::new(&b_raw).map_err(|e| ApiError::store(json, e))?;
+    let out = server
+        .with_store("memory_unrelate", move |s| {
+            crate::ops::memory_unrelate(s, &pen, &a, &b)
+        })
+        .await
+        .map_err(|e| ApiError::store(json, e))?;
+    tracing::info!(
+        area = scope.area,
+        a = %out.a,
+        b = %out.b,
+        removed = out.removed,
+        "memories unrelated over http"
+    );
+    present(
+        StatusCode::OK,
+        json,
+        &report(
+            out,
+            |out| json_ok(serde_json::to_value(out).unwrap_or_default()),
+            |out| {
+                if out.removed {
+                    format!("unrelated {} <-> {}", out.a, out.b)
+                } else {
+                    format!("no edge between {} and {}", out.a, out.b)
+                }
+            },
+        ),
+    )
 }

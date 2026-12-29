@@ -75,7 +75,7 @@ impl MemoryServer {
 
     #[tool(
         name = "memory_delete",
-        description = "Kill one memory by `key` — gone from search and from `memory_get`, no undo. Nothing is LOST: the delete snapshots the state it removes first, so its VERSIONS remain and the NEWEST of them is the content it held (`memory_history KEY`). `memory_history_erase` is the act that truly destroys. Expiry (`keep_until`) is the OPPOSITE promise: a row past its deadline is purged without a snapshot, so no version survives it — delete is recoverable, expiry is not. Use `memory_merge` when another memory should absorb it: a bare delete leaves every `[[key]]` pointing at it dangling, and `memory_stats` will report the store as damaged. Unsure rather than wrong? Reword it instead.",
+        description = "Kill one memory by `key` — gone from search and from `memory_get`, no undo. Nothing is LOST: the delete snapshots the state it removes first, so its VERSIONS remain and the NEWEST of them is the content it held (`memory_history KEY`). `memory_history_erase` is the act that truly destroys. Expiry (`keep_until`) is the OPPOSITE promise: a row past its deadline is purged without a snapshot, so no version survives it — delete is recoverable, expiry is not. Every `memory_link` edge touching it cascades away with the row (links are by id; there are no dangling tokens to repair). Use `memory_merge` when another memory should absorb it. Unsure rather than wrong? Reword it instead.",
         annotations(
             title = "Delete memory",
             read_only_hint = false,
@@ -477,7 +477,7 @@ impl MemoryServer {
 
     #[tool(
         name = "memory_rename",
-        description = "Rename one memory from `key` to `new_key` in ONE transaction, with NO content change: the row keeps identical title, body and tags; every prose `[[key]]` (never inside code spans) is rewritten to `[[new_key]]` and snapshotted first, link-table edges repointed; versions stay addressed under the OLD key. Refuses if `new_key` already exists (a rename is never a merge). Protected rows need their live lease. Reports bodies rewritten, edges repointed and versions retained.",
+        description = "Rename one memory from `key` to `new_key` in ONE transaction, with NO content change: the row keeps identical title, body and tags; links are edges by row id so they follow the row untouched and bodies are not rewritten; versions stay addressed under the OLD key. Refuses if `new_key` already exists (a rename is never a merge). Protected rows need their live lease. Reports `bodies: 0`, `edges: 0` and versions retained.",
         annotations(
             title = "Rename memory",
             read_only_hint = false,
@@ -508,6 +508,85 @@ impl MemoryServer {
             bodies = out.bodies,
             edges = out.edges,
             "memory renamed"
+        );
+        Ok(json_ok(
+            serde_json::to_value(&out).map_err(|e| e.to_string())?,
+        ))
+    }
+    #[tool(
+        name = "memory_relate",
+        description = RELATE_DESCRIPTION,
+        annotations(
+            title = "Relate two memories",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn memory_relate(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<RelateParams>,
+    ) -> std::result::Result<String, String> {
+        let pen = caller_of(&ctx, self.declared.as_deref(), &self.paths)
+            .pen()
+            .map_err(|r| r.to_string())?
+            .clone();
+        let a = crate::names::Key::new(&p.a).map_err(|e| e.to_string())?;
+        let b = crate::names::Key::new(&p.b).map_err(|e| e.to_string())?;
+        let why = p.why;
+        let out = self
+            .with_store("memory_relate", move |s| {
+                crate::ops::memory_relate(s, &pen, &a, &b, &why)
+            })
+            .await?;
+        tracing::info!(
+            tool = "memory_relate",
+            a = %out.a,
+            b = %out.b,
+            created = out.created,
+            updated = out.updated,
+            "memories related"
+        );
+        Ok(json_ok(
+            serde_json::to_value(&out).map_err(|e| e.to_string())?,
+        ))
+    }
+
+    #[tool(
+        name = "memory_unrelate",
+        description = UNRELATE_DESCRIPTION,
+        annotations(
+            title = "Unrelate two memories",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn memory_unrelate(
+        &self,
+        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(p): Parameters<UnrelateParams>,
+    ) -> std::result::Result<String, String> {
+        let pen = caller_of(&ctx, self.declared.as_deref(), &self.paths)
+            .pen()
+            .map_err(|r| r.to_string())?
+            .clone();
+        let a = crate::names::Key::new(&p.a).map_err(|e| e.to_string())?;
+        let b = crate::names::Key::new(&p.b).map_err(|e| e.to_string())?;
+        let out = self
+            .with_store("memory_unrelate", move |s| {
+                crate::ops::memory_unrelate(s, &pen, &a, &b)
+            })
+            .await?;
+        tracing::info!(
+            tool = "memory_unrelate",
+            a = %out.a,
+            b = %out.b,
+            removed = out.removed,
+            "memories unrelated"
         );
         Ok(json_ok(
             serde_json::to_value(&out).map_err(|e| e.to_string())?,

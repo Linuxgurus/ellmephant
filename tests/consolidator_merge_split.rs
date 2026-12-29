@@ -74,18 +74,13 @@ fn memory(conn: &Connection, key_name: &str) -> Memory {
 }
 
 fn links_of(conn: &Connection, key_name: &str) -> Vec<String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT l.to_key FROM memory_link l
-               JOIN memory m ON m.id = l.from_id
-              WHERE m.key = ?1 AND l.to_type = 'memory'
-              ORDER BY l.to_key",
-        )
-        .expect("prepare");
-    stmt.query_map([key_name], |r| r.get(0))
-        .expect("query")
-        .map(|r| r.expect("link"))
-        .collect()
+    let mut keys: Vec<String> = links::links_of(conn, key_name)
+        .expect("links")
+        .into_iter()
+        .map(|l| l.key)
+        .collect();
+    keys.sort();
+    keys
 }
 
 fn queued(conn: &Connection, key_name: &str) -> bool {
@@ -174,6 +169,14 @@ fn split_turns_source_into_hub_with_linked_parts_versions_queue_and_record() {
         "stet",
         "public",
     );
+    links::relate(
+        &conn,
+        &key("referrer"),
+        &key("wide"),
+        "extends",
+        &pen("stet"),
+    )
+    .unwrap();
     let before = memory(&conn, "wide").body;
     let out = consolidator::split(
         &conn,
@@ -208,31 +211,36 @@ fn split_turns_source_into_hub_with_linked_parts_versions_queue_and_record() {
     let hub = memory(&conn, "wide");
     assert_eq!(hub.title, "Wide subject");
     assert_eq!(hub.tags, vec!["aspect".to_string()]);
-    assert!(hub.body.contains("[[part-a]]"), "{}", hub.body);
-    assert!(hub.body.contains("[[part-b]]"), "{}", hub.body);
-    assert_eq!(links_of(&conn, "wide"), vec!["part-a", "part-b"]);
+    assert!(hub.body.contains("part-a"), "{}", hub.body);
+    assert!(hub.body.contains("part-b"), "{}", hub.body);
+    assert!(!hub.body.contains("[["), "{}", hub.body);
+    assert_eq!(
+        links_of(&conn, "wide"),
+        vec!["part-a", "part-b", "referrer"]
+    );
 
     let part_a = memory(&conn, "part-a");
     assert_eq!(part_a.title, "Part A");
     assert_eq!(part_a.tags, vec!["aspect".to_string()]);
     assert!(part_a.body.starts_with("alpha fact"), "{}", part_a.body);
-    assert!(part_a.body.contains("[[wide]]"), "{}", part_a.body);
-    assert!(part_a.body.contains("[[part-b]]"), "{}", part_a.body);
+    assert!(!part_a.body.contains("[["), "{}", part_a.body);
     assert_eq!(links_of(&conn, "part-a"), vec!["part-b", "wide"]);
 
     let part_b = memory(&conn, "part-b");
     assert_eq!(part_b.tags, vec!["beta".to_string()]);
     assert!(part_b.body.starts_with("beta fact"), "{}", part_b.body);
-    assert!(part_b.body.contains("[[wide]]"), "{}", part_b.body);
-    assert!(part_b.body.contains("[[part-a]]"), "{}", part_b.body);
+    assert!(!part_b.body.contains("[["), "{}", part_b.body);
     assert_eq!(links_of(&conn, "part-b"), vec!["part-a", "wide"]);
 
     assert_eq!(memory(&conn, "referrer").body, "see [[wide]]");
-    let back = links::backlinks(&conn, "wide").expect("backlinks");
-    assert!(
-        back.iter().any(|b| b.key == "referrer"),
-        "inbound links stay on the hub: {back:?}"
+    let hub_links = links::links_of(&conn, "wide").unwrap();
+    let referrer = hub_links.iter().find(|l| l.key == "referrer").unwrap();
+    assert_eq!(
+        referrer.why, "extends",
+        "incoming judged edge stays on the hub"
     );
+    let hub_part = hub_links.iter().find(|l| l.key == "part-a").unwrap();
+    assert_eq!(hub_part.why, "split hub/part of wide");
 
     let history = store::version::history(&conn, ellmephant::store::links::Kind::Memory, "wide")
         .expect("history");
@@ -391,6 +399,14 @@ fn rebalance_moves_a_line_with_versions_links_queue_and_record() {
     );
     add_memory(&conn, "dest", "Dest", "existing", "stet", "public");
     add_memory(&conn, "target", "Target", "target body", "stet", "public");
+    links::relate(
+        &conn,
+        &key("source"),
+        &key("target"),
+        "extends",
+        &pen("stet"),
+    )
+    .unwrap();
     let source_before = memory(&conn, "source").body;
     let dest_before = memory(&conn, "dest").body;
     let out = consolidator::rebalance(
@@ -412,8 +428,11 @@ fn rebalance_moves_a_line_with_versions_links_queue_and_record() {
 
     assert_eq!(memory(&conn, "source").body, "keep this\nlast line");
     assert_eq!(memory(&conn, "dest").body, "existing\nmove me [[target]]");
-    assert!(!links_of(&conn, "source").contains(&"target".to_string()));
-    assert!(links_of(&conn, "dest").contains(&"target".to_string()));
+    assert!(
+        links_of(&conn, "source").contains(&"target".to_string()),
+        "rebalance moves prose only; judged edges stay by row id"
+    );
+    assert!(!links_of(&conn, "dest").contains(&"target".to_string()));
 
     let source_history =
         store::version::history(&conn, ellmephant::store::links::Kind::Memory, "source")
@@ -532,12 +551,17 @@ fn merge_keeps_dead_key_history_repoints_links_and_records_the_decision() {
     add_memory(&conn, "old", "Old", "shared\nold only", "stet", "public");
     add_memory(&conn, "new", "New", "shared", "stet", "public");
     add_memory(&conn, "ref", "Ref", "see [[old]]", "stet", "public");
+    links::relate(&conn, &key("ref"), &key("old"), "extends", &pen("stet")).unwrap();
     let out =
         links::merge_into(&conn, &key("old"), &key("new"), Some(&pen("stet"))).expect("merge");
     assert_eq!(out.integrated, vec!["old only".to_string()]);
     assert_eq!(memory(&conn, "new").body, "shared\nold only");
-    assert_eq!(memory(&conn, "ref").body, "see [[new]]");
-    assert_eq!(links_of(&conn, "ref"), vec!["new"]);
+    assert_eq!(
+        memory(&conn, "ref").body,
+        "see [[old]]",
+        "bodies are not rewritten"
+    );
+    assert_eq!(links_of(&conn, "ref"), vec!["new"], "edges remap by id");
     assert!(store::get(&conn, "old").expect("get").is_none());
 
     let dead = store::version::history(&conn, ellmephant::store::links::Kind::Memory, "old")
@@ -578,7 +602,7 @@ fn merge_keeps_dead_key_history_repoints_links_and_records_the_decision() {
     );
     assert_no_record_leak(
         &conn,
-        &["old", "new", "ref", "shared", "old only", "see [[new]]"],
+        &["old", "new", "ref", "shared", "old only", "see [[old]]"],
     );
 }
 

@@ -169,7 +169,7 @@ fn it_cannot_change_the_title_or_tags() {
 }
 
 #[test]
-fn a_link_in_the_appended_line_becomes_an_edge() {
+fn a_link_token_in_the_appended_line_is_inert_prose() {
     let (_dir, paths) = temp_store();
     let conn = ellmephant::db::open(&paths).expect("open");
     let embedder = HashEmbedder::new(DIM);
@@ -186,16 +186,14 @@ fn a_link_in_the_appended_line_becomes_an_edge() {
     .expect("append");
 
     let edges: i64 = conn
-        .query_row(
-            "SELECT count(*) FROM memory_link WHERE to_key = 'neighbour' AND to_type = 'memory'",
-            [],
-            |r| r.get(0),
-        )
+        .query_row("SELECT count(*) FROM memory_link", [], |r| r.get(0))
         .unwrap();
     assert_eq!(
-        edges, 1,
-        "the new line's token is a live edge, not just text"
+        edges, 0,
+        "authoring [[key]] prose never creates an edge; relate supplies judged edges"
     );
+    let body = store::get(&conn, "subject").unwrap().unwrap().body;
+    assert!(body.contains("see [[neighbour]] for the rest"));
 }
 
 #[test]

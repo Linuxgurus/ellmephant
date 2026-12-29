@@ -121,7 +121,6 @@ fn routes(
         .route("/bootstrap", axum::routing::get(surface::bootstrap))
         .route("/stats", axum::routing::get(surface::stats))
         .route("/memory-health", axum::routing::get(surface::memory_health))
-        .route("/dangling", axum::routing::get(surface::dangling))
         .route(
             "/history",
             axum::routing::get(surface::history).delete(surface::history_erase),
@@ -133,10 +132,6 @@ fn routes(
         .route(
             "/memory/{key}",
             axum::routing::get(surface::memory_get).delete(surface::memory_delete),
-        )
-        .route(
-            "/memory/{key}/backlinks",
-            axum::routing::get(surface::backlinks),
         )
         .route("/memory/{key}/diff", axum::routing::get(surface::diff))
         .route("/memory/{key}/upvote", axum::routing::post(surface::upvote))
@@ -150,6 +145,8 @@ fn routes(
             axum::routing::post(surface::rebalance),
         )
         .route("/memory", axum::routing::post(surface::upsert))
+        .route("/memory/relate", axum::routing::post(surface::relate))
+        .route("/memory/unrelate", axum::routing::post(surface::unrelate))
         .route("/search", axum::routing::get(surface::search))
         .route("/reminisce", axum::routing::get(surface::reminisce))
         .route("/dupes", axum::routing::get(surface::dupes))
@@ -229,7 +226,6 @@ fn routes(
         )
         .route("/mail/{seq}", axum::routing::get(surface::mail_get))
         .route("/reembed", axum::routing::post(surface::reembed))
-        .route("/reparse", axum::routing::post(surface::reparse))
         .route("/short-term", axum::routing::get(surface::short_term_list))
         .route(
             "/short-term/claim",

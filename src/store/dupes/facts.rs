@@ -30,6 +30,7 @@ pub(super) struct RowFacts {
     marker: Option<Marker>,
     updated: String,
     edges: i64,
+    linked: HashSet<String>,
     visits: i64,
     created: String,
 }
@@ -40,7 +41,7 @@ impl RowFacts {
     }
 
     fn cites(&self, other: &str) -> bool {
-        self.text.contains(&format!("[[{other}]]"))
+        self.linked.contains(other) || self.text.contains(&format!("[[{other}]]"))
     }
 
     #[cfg(test)]
@@ -84,6 +85,7 @@ pub(super) fn facts_from(
         marker,
         updated,
         edges,
+        linked: HashSet::new(),
         visits,
         created,
     }
@@ -91,11 +93,11 @@ pub(super) fn facts_from(
 
 pub(super) fn load_facts(conn: &Connection) -> Result<HashMap<i64, RowFacts>> {
     let scope = crate::store::scope::Scope::all_live();
-    let rows = scope.rows(
+    let rows: Vec<(i64, RowFacts)> = scope.rows(
         conn,
         "SELECT m.id, m.key, m.title, m.body, m.updated, m.created, m.visits, \
-                (SELECT count(*) FROM memory_link l \
-                  WHERE l.to_key = m.key AND l.to_type = 'memory') AS edges \
+                (SELECT count(DISTINCT CASE WHEN l.a_id = m.id THEN l.b_id ELSE l.a_id END) \
+                   FROM memory_link l WHERE l.a_id = m.id OR l.b_id = m.id) AS edges \
            FROM memory m WHERE {pred}",
         |r| {
             let id: i64 = r.get(0)?;
@@ -110,7 +112,22 @@ pub(super) fn load_facts(conn: &Connection) -> Result<HashMap<i64, RowFacts>> {
             Ok((id, facts))
         },
     )?;
-    Ok(rows.into_iter().collect())
+    let mut out = HashMap::new();
+    for (id, mut facts) in rows {
+        facts.linked = neighbours(conn, id)?;
+        out.insert(id, facts);
+    }
+    Ok(out)
+}
+
+fn neighbours(conn: &Connection, id: i64) -> Result<HashSet<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT n.key FROM memory_link l
+           JOIN memory n ON n.id = CASE WHEN l.a_id = ?1 THEN l.b_id ELSE l.a_id END
+          WHERE l.a_id = ?1 OR l.b_id = ?1",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![id], |r| r.get::<_, String>(0))?;
+    Ok(rows.collect::<rusqlite::Result<HashSet<_>>>()?)
 }
 
 pub(super) fn load_facts_for_keys(
@@ -128,8 +145,8 @@ pub(super) fn load_facts_for_keys(
         .join(",");
     let mut stmt = conn.prepare(&format!(
         "SELECT m.key, m.title, m.body, m.updated, m.created, m.visits, \
-                (SELECT count(*) FROM memory_link l \
-                  WHERE l.to_key = m.key AND l.to_type = 'memory') AS edges \
+                (SELECT count(DISTINCT CASE WHEN l.a_id = m.id THEN l.b_id ELSE l.a_id END) \
+                   FROM memory_link l WHERE l.a_id = m.id OR l.b_id = m.id) AS edges \
            FROM memory m WHERE m.key IN ({placeholders})"
     ))?;
     let rows = stmt
@@ -145,7 +162,17 @@ pub(super) fn load_facts_for_keys(
             Ok((key, facts))
         })?
         .collect::<rusqlite::Result<HashMap<_, _>>>()?;
-    Ok(rows)
+    let mut out = rows;
+    for (key, facts) in out.iter_mut() {
+        if let Ok(id) = conn.query_row(
+            "SELECT id FROM memory WHERE key = ?1",
+            rusqlite::params![key],
+            |r| r.get::<_, i64>(0),
+        ) {
+            facts.linked = neighbours(conn, id)?;
+        }
+    }
+    Ok(out)
 }
 
 pub(super) fn fact<'a>(facts: &'a HashMap<String, RowFacts>, key: &str) -> Result<&'a RowFacts> {

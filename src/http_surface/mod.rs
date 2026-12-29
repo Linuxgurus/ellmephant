@@ -11,7 +11,6 @@ use crate::mcp::{
     SERVER_NAME, SearchParams, SemanticSearchParams, instructions, json_ok, tool_catalog,
 };
 use crate::store::{self, encode, tags};
-use crate::wire::links::{backlinks_to_wire_json, dangling_to_wire_json};
 use crate::wire::search::Field;
 use rusqlite::OptionalExtension;
 
@@ -237,6 +236,7 @@ fn memory_patch_text(text: &str) -> Result<(store::Patch, Option<String>), Strin
             version_note: fm.version_note,
             expected_version: None,
             force: fm.force.unwrap_or(false),
+            links: None,
         },
         None,
     ))
@@ -258,13 +258,30 @@ struct MemoryJson {
     from_record: Option<i64>,
     expected_version: Option<i64>,
     force: Option<bool>,
+    #[serde(default)]
+    links: Option<Vec<crate::mcp::LinkParam>>,
 }
 
 fn memory_patch_json(bytes: &[u8]) -> Result<(store::Patch, Option<String>), String> {
     let m: MemoryJson = serde_json::from_slice(bytes).map_err(|e| format!("bad JSON: {e}"))?;
     let as_pen = m.as_pen;
+    let links = m
+        .links
+        .map(|specs| {
+            specs
+                .into_iter()
+                .map(|spec| {
+                    Ok(store::LinkSpec {
+                        key: crate::names::Key::new(&spec.key).map_err(|e| e.to_string())?,
+                        why: spec.why,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()
+        })
+        .transpose()?;
     Ok((
         store::Patch {
+            links,
             acted_by: None,
             key: m.key.map(|k| crate::names::Key::slug(&k)),
             title: m.title,

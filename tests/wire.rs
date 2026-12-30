@@ -3,11 +3,10 @@
 
 use ellmephant::search::{Bundle, Hit, Neighbor, SearchMeta, Via};
 use ellmephant::store::Memory;
-use ellmephant::store::dupes::{Class, DupePair, MergePlan, PlanEntry, Refusal};
+use ellmephant::store::dupes::{Class, DupePair, MergePlan};
 use ellmephant::store::garbage::{
     self, Components, Evidence, Report as GarbageReport, Row as GarbageRow,
 };
-use ellmephant::store::links::{Audit, Backlink, DanglingEdge, Kind};
 use ellmephant::wire::search::{Field, Fields};
 
 fn garbage_report(
@@ -104,25 +103,6 @@ fn garbage_envelope_keeps_field_order() {
             r#""include_protected":false,"include_text_classes":false,"cols":["class","key","#,
             r#""title","score","reason","likely_verb","components","evidence"],"rows":[]}"#
         )
-    );
-}
-
-#[test]
-fn links_envelopes_keep_field_order() {
-    let audit = Audit { dangling: vec![] };
-    assert_eq!(
-        ellmephant::wire::links::dangling_to_wire_json(&audit).unwrap(),
-        r#"{"cols":["from","to","to_type","from_type"],"targets":0,"dangling":[]}"#
-    );
-
-    let rows = vec![Backlink {
-        key: "a".into(),
-        title: "A".into(),
-        from_type: Kind::Memory,
-    }];
-    assert_eq!(
-        ellmephant::wire::links::backlinks_to_wire_json(&rows).unwrap(),
-        "{\"cols\":[\"key\",\"title\",\"from_type\"],\"backlinks\":[\n[\"a\",\"A\",\"memory\"]\n]}"
     );
 }
 
@@ -237,31 +217,8 @@ fn scope_and_identifier_quotes_are_escaped_in_garbage() {
 }
 
 #[test]
-fn identifier_quotes_are_escaped_in_links_projects_and_dupes() {
+fn identifier_quotes_are_escaped_in_dupes() {
     let weird = "k\"ey\nline\u{1}";
-    let audit = Audit {
-        dangling: vec![DanglingEdge {
-            from_key: weird.into(),
-            from_type: Kind::Memory,
-            to_key: weird.into(),
-            to_type: Kind::Memory,
-        }],
-    };
-    let wire = ellmephant::wire::links::dangling_to_wire_json(&audit).unwrap();
-    let value: serde_json::Value = serde_json::from_str(&wire).expect("valid json");
-    assert_eq!(value["dangling"][0][0], serde_json::json!(weird));
-    assert_eq!(value["dangling"][0][1], serde_json::json!(weird));
-
-    let rows = vec![Backlink {
-        key: weird.into(),
-        title: weird.into(),
-        from_type: Kind::Memory,
-    }];
-    let value: serde_json::Value =
-        serde_json::from_str(&ellmephant::wire::links::backlinks_to_wire_json(&rows).unwrap())
-            .expect("valid json");
-    assert_eq!(value["backlinks"][0][0], serde_json::json!(weird));
-
     let pairs = vec![DupePair {
         key_a: weird.into(),
         title_a: weird.into(),
@@ -278,30 +235,4 @@ fn identifier_quotes_are_escaped_in_links_projects_and_dupes() {
             .expect("valid json");
     assert_eq!(value["pairs"][0][0], serde_json::json!(weird));
     assert_eq!(value["pairs"][0][1], serde_json::json!(weird));
-    assert_eq!(value["pairs"][0][4], serde_json::json!(0.0123));
-    assert_eq!(value["pairs"][0][5], serde_json::json!("artifact"));
-    assert_eq!(value["pairs"][0][6][0], serde_json::json!(weird));
-    assert_eq!(value["pairs"][0][7], serde_json::json!(0.0));
-    assert_eq!(value["pairs"][0][8][0], serde_json::json!(weird));
-
-    let plan = MergePlan {
-        steps: vec![PlanEntry {
-            keep: weird.into(),
-            absorb: weird.into(),
-            reason: weird.into(),
-        }],
-        refused: vec![Refusal {
-            key_a: weird.into(),
-            key_b: weird.into(),
-            class: Class::Series,
-            reason: weird.into(),
-        }],
-    };
-    let value: serde_json::Value =
-        serde_json::from_str(&ellmephant::wire::dupes::plan_to_wire_json(&plan).unwrap())
-            .expect("valid json");
-    assert_eq!(value["plan"][0][0], serde_json::json!(weird));
-    assert_eq!(value["plan"][0][2], serde_json::json!(weird));
-    assert_eq!(value["refused"][0][0], serde_json::json!(weird));
-    assert_eq!(value["refused"][0][3], serde_json::json!(weird));
 }

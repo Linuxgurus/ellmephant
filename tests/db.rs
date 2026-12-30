@@ -55,6 +55,36 @@ fn insert(conn: &Connection, key: &str, title: &str, body: &str) {
     .expect("insert memory");
 }
 
+/// Restore the pre-0085 directed memory_link shape for a downgraded fixture.
+fn legacy_links(conn: &Connection, with_to_type: bool) {
+    let _ = conn.execute("DROP INDEX IF EXISTS idx_link_b", []);
+    let _ = conn.execute("DROP TABLE memory_link", []);
+    if with_to_type {
+        conn.execute_batch(
+            "CREATE TABLE memory_link (
+               from_id INTEGER NOT NULL REFERENCES memory(id) ON DELETE CASCADE,
+               to_key  TEXT    NOT NULL,
+               rel     TEXT    NOT NULL DEFAULT 'see',
+               to_type TEXT    NOT NULL DEFAULT 'memory',
+               PRIMARY KEY (from_id, to_key, rel)
+             ) WITHOUT ROWID;
+             CREATE INDEX idx_link_to ON memory_link(to_key);",
+        )
+        .unwrap();
+    } else {
+        conn.execute_batch(
+            "CREATE TABLE memory_link (
+               from_id INTEGER NOT NULL REFERENCES memory(id) ON DELETE CASCADE,
+               to_key  TEXT    NOT NULL,
+               rel     TEXT    NOT NULL DEFAULT 'see',
+               PRIMARY KEY (from_id, to_key, rel)
+             ) WITHOUT ROWID;
+             CREATE INDEX idx_link_to ON memory_link(to_key);",
+        )
+        .unwrap();
+    }
+}
+
 fn drop_sent_under(conn: &Connection) {
     let has_mail: i64 = conn
         .query_row(
@@ -107,6 +137,7 @@ fn pre_v65(conn: &Connection) {
     .unwrap();
     conn.execute_batch(include_str!("../migrations/0044_config_event.sql"))
         .unwrap();
+    legacy_links(conn, true);
     conn.execute_batch(
         "ALTER TABLE memory ADD COLUMN recheck_by TEXT;
          ALTER TABLE project ADD COLUMN recheck_by TEXT;
@@ -265,22 +296,20 @@ fn fresh_store_is_at_latest_schema_with_every_object() {
             "{name} should not exist"
         );
     }
-    assert!(
-        column_exists(&conn, "memory_link", "to_type"),
-        "memory_link.to_type is missing"
-    );
-    assert!(
-        object_exists(&conn, "index", "idx_link_to"),
-        "missing index"
-    );
-    assert!(column_exists(&conn, "memory_link", "rel"));
-    assert!(!column_exists(&conn, "memory", "recheck_by"));
-    for column in ["asserted_by", "asserted_at"] {
+    for column in ["a_id", "b_id", "why", "asserted_by", "asserted_at"] {
         assert!(
-            !column_exists(&conn, "memory_link", column),
-            "memory_link.{column} should have been dropped by 0068"
+            column_exists(&conn, "memory_link", column),
+            "memory_link.{column} is missing"
         );
     }
+    assert!(!column_exists(&conn, "memory_link", "to_type"));
+    assert!(!column_exists(&conn, "memory_link", "rel"));
+    assert!(
+        object_exists(&conn, "index", "idx_link_b"),
+        "missing idx_link_b"
+    );
+    assert!(!object_exists(&conn, "index", "idx_link_to"));
+    assert!(!column_exists(&conn, "memory", "recheck_by"));
     for index in [
         "idx_memory_recheck_by",
         "idx_project_recheck_by",
@@ -339,6 +368,7 @@ fn migration_71_drops_existing_short_term_rows_and_0078_restores_the_tables() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).unwrap();
     ensure_legacy_project(&conn);
+    legacy_links(&conn, true);
     insert(&conn, "keep-me", "Kept", "survives queue drop");
     conn.execute_batch(
         "DROP TABLE IF EXISTS short_term;
@@ -392,6 +422,7 @@ fn a_pre_0072_store_retires_short_term_enabled_pens_and_keeps_other_config_rows(
 
     let conn = db::open(&paths).unwrap();
     ensure_legacy_project(&conn);
+    legacy_links(&conn, true);
     conn.execute(
         "INSERT INTO config (key, value, source)
          VALUES ('short_term_enabled_pens', 'stet', 'before 0072')",
@@ -434,8 +465,9 @@ fn a_pre_0074_store_keeps_its_project_through_the_fold() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).unwrap();
     ensure_legacy_project(&conn);
+    legacy_links(&conn, true);
     conn.execute(
-        "INSERT INTO project (key, title, state) VALUES ('kept', 'Kept', 'see [[ghost]]')",
+        "INSERT INTO project (key, title, state) VALUES ('kept', 'Kept', 'see ghost')",
         [],
     )
     .unwrap();
@@ -533,6 +565,7 @@ fn a_v79_store_drops_ownership_and_visibility_on_open_keeping_its_rows() {
     let (_dir, paths) = temp_store();
     {
         let conn = db::open(&paths).unwrap();
+        legacy_links(&conn, true);
         insert(&conn, "kept", "Kept", "survives 0080");
         conn.execute(
             "INSERT INTO pen (name, kind, parent_id)
@@ -649,10 +682,11 @@ fn a_v65_store_loses_the_consistency_schema_on_open() {
     {
         let conn = db::open(&paths).unwrap();
         pre_v65(&conn);
-        insert(&conn, "kept", "Kept", "still here");
+        insert(&conn, "kept", "Kept", "see [[target]]");
+        insert(&conn, "target", "Target", "target");
         conn.execute(
             "INSERT INTO memory_link (from_id, to_key, to_type, rel, asserted_by)
-             SELECT id, 'ghost', 'memory', 'see', 'james' FROM memory WHERE key = 'kept'",
+             SELECT id, 'target', 'memory', 'see', 'james' FROM memory WHERE key = 'kept'",
             [],
         )
         .unwrap();
@@ -667,12 +701,6 @@ fn a_v65_store_loses_the_consistency_schema_on_open() {
     let conn = db::open(&paths).expect("reopen");
     assert_eq!(db::migrate::version(&conn).unwrap(), db::migrate::latest());
     assert!(!column_exists(&conn, "memory", "recheck_by"));
-    for column in ["asserted_by", "asserted_at"] {
-        assert!(
-            !column_exists(&conn, "memory_link", column),
-            "memory_link.{column}"
-        );
-    }
     for index in [
         "idx_memory_recheck_by",
         "idx_project_recheck_by",
@@ -683,12 +711,12 @@ fn a_v65_store_loses_the_consistency_schema_on_open() {
     assert_eq!(
         count(
             &conn,
-            "SELECT count(*) FROM memory_link WHERE to_key = 'ghost' AND rel = 'see'"
+            "SELECT count(*) FROM memory_link WHERE why LIKE 'legacy [[link]]%'"
         ),
         1,
-        "ordinary links survive the upgrade"
+        "ordinary links survive the upgrade as undirected legacy edges"
     );
-    assert_eq!(count(&conn, "SELECT count(*) FROM memory"), 1);
+    assert_eq!(count(&conn, "SELECT count(*) FROM memory"), 2);
 }
 
 #[test]
@@ -698,8 +726,7 @@ fn a_v4_store_gains_the_project_tables_on_open() {
     let conn = db::open(&paths).unwrap();
     insert(&conn, "keep-me", "Kept", "survives the upgrade");
     conn.execute("DROP TABLE IF EXISTS project", []).unwrap();
-    conn.execute("ALTER TABLE memory_link DROP COLUMN to_type", [])
-        .unwrap();
+    legacy_links(&conn, false);
     conn.execute("DROP TABLE encode_queue", []).unwrap();
     conn.execute("DROP TABLE memory_version", []).unwrap();
     conn.execute("DROP TABLE claim", []).unwrap();
@@ -747,9 +774,8 @@ fn a_v5_store_gets_bare_keys_and_typed_edges() {
 
     let conn = db::open(&paths).unwrap();
     ensure_legacy_project(&conn);
-    conn.execute("ALTER TABLE memory_link DROP COLUMN to_type", [])
-        .unwrap();
-    insert(&conn, "source", "Source", "points at [[prj-chronos]]");
+    legacy_links(&conn, false);
+    insert(&conn, "source", "Source", "points at [[chronos]]");
     let from_id = conn.last_insert_rowid();
     conn.execute(
         "INSERT INTO project (key, title) VALUES ('prj-chronos', 'Chronos')",
@@ -806,12 +832,9 @@ fn a_v5_store_gets_bare_keys_and_typed_edges() {
         "project table retired"
     );
     assert_eq!(
-        count(
-            &conn,
-            "SELECT count(*) FROM memory_link WHERE to_key = 'chronos' AND to_type = 'memory'"
-        ),
+        count(&conn, "SELECT count(*) FROM memory_link"),
         1,
-        "the migrated edge is an ordinary memory edge"
+        "the migrated edge is one undirected edge"
     );
     assert_eq!(
         count(
@@ -825,11 +848,13 @@ fn a_v5_store_gets_bare_keys_and_typed_edges() {
         !object_exists(&conn, "table", "project_memory"),
         "0007 dropped the one-home table on the way through"
     );
-    assert!(
-        ellmephant::store::links::dangling(&conn)
-            .unwrap()
-            .is_empty(),
-        "the target exists, so nothing dangles"
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT count(*) FROM memory_link WHERE why LIKE 'legacy [[link]]%'"
+        ),
+        1,
+        "the migrated edge is marked legacy"
     );
 }
 
@@ -868,10 +893,13 @@ fn deleting_a_memory_cascades_to_links() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).unwrap();
 
-    insert(&conn, "a", "Anchor", "see [[ghost]]");
+    insert(&conn, "a", "Anchor", "body a");
+    insert(&conn, "b", "Other", "body b");
     conn.execute(
-        "INSERT INTO memory_link (from_id, to_key, rel)
-         SELECT id, 'ghost', 'see' FROM memory WHERE key = 'a'",
+        "INSERT INTO memory_link (a_id, b_id, why, asserted_by, asserted_at)
+         SELECT min(id1, id2), max(id1, id2), 'extends', 'tester', datetime('now') FROM (
+           SELECT (SELECT id FROM memory WHERE key = 'a') id1,
+                  (SELECT id FROM memory WHERE key = 'b') id2)",
         [],
     )
     .unwrap();
@@ -902,6 +930,7 @@ fn key_is_unique() {
 fn a_v20_store_gains_the_pen_registry_on_open() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).unwrap();
+    legacy_links(&conn, true);
 
     insert(&conn, "said-by-stet", "Said by stet", "body");
     conn.execute(

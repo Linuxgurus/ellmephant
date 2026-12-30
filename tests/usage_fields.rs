@@ -6,8 +6,9 @@ mod common;
 use common::temp_store;
 use ellmephant::db;
 use ellmephant::embed::HashEmbedder;
+use ellmephant::names::{Key, Pen};
 use ellmephant::search::{self, Query};
-use ellmephant::store::{Memory, Patch};
+use ellmephant::store::{self, Memory, Patch};
 use ellmephant::wire::search::{Field, Fields, to_wire_json};
 use rusqlite::Connection;
 
@@ -44,8 +45,8 @@ fn find<'a>(bundle: &'a search::Bundle, key: &str) -> &'a search::Hit {
 }
 
 fn seed(conn: &Connection, embedder: &HashEmbedder) {
-    // alpha cites beta; gamma is isolated.
-    common::add_now(conn, embedder, &memory("alpha", "see [[beta]]", &[])).unwrap();
+    // alpha is linked to beta (undirected); gamma is isolated.
+    common::add_now(conn, embedder, &memory("alpha", "linked to beta", &[])).unwrap();
     common::add_now(
         conn,
         embedder,
@@ -53,6 +54,14 @@ fn seed(conn: &Connection, embedder: &HashEmbedder) {
     )
     .unwrap();
     common::add_now(conn, embedder, &memory("gamma", "nothing points here", &[])).unwrap();
+    store::links::relate(
+        conn,
+        &Key::new("alpha").unwrap(),
+        &Key::new("beta").unwrap(),
+        "extends",
+        &Pen::new("tester").unwrap(),
+    )
+    .unwrap();
 
     conn.execute("UPDATE memory SET times_useful = 1 WHERE key = 'gamma'", [])
         .unwrap();
@@ -79,13 +88,16 @@ fn fields_report_usage_degree_versions_and_preload() {
     let bundle = search::run(&conn, Some(&embedder), &q).unwrap();
 
     let alpha = find(&bundle, "alpha").usage.as_ref().expect("usage");
-    assert_eq!(alpha.out_links, 1, "alpha cites beta");
-    assert_eq!(alpha.in_links, 0);
+    assert_eq!(alpha.out_links, 1, "undirected degree is 1");
+    assert_eq!(
+        alpha.in_links, 1,
+        "inbound/outbound collapse to the same degree"
+    );
     assert_eq!(alpha.versions, 0);
 
     let beta = find(&bundle, "beta").usage.as_ref().expect("usage");
-    assert_eq!(beta.in_links, 1, "alpha cites beta");
-    assert_eq!(beta.out_links, 0);
+    assert_eq!(beta.in_links, 1, "alpha linked to beta");
+    assert_eq!(beta.out_links, 1, "same undirected degree");
     assert!(beta.versions >= 1, "the rewrite left a version");
 
     let gamma = find(&bundle, "gamma").usage.as_ref().expect("usage");
@@ -125,7 +137,7 @@ fn wire_carries_the_requested_columns() {
         .iter()
         .find(|r| r[i_key] == "alpha")
         .expect("alpha row");
-    assert_eq!(row[i_in], 0);
+    assert_eq!(row[i_in], 1);
     assert_eq!(row[i_out], 1);
 }
 
@@ -153,11 +165,11 @@ fn predicates_use_the_tables_and_compose() {
 
     let mut q = query(50);
     q.max_in_links = Some(0);
-    assert_eq!(keys(&q), vec!["alpha", "gamma"]);
+    assert_eq!(keys(&q), vec!["gamma"]);
 
     let mut q = query(50);
     q.min_in_links = Some(1);
-    assert_eq!(keys(&q), vec!["beta"]);
+    assert_eq!(keys(&q), vec!["alpha", "beta"]);
 
     let mut q = query(50);
     q.never_edited = true;
@@ -200,16 +212,17 @@ fn a_predicate_narrows_instead_of_widening() {
 
     let mut q = query(50);
     q.never_voted = true;
-    q.max_out_links = Some(0);
-    let keys: Vec<String> = search::run(&conn, Some(&embedder), &q)
+    q.max_out_links = Some(1);
+    let mut keys: Vec<String> = search::run(&conn, Some(&embedder), &q)
         .unwrap()
         .hits
         .into_iter()
         .map(|h| h.key)
         .collect();
+    keys.sort();
     assert_eq!(
         keys,
-        vec!["beta"],
-        "alpha has an outbound edge, gamma is voted"
+        vec!["alpha", "beta"],
+        "gamma is voted; the undirected degree predicate keeps the linked pair"
     );
 }

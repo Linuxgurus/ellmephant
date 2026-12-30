@@ -590,11 +590,7 @@ async fn reading_a_memory_counts_a_visit() {
             .expect("visits_total")
     };
     let (_, before, _) = get(&app, "/stats?format=json").await;
-    for uri in [
-        "/memory/counted/backlinks?format=json",
-        "/search?q=counted&format=json",
-        "/dupes?format=json",
-    ] {
+    for uri in ["/search?q=counted&format=json", "/dupes?format=json"] {
         let (status, _, _) = get(&app, uri).await;
         assert_eq!(status, StatusCode::OK, "{uri}");
     }
@@ -1205,9 +1201,9 @@ async fn the_two_doors_are_one_core() {
     let cases: [(&str, &str, serde_json::Value); 4] = [
         ("/stats?format=json", "memory_stats", json!({})),
         (
-            "/memory/alpha/backlinks?format=json",
-            "memory_backlinks",
-            json!({ "key": "alpha" }),
+            "/memory/alpha?audit=true&format=json",
+            "memory_get",
+            json!({ "key": "alpha", "audit": true }),
         ),
         (
             "/search?q=alpha&k=5&fields=key,title&format=json",
@@ -1448,15 +1444,21 @@ async fn search_says_so_when_the_index_is_empty() {
 }
 
 #[tokio::test]
-async fn backlinks_of_a_missing_memory_is_a_404() {
+async fn retired_backlinks_and_dangling_routes_are_gone() {
     let dir = tempfile::tempdir().unwrap();
     let app = app_with_token(dir.path(), "tok");
-    let (status, body, _) = get(&app, "/memory/no-such-memory/backlinks?format=json").await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-
+    for uri in [
+        "/memory/bl-target/backlinks?format=json",
+        "/dangling?format=json",
+    ] {
+        let (status, body, _) = get(&app, uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body}");
+    }
     seed(&app, "tok", "bl-target", "a target", "a body").await;
-    let (status, body, _) = get(&app, "/memory/bl-target/backlinks?format=json").await;
+    let (status, body, _) = get(&app, "/memory/bl-target?format=json").await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(value["links"], serde_json::json!([]));
 }
 
 #[tokio::test]
@@ -2628,7 +2630,19 @@ async fn memory_rename_over_http_requires_proven_pen_and_repoints_links() {
     let app = app_with_token(dir.path(), "tok");
     seed(&app, "tok", "old", "Old", "the body").await;
     seed(&app, "tok", "ref", "Ref", "see [[old]]").await;
+    seed(&app, "tok", "other", "Other", "other body").await;
     settle(dir.path());
+    let pen = ellmephant::names::Pen::new("tester").unwrap();
+    let opened = ellmephant::db::open(&Paths::from_root(dir.path())).unwrap();
+    ellmephant::store::links::relate(
+        &opened,
+        &ellmephant::names::Key::new("old").unwrap(),
+        &ellmephant::names::Key::new("other").unwrap(),
+        "extends",
+        &pen,
+    )
+    .unwrap();
+    drop(opened);
 
     let body = serde_json::json!({"new_key": "renamed"}).to_string();
     let (status, out, _) = request_as(
@@ -2658,15 +2672,19 @@ async fn memory_rename_over_http_requires_proven_pen_and_repoints_links() {
     assert_eq!(status, StatusCode::OK, "rename: {out}");
     let outcome: serde_json::Value = serde_json::from_str(&out).expect("json");
     assert_eq!(outcome["key"], "renamed");
-    assert_eq!(outcome["bodies"], 1);
-    assert_eq!(outcome["edges"], 1);
+    assert_eq!(outcome["bodies"], 0);
+    assert_eq!(outcome["edges"], 0);
 
     let (_, renamed, _) = get(&app, "/memory/renamed?format=json").await;
     let renamed: serde_json::Value = serde_json::from_str(&renamed).expect("json");
     assert_eq!(renamed["body"], "the body");
+    assert_eq!(renamed["links"][0]["key"], "other");
     let (_, referrer, _) = get(&app, "/memory/ref?format=json").await;
     let referrer: serde_json::Value = serde_json::from_str(&referrer).expect("json");
-    assert_eq!(referrer["body"], "see [[renamed]]");
+    assert_eq!(
+        referrer["body"], "see [[old]]",
+        "rename never rewrites prose"
+    );
     let (status, _, _) = get(&app, "/memory/old?format=json").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }

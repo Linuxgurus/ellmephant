@@ -62,8 +62,9 @@ small words out; drop filler, articles, glue. List-shaped reads return a positio
 when a memory shapes your task, `memory_upvote` it — the store's own rankings ride on your votes. \
 A project is an ordinary memory carrying the `project` tag and `status:<todo|active|paused|done|aborted>`; \
 its body is `## Goal`, `## State`, `## Fields` with `start_date:` and `end_date:` lines; \
-members carry the `prj:<key>` tag, and links are ordinary `[[key]]` memory links. \
-Tool descriptions are the spec.";
+members carry the `prj:<key>` tag, and memories are linked by judged undirected edges \
+(`memory_relate(a, b, why)` or `memory_upsert.links`) — never by authoring `[[key]]` tokens in \
+bodies. Tool descriptions are the spec.";
 
 impl MemoryServer {
     pub(crate) fn tool_router() -> rmcp::handler::server::router::tool::ToolRouter<Self> {
@@ -333,7 +334,6 @@ mod tests {
         for name in [
             "memory_search",
             "memory_get",
-            "memory_backlinks",
             "memory_stats",
             "memory_health",
             "memory_dupes",

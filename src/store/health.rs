@@ -27,16 +27,15 @@ pub const LOG_SHARE_DEFINITION: &str = "log_share is `log_chars / body_chars` ov
 
 pub const DUP_PAIRS_DEFINITION: &str = "dup_pairs is what `memory_dupes` counts, not a number this call computes: live pairs at or below the default cosine distance (0.05) whose `memory_dupes` class is `duplicate`; series, artifact, contradiction and distinct pairs are excluded. Candidate pairs come from each row's 3 nearest neighbours (memory_dupes' NEIGHBOURS cap, k = 4 including self), not from an all-pairs search, so a mutual cluster of five or more near-identical rows can be undercounted. dup_pairs_min_distance is the smallest distance among those duplicate pairs, or null when there are none.";
 
-pub const WOVEN_DEFINITION: &str = "woven is the percentage of live rows with at least one `memory_link` edge in EITHER direction, where an edge counts only when both ends are live; woven_inbound counts rows named as a memory target (`to_type = 'memory'`), woven_outbound counts rows that name a live memory target (`to_type = 'memory'`). A row with both counts once in `woven`.";
+pub const WOVEN_DEFINITION: &str = "woven is the percentage of live rows with at least one undirected `memory_link` edge to another live row. Links are undirected now, so there is one connected set (no inbound/outbound split).";
 
-pub const SHAPE_DEFINITION: &str = "shape is computed over live rows: `body_chars_mean`/`body_chars_median`/`body_chars_p90` describe body length in characters (median averages the two middle values; p90 is the nearest-rank 90th percentile), `rows_over_2k`/`rows_over_4k`/`rows_over_8k` count rows whose body reaches 2,000/4,000/8,000 chars, `versions_per_row_mean`/`versions_per_row_median` count `memory_version` rows per live memory key (a row with no history is 0), and `outbound_link_pct` is the percentage of live rows with at least one `memory_link` row from it (any target kind).";
+pub const SHAPE_DEFINITION: &str = "shape is computed over live rows: `body_chars_mean`/`body_chars_median`/`body_chars_p90` describe body length in characters (median averages the two middle values; p90 is the nearest-rank 90th percentile), `rows_over_2k`/`rows_over_4k`/`rows_over_8k` count rows whose body reaches 2,000/4,000/8,000 chars, `versions_per_row_mean`/`versions_per_row_median` count `memory_version` rows per live memory key (a row with no history is 0), and `linked_pct` is the percentage of live rows with at least one undirected `memory_link` edge to another live row.";
 
 pub const WEEKLY_DEFINITION: &str = "versions_7d aggregates `record` rows written by consolidator decisions (`source = 'consolidator'`, `kind = 'run'`) in the last 7 days. `rewritten` counts rewrite/grow decisions, `grown` those whose after size exceeded before size, `split`/`merged`/`rebalanced`/`created`/`discarded` count their actions; `before_chars_median`/`after_chars_median` and p90 are over rows that carry before/after character counts. It is an aggregate only: no keys or item text are returned.";
 
-pub const WOVEN_PREDICATE: &str = "m.id IN (SELECT l.from_id FROM memory_link l WHERE l.to_type = 'memory' \
-                    AND l.to_key IN (SELECT t.key FROM memory t WHERE {pred})) \
-         OR m.key IN (SELECT l.to_key FROM memory_link l WHERE l.to_type = 'memory' \
-                    AND l.from_id IN (SELECT id FROM memory WHERE {pred}))";
+pub const WOVEN_PREDICATE: &str = "EXISTS (SELECT 1 FROM memory_link l \
+         WHERE (l.a_id = m.id AND l.b_id IN (SELECT id FROM memory WHERE {pred})) \
+            OR (l.b_id = m.id AND l.a_id IN (SELECT id FROM memory WHERE {pred})))";
 
 pub fn woven_count(conn: &Connection) -> Result<i64> {
     Scope::all_live().count(conn, "memory m", WOVEN_PREDICATE)
@@ -91,8 +90,6 @@ pub struct Health {
     pub dup_pairs_definition: &'static str,
 
     pub woven: Option<f64>,
-    pub woven_inbound: Option<f64>,
-    pub woven_outbound: Option<f64>,
     pub woven_definition: &'static str,
 
     pub cold30: Option<f64>,
@@ -107,7 +104,7 @@ pub struct Health {
     pub rows_over_8k: i64,
     pub versions_per_row_mean: Option<f64>,
     pub versions_per_row_median: Option<f64>,
-    pub outbound_link_pct: Option<f64>,
+    pub linked_pct: Option<f64>,
     pub shape_definition: &'static str,
     pub versions: i64,
     pub version_bytes: i64,
@@ -119,8 +116,10 @@ pub struct Health {
     pub rows_untagged: i64,
 
     pub edges: i64,
+    pub legacy_edges: i64,
+    pub judged_edges: i64,
+    pub edges_definition: &'static str,
     pub edges_per_row: Option<f64>,
-    pub dangling: i64,
 
     /// Rows physically present past their deadline: a sweep that is behind.
     pub expired_unswept: i64,
@@ -158,8 +157,6 @@ pub fn compute(conn: &Connection) -> Result<Health> {
         dup_pairs_min_distance,
         dup_pairs_definition: DUP_PAIRS_DEFINITION,
         woven: rates.woven,
-        woven_inbound: rates.woven_inbound,
-        woven_outbound: rates.woven_outbound,
         woven_definition: WOVEN_DEFINITION,
         cold30: rates.cold30,
         cold30_population: measures.cold30_population,
@@ -173,7 +170,7 @@ pub fn compute(conn: &Connection) -> Result<Health> {
         rows_over_8k: shape.rows_over_8k,
         versions_per_row_mean: shape.versions_mean,
         versions_per_row_median: shape.versions_median,
-        outbound_link_pct: shape.outbound_link_pct,
+        linked_pct: shape.linked_pct,
         versions: s.versions,
         version_bytes: s.version_bytes,
         shape_definition: SHAPE_DEFINITION,
@@ -182,8 +179,10 @@ pub fn compute(conn: &Connection) -> Result<Health> {
         tag_singletons: s.singleton_tags,
         rows_untagged: s.untagged,
         edges: s.edges,
+        legacy_edges: s.legacy_edges,
+        judged_edges: s.judged_edges,
+        edges_definition: stats::EDGES_DEFINITION,
         edges_per_row: rates.edges_per_row,
-        dangling: s.dangling,
         expired_unswept: s.expired_unswept,
         suppressed,
     })
@@ -198,7 +197,7 @@ struct Shape {
     rows_over_8k: i64,
     versions_mean: Option<f64>,
     versions_median: Option<f64>,
-    outbound_link_pct: Option<f64>,
+    linked_pct: Option<f64>,
 }
 
 fn median_f64(values: &[f64]) -> Option<f64> {
@@ -241,8 +240,10 @@ fn shape(conn: &Connection) -> Result<Shape> {
     let version_f: Vec<f64> = versions.iter().map(|v| *v as f64).collect();
     let linked: i64 = scope.query_row(
         conn,
-        "SELECT coalesce(sum(CASE WHEN EXISTS (SELECT 1 FROM memory_link l WHERE l.from_id = m.id) THEN 1 ELSE 0 END), 0) \
-           FROM memory m WHERE {pred}",
+        &format!(
+            "SELECT coalesce(sum(CASE WHEN {} THEN 1 ELSE 0 END), 0) FROM memory m WHERE {{pred}}",
+            WOVEN_PREDICATE
+        ),
         &[],
         |r| r.get(0),
     )?;
@@ -257,7 +258,7 @@ fn shape(conn: &Connection) -> Result<Shape> {
         versions_mean: (!versions.is_empty())
             .then(|| versions.iter().sum::<i64>() as f64 / versions.len() as f64),
         versions_median: median_f64(&version_f),
-        outbound_link_pct: percent(linked, total),
+        linked_pct: percent(linked, total),
     })
 }
 
@@ -324,8 +325,6 @@ fn weekly_versions(conn: &Connection) -> Result<WeeklyVersions> {
 struct Measures {
     log_chars: i64,
     woven: i64,
-    woven_inbound: i64,
-    woven_outbound: i64,
     cold30_population: i64,
     cold30_count: i64,
     oldest_age_days: Option<f64>,
@@ -340,18 +339,6 @@ fn measure(conn: &Connection, oldest: Option<&str>) -> Result<Measures> {
         .join(" OR ");
     let log_chars = scope.sum(conn, "memory", "length(body)", &log_clause)?;
 
-    let woven_inbound = scope.count(
-        conn,
-        "memory m",
-        "m.key IN (SELECT l.to_key FROM memory_link l WHERE l.to_type = 'memory' \
-                    AND l.from_id IN (SELECT id FROM memory WHERE {pred}))",
-    )?;
-    let woven_outbound = scope.count(
-        conn,
-        "memory m",
-        "m.id IN (SELECT l.from_id FROM memory_link l WHERE l.to_type = 'memory' \
-                    AND l.to_key IN (SELECT t.key FROM memory t WHERE {pred}))",
-    )?;
     let woven = woven_count(conn)?;
 
     let older_than_30d = "created < datetime('now', '-30 days')";
@@ -370,8 +357,6 @@ fn measure(conn: &Connection, oldest: Option<&str>) -> Result<Measures> {
     Ok(Measures {
         log_chars,
         woven,
-        woven_inbound,
-        woven_outbound,
         cold30_population,
         cold30_count,
         oldest_age_days,
@@ -381,8 +366,6 @@ fn measure(conn: &Connection, oldest: Option<&str>) -> Result<Measures> {
 struct Rates {
     log_share: Option<f64>,
     woven: Option<f64>,
-    woven_inbound: Option<f64>,
-    woven_outbound: Option<f64>,
     cold30: Option<f64>,
     edges_per_row: Option<f64>,
 }
@@ -391,8 +374,6 @@ fn rates(measures: &Measures, s: &stats::Stats) -> Rates {
     Rates {
         log_share: percent(measures.log_chars, s.body_chars),
         woven: percent(measures.woven, s.memories),
-        woven_inbound: percent(measures.woven_inbound, s.memories),
-        woven_outbound: percent(measures.woven_outbound, s.memories),
         cold30: percent(measures.cold30_count, measures.cold30_population),
         edges_per_row: (s.memories > 0).then_some(s.edges as f64 / s.memories as f64),
     }

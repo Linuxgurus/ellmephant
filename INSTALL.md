@@ -44,7 +44,7 @@ install -m 0755 target/release/ellmephant ~/.local/bin/ellmephant
 ## Store-only build
 
 A build without the embedding stack, for machines that only read a store. `show`, `list`, `tags`,
-`stats`, `backlinks` and **phrase-less filter searches** work; a *semantic phrase* needs the
+`stats`, `memory_get` links and **phrase-less filter searches** work; a *semantic phrase* needs the
 encoder and reports an error without it.
 
 ```sh

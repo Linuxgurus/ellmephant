@@ -280,26 +280,28 @@ Ownership and the private audience tier were removed in schema 0080 (#485): ever
 readable by every connection, writes are gated only by proven pen identity and protected leases,
 and only attribution (`asserted_by`, `edited_by`, `last_written_by`, timestamps, versions) remains.
 
-## 8. Cross-links (wiki semantics)
+## 8. Links (judged undirected edges, #523)
 
-- **Author:** inline `[[key]]` in `body` (canonical, greppable, exportable). A token inside a
-  **backtick code span** is literal text, not a reference: a body *about* links writes
-  `` the marker is `[[x]]` `` and becomes no edge (the escape parser). An unclosed backtick makes
-  the remainder of the body code.
-- **Index:** parse to `memory_link(from_id, to_key, to_type, rel)` at write time — a *derived* index.
-- **By key, never by id:** survives a `reembed`; supports forward refs; dangling links are
-  detected (non-fatal) rather than broken FKs:
-  `SELECT to_key, to_type FROM memory_link l WHERE l.to_key NOT IN (SELECT key FROM memory);`
-- **Backlinks:** `SELECT from_id FROM memory_link WHERE to_key = ? AND to_type = 'memory'` → powers
-  one-hop graph expansion in search and the "derived profile" assembly of §9.
-- **Rename:** keys are near-immutable; `rename` deliberately rewrites `[[oldkey]]` across
-  bodies **and** repoints edges. The renamed row is **re-embedded**: `key` is in the embed
-  projection (§6), so its document moved. The rows whose bodies had `[[oldkey]]` rewritten are *not*
-  re-embedded — links are stripped from the projection, so their document is unchanged by the token
-  swap.
-- **Embedding:** `[[...]]` stripped from the embed projection; a token inside a backtick code span
-  is **kept** — there it is literal text, not a reference.
-- Key charset `[a-z0-9-]+`; the link regex is `\[\[([a-z0-9-]+)\]\]`.
+Links are **judged edges, source of truth**: `memory_link(a_id, b_id, why, asserted_by, asserted_at)`
+with canonical `a_id < b_id`, `CHECK (a_id < b_id)`, FK `ON DELETE CASCADE`, PK `(a_id, b_id)` and
+`idx_link_b(b_id)`. Undirected: one row per relation, one neighbour list from either side
+(`memory_get.links: [{key, title, why}]`).
+
+- **Author:** `memory_relate(a, b, why)` / `memory_unrelate(a, b)` or `memory_upsert.links:
+  [{key, why}]` (same transaction). `why` is required: one line, <=120 chars, no newlines, not a
+  bare placeholder (`related`, `see also`, `similar`, `see`, `link`, `links`). It says HOW the rows
+  relate; evidence belongs in a body. Any proven pen may call through the ordinary write path
+  (protected leases gate it); re-relating with a new why updates attribution.
+- **No prose tokens:** bodies carry plain text; authoring `[[key]]` creates no edge. Migration 0085
+  converted active legacy tokens to undirected edges with `why = 'legacy [[link]] (unjudged)'`,
+  stripped the active tokens to plain key text (code spans untouched, versions snapshotted, only
+  changed rows enqueued for re-embed), dropped unresolved tokens after a preflight that refused a
+  drifted graph, and rebuilt `memory_link`.
+- **Mutation:** rename changes no edges or bodies (edges are by id); merge remaps both columns
+  loser->survivor, prefers a judged why over the legacy sentinel on collision, drops self-edges;
+  delete cascades; split creates hub/part edges (`split hub/part of <source>`, `split sibling`);
+  fold/rebalance move prose only. Embedding strips any residual `[[...]]` tokens.
+- Key charset `[a-z0-9-]+`.
 
 ## 9. Memory philosophy (how memories are "tuned")
 
@@ -390,7 +392,7 @@ SELECT memory_id, distance FROM memory_vec WHERE embedding MATCH ?1 AND k = ?2 O
 **MCP tools** (served over Streamable HTTP by default, `--stdio` optional): `memory_upsert`,
 `memory_delete`, `memory_merge`, `memory_fold`,
 `memory_search`,
-`memory_get`, `memory_backlinks`, `memory_upvote`, `memory_stats`,
+`memory_get`, `memory_relate`, `memory_unrelate`, `memory_upvote`, `memory_stats`,
 `memory_dupes`, `memory_reembed`.
 
 - **Each tool states its own law in its own description** — that is what the model actually
@@ -417,8 +419,8 @@ SELECT memory_id, distance FROM memory_vec WHERE embedding MATCH ?1 AND k = ?2 O
   repeated per row; distances are rounded to 4 decimals. The convention is announced **once**,
   in the server **instructions** — individual tool descriptions don't restate it. `memory_search` →
   `{"cols":["key",…],"hits":[[…],…]}` (`key` default; `fields` adds columns per §10); link `neighbors`
-  (with `expand>0`) carry their own `cols`/`rows` table. `memory_backlinks` →
-  `{"cols":["key","title"],"backlinks":[[…],…]}`. `--json`/core keep the keyed form.
+  (with `expand>0`) carry their own `cols`/`rows` table. `memory_get` returns its
+  `links: [{key, title, why}]` neighbour list in keyed JSON; `--json`/core keep the keyed form.
 - `memory_upsert` is a **partial** write: every field is optional, and an omitted field keeps the
   value already stored under `key`. That is what lets one field change without resending the row.
   Empty is an instruction only where empty is a **fact** — `source: ""`, `tags: []` clear — and is
@@ -439,13 +441,13 @@ SELECT memory_id, distance FROM memory_vec WHERE embedding MATCH ?1 AND k = ?2 O
   paired `*_total` field only when the store-wide total differs; text renders `N visible (of M)`
   only on that difference. Store-wide fields (`db_bytes`, `schema`, `encode_pending`,
   `encode_failed`, `encode_oldest_s`) stay single-valued. `unvoted_hot` lists `(key, visits)` for memories read at least twice but never marked
-  useful — the store's own blind spot, surfaced so it can be judged. `top_cited` lists the top 10
-  visible `(key, inbound)` pairs by inbound `[[links]]` from visible referrers, beside
-  `cited_total` (all visible-target inbound edges), `cited_tail` (cited rows below the top 10),
-  `cited_unresolved` (visible-referrer edges whose target is missing, expired or hidden) and
-  `cited_distribution` (visible rows bucketed `zero` / `one` / `two_to_five` / `six_plus`). The
-  counts agree with `memory_backlinks`: `sum(top_cited) + cited_tail == cited_total` and
-  `cited_total + cited_unresolved == edges`; distribution buckets sum to `memories`.
+  useful — the store's own blind spot, surfaced so it can be judged. `top_connected` lists the top 10
+  live `(key, degree)` pairs by undirected degree, beside `connected_total` (sum of degrees =
+  2 * `edges`), `connected_tail` (rows below the top 10) and `connected_distribution` (live rows
+  bucketed `zero` / `one` / `two_to_five` / `six_plus`). `edges` counts rows with both ends live and
+  splits into `legacy_edges` (why prefixed `legacy [[link]]`) and `judged_edges` (precision
+  denominator); `sum(top_connected) + connected_tail == connected_total`; distribution buckets sum
+  to `memories`. `memory_get.links` agrees with each row's degree.
 - `memory_get` is the **only** read that returns a body, and the way to read a known `key`. It takes
   one key as a string or several as an array (`key` or `keys`). One key returns one memory; several
   return an array in request order, with a `{key, error}` object per miss or invalid key. Its
@@ -571,7 +573,7 @@ any model is touched; flags are re-checked the same way after they override the 
    is stepped up to it on open.
 6. **Tags** — decided: stored on each row (comma-joined) and folded into the document embedding;
    the vocabulary and its counts come from the `memory_stats` tool (and `doctor`). Dangling
-   `[[key]]` targets are counted by `doctor`.
+   active `[[key]]` prose tokens are legacy only; links are judged edges.
 7. **Persist `embed_text` vs recompute** — decided: recompute. The per-row `hash`
    (`store::row_hash`) decides when a re-embed is needed; nothing extra is stored.
 8. **`--expand` hop semantics + bundle shape** — shipped (P5): breadth-first over
@@ -600,7 +602,7 @@ any model is touched; flags are re-checked the same way after they override the 
 - **Atomic / atom** — one memory row; a single fact. The storage + embedding unit.
 - **Memory** — one body of text holding closely related facts: a `key` (identity *and* link
   target), a `title` (the gist), a `body` (the facts), `tags` and a `source`. Found by meaning or
-  by a literal/regex pattern, read whole by `memory_get`, cross-linked with `[[key]]`.
+  by a literal/regex pattern, read whole by `memory_get`, cross-linked with judged `memory_relate` edges.
 - **Project** — an ordinary memory carrying the `project` tag: its `title` and a record `body`
   (`goal`, `state`, `start_date`, `end_date`) plus the `status:<value>` tag
   and ordinary topic tags. There is no separate project table, type or API (§7.1).

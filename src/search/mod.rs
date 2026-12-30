@@ -486,10 +486,8 @@ fn hydrate_usage(conn: &Connection, hits: &mut [Hit]) -> Result<()> {
         "SELECT m.id, m.visits, m.times_useful, m.created, m.updated,
                 (SELECT count(*) FROM memory_version v
                   WHERE v.type = 'memory' AND v.key = m.key) AS versions,
-                (SELECT count(DISTINCT l.from_id) FROM memory_link l
-                  WHERE l.to_key = m.key AND l.to_type = 'memory') AS in_links,
-                (SELECT count(DISTINCT l.to_key) FROM memory_link l
-                  WHERE l.from_id = m.id AND l.to_type = 'memory') AS out_links
+                (SELECT count(DISTINCT CASE WHEN l.a_id = m.id THEN l.b_id ELSE l.a_id END)
+                   FROM memory_link l WHERE l.a_id = m.id OR l.b_id = m.id) AS degree
            FROM memory m WHERE m.id IN ({marks})"
     ))?;
     let mut usage = std::collections::HashMap::with_capacity(ids.len());
@@ -503,7 +501,7 @@ fn hydrate_usage(conn: &Connection, hits: &mut [Hit]) -> Result<()> {
                 updated: r.get(4)?,
                 versions: r.get(5)?,
                 in_links: r.get(6)?,
-                out_links: r.get(7)?,
+                out_links: r.get(6)?,
             },
         ))
     })?;
@@ -599,8 +597,10 @@ fn orphans_predicate(conn: &Connection, q: &Query) -> Result<Option<Predicate>> 
     let ids = sql_ids(
         conn,
         "SELECT m.id FROM memory m
-          WHERE m.id NOT IN (SELECT from_id FROM memory_link)
-            AND m.key NOT IN (SELECT to_key FROM memory_link WHERE to_type = 'memory')",
+          WHERE NOT EXISTS (
+            SELECT 1 FROM memory_link l
+             WHERE (l.a_id = m.id AND l.b_id IN (SELECT id FROM memory WHERE keep_until IS NULL OR keep_until > datetime('now')))
+                OR (l.b_id = m.id AND l.a_id IN (SELECT id FROM memory WHERE keep_until IS NULL OR keep_until > datetime('now'))))",
         &[],
     )?;
     Ok(Some(("orphans", ids)))
@@ -707,24 +707,22 @@ fn sql_ids(conn: &Connection, sql: &str, binds: &[rusqlite::types::Value]) -> Re
 }
 
 fn in_link_ids(conn: &Connection, cmp: &str, n: i64) -> Result<HashSet<i64>> {
-    sql_ids(
-        conn,
-        &format!(
-            "SELECT m.id FROM memory m
-              WHERE (SELECT count(DISTINCT l.from_id) FROM memory_link l
-                      WHERE l.to_key = m.key AND l.to_type = 'memory') {cmp} ?1"
-        ),
-        &[n.into()],
-    )
+    degree_ids(conn, cmp, n)
 }
 
 fn out_link_ids(conn: &Connection, cmp: &str, n: i64) -> Result<HashSet<i64>> {
+    degree_ids(conn, cmp, n)
+}
+
+fn degree_ids(conn: &Connection, cmp: &str, n: i64) -> Result<HashSet<i64>> {
     sql_ids(
         conn,
         &format!(
             "SELECT m.id FROM memory m
-              WHERE (SELECT count(DISTINCT l.to_key) FROM memory_link l
-                      WHERE l.from_id = m.id) {cmp} ?1"
+              WHERE (SELECT count(DISTINCT CASE WHEN l.a_id = m.id THEN l.b_id ELSE l.a_id END)
+                       FROM memory_link l
+                      WHERE (l.a_id = m.id AND l.b_id IN (SELECT id FROM memory WHERE keep_until IS NULL OR keep_until > datetime('now')))
+                         OR (l.b_id = m.id AND l.a_id IN (SELECT id FROM memory WHERE keep_until IS NULL OR keep_until > datetime('now')))) {cmp} ?1"
         ),
         &[n.into()],
     )
@@ -955,7 +953,7 @@ fn expand_frontier(
     let now = store::clock::now(conn)?;
     let mut next = Vec::new();
     for (id, key) in frontier {
-        for (nid, nkey) in adjacent(conn, *id, key)? {
+        for (nid, nkey) in adjacent(conn, *id)? {
             if !visited.insert(nid) {
                 continue;
             }
@@ -977,15 +975,15 @@ fn expand_frontier(
     Ok(next)
 }
 
-fn adjacent(conn: &Connection, id: i64, key: &str) -> Result<Vec<(i64, String)>> {
+fn adjacent(conn: &Connection, id: i64) -> Result<Vec<(i64, String)>> {
     let mut stmt = conn.prepare(
-        "SELECT m.id, m.key FROM memory_link l JOIN memory m ON m.key = l.to_key
-          WHERE l.from_id = ?1 AND l.to_type = 'memory'
+        "SELECT m.id, m.key FROM memory_link l JOIN memory m ON m.id = l.b_id
+          WHERE l.a_id = ?1
          UNION
-         SELECT m.id, m.key FROM memory_link l JOIN memory m ON m.id = l.from_id
-          WHERE l.to_key = ?2 AND l.to_type = 'memory'",
+         SELECT m.id, m.key FROM memory_link l JOIN memory m ON m.id = l.a_id
+          WHERE l.b_id = ?1",
     )?;
-    let rows = stmt.query_map(rusqlite::params![id, key], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let rows = stmt.query_map(rusqlite::params![id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let mut out = Vec::new();
     for row in rows {
         out.push(row?);

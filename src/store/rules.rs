@@ -65,7 +65,8 @@ pub(crate) static RULES: &[Rule] = &[
         why: "★ A ROW THAT OPENS `SUPERSEDED` IS AN ANNOTATED WRONG ANSWER, NOT A SUPERSEDED ONE \
               (#257). Search quotes an excerpt, so the banner is the one part of the body no reader \
               ever sees. The refusal names the process — delete the row, name its key by PLAIN \
-              name in the good row — because a `[[wikilink]]` to a deleted row is a dangling edge. \
+              name in the good row — and links use judged `memory_relate` edges, never prose \
+              `[[key]]` tokens. \
               `force: true` writes it anyway: prose can legitimately open with one of those words. \
               ★ It gates the STATE, not the verb that usually produces it (#269 review): a PATCH \
               that INTRODUCES a banner is refused too, because create-then-patch walked the \

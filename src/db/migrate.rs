@@ -423,6 +423,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0084_drop_subjects.sql"),
         "drop subject identity: subject table, subject_id columns, subject config seeds, restore short_term.about",
     ),
+    (
+        85,
+        include_str!("../../migrations/0085_undirected_links.sql"),
+        "undirected judged memory_link (a_id < b_id, why, asserted_by, asserted_at); strip active [[key]] tokens (#523)",
+    ),
 ];
 
 pub const COMMONS_REPORT: &str = "migration.0065.commons_state";
@@ -569,6 +574,9 @@ fn apply(conn: &Connection, version: &i32, sql: &str) -> Result<()> {
     }
     if *version == 76 {
         crate::db::migrations::project_migration::run(&tx)?;
+    }
+    if *version == 85 {
+        crate::db::migrations::undirected_links::run(&tx)?;
     }
     tx.pragma_update(None, "user_version", version)?;
     tx.commit()?;

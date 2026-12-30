@@ -2,7 +2,6 @@ use crate::mcp::context::pen_name;
 use crate::mcp::*;
 use crate::search::Query;
 use crate::store::{self};
-use crate::wire::links::backlinks_to_wire_json;
 use crate::wire::search::Fields;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{tool, tool_router};
@@ -185,7 +184,7 @@ impl MemoryServer {
 
     #[tool(
         name = "memory_get",
-        description = "Pull one memory whole by `key` — the only read that returns a body. Pass one key or an array (`key` or `keys`) to read several in request order. Set `audit: true` to return the body without counting a `visit` (default false): hygiene must not make a memory look used. If it shaped your task, `memory_upvote` it. ★ A MISS IS A CLAIM ABOUT THIS STORE, NOT ABOUT THE KEY, and the reply says which: it names the store, how many rows it holds, the schema version, and whether the writer connection agrees it is absent — and if versions exist for the key it says so, so `no such memory` never means `it was never written`. Do not re-write a memory a miss says is absent until you have read that sentence and the one in `memory_history`.",
+        description = "Pull one memory whole by `key` — the only read that returns a body. Pass one key or an array (`key` or `keys`) to read several in request order. A live read carries `links`: ONE undirected neighbour list `[{key, title, why}]`, identical from either side of an edge (no separate backlinks verb). Set `audit: true` to return the body without counting a `visit` (default false): hygiene must not make a memory look used. If it shaped your task, `memory_upvote` it. ★ A MISS IS A CLAIM ABOUT THIS STORE, NOT ABOUT THE KEY, and the reply says which: it names the store, how many rows it holds, the schema version, and whether the writer connection agrees it is absent — and if versions exist for the key it says so, so `no such memory` never means `it was never written`. Do not re-write a memory a miss says is absent until you have read that sentence and the one in `memory_history`.",
         annotations(
             title = "Get memory",
             read_only_hint = true,
@@ -249,7 +248,12 @@ impl MemoryServer {
             return Ok(v);
         }
         let lookup = lookup_key;
-        let mut mem = match self.with_read("memory_get", move |s| s.show(&lookup)).await {
+        let show_key = lookup.clone();
+        let links_key = lookup.clone();
+        let mut mem = match self
+            .with_read("memory_get", move |s| s.show(&show_key))
+            .await
+        {
             Ok(found) => found,
             Err(e) => return Err(self.explain_miss(key, e.to_string()).await),
         };
@@ -257,8 +261,12 @@ impl MemoryServer {
             mem.visits = seen;
         }
         tracing::debug!(tool = "memory_get", key = %key, "memory fetched");
+        let links = self
+            .with_read("memory_get", move |s| s.links_of(&links_key))
+            .await?;
         let mut v = serde_json::to_value(&mem).map_err(|e| e.to_string())?;
         if let Some(obj) = v.as_object_mut() {
+            obj.insert("links".to_string(), serde_json::json!(links));
             obj.insert("_nudge".to_string(), serde_json::json!(GET_NUDGE));
         }
         Ok(v)
@@ -338,58 +346,8 @@ impl MemoryServer {
     }
 
     #[tool(
-        name = "memory_backlinks",
-        description = "List referrers whose memory body points at `key` with `[[…]]`.",
-        annotations(
-            title = "Backlinks",
-            read_only_hint = true,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        )
-    )]
-    async fn memory_backlinks(
-        &self,
-        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
-        Parameters(p): Parameters<KeyParams>,
-    ) -> std::result::Result<String, String> {
-        let key = p.key;
-        let lookup = crate::names::Key::new(&key).map_err(|e| e.to_string())?;
-        let links = self
-            .with_read("memory_backlinks", move |s| s.backlinks(&lookup))
-            .await?;
-        tracing::debug!(tool = "memory_backlinks", key = %key, count = links.len(), "backlinks");
-        backlinks_to_wire_json(&links).map_err(|e| e.to_string())
-    }
-
-    #[tool(
-        name = "memory_dangling",
-        description = "List every BROKEN `[[…]]` edge as a row: the referrer (`from`), the target that resolves to nothing (`to`), and the kind it was expected in (`to_type`). ★ `memory_stats.dangling` counts DISTINCT MISSING TARGETS, not edges — two bodies pointing at one missing key are `dangling: 1` and TWO rows here, so the count can never tell you which body to repair. Repair by deleting the token, renaming the target, or writing the missing memory; an empty list is the only proof the count is honestly 0.",
-        annotations(
-            title = "Dangling links",
-            read_only_hint = true,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        )
-    )]
-    async fn memory_dangling(
-        &self,
-        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> std::result::Result<String, String> {
-        let audit = self.with_read("memory_dangling", |s| s.dangling()).await?;
-        tracing::debug!(
-            tool = "memory_dangling",
-            edges = audit.dangling.len(),
-            targets = audit.targets(),
-            "dangling edges"
-        );
-        crate::wire::links::dangling_to_wire_json(&audit).map_err(|e| e.to_string())
-    }
-
-    #[tool(
         name = "memory_health",
-        description = "One call, five numbers, each carrying its definition: `body_chars`, `log_share` (eight operational-log key prefixes), `dup_pairs` (what `memory_dupes` counts: class `duplicate` only, default cosine distance 0.05 — NOT computed in this call; it is `null` with a `suppressed` line naming `memory_dupes`, the exact finder that returns the pairs), `woven` (one link edge, any direction, with `woven_inbound`/`woven_outbound` beside it) and `cold30` (rows older than 30 days that were never read). ★ `suppressed` names any number that could not be computed — `cold30` is `null`, never `0`, when no row is older than 30 days, because `0` would assert 'nothing is cold'; `dup_pairs` is `null`, never `0`, because the finder is budgeted out of this call. Also returns rows, log_chars, dup_pairs_min_distance, cold30_population, tag_distinct, tag_singletons, rows_untagged, edges, edges_per_row and dangling. The shape block reports row body distribution (`body_chars_mean`/`body_chars_median`/`body_chars_p90`, `rows_over_2k`/`rows_over_4k`/`rows_over_8k`), versions per row (`versions_per_row_mean`/`versions_per_row_median`), and `outbound_link_pct`; `versions_7d` aggregates consolidator decision records from the last seven days (`rewritten`, `grown`, `split`, `merged`, `rebalanced`, `created`, `discarded`, before/after size medians and p90) with no keys or text. Read-only, no args, no writes.",
+        description = "One call, five numbers, each carrying its definition: `body_chars`, `log_share` (eight operational-log key prefixes), `dup_pairs` (what `memory_dupes` counts: class `duplicate` only, default cosine distance 0.05 — NOT computed in this call; it is `null` with a `suppressed` line naming `memory_dupes`, the exact finder that returns the pairs), `woven` (percentage of live rows with at least one undirected edge to another live row — inbound/outbound collapsed) and `cold30` (rows older than 30 days that were never read). ★ `suppressed` names any number that could not be computed — `cold30` is `null`, never `0`, when no row is older than 30 days, because `0` would assert 'nothing is cold'; `dup_pairs` is `null`, never `0`, because the finder is budgeted out of this call. Also returns rows, log_chars, dup_pairs_min_distance, cold30_population, tag_distinct, tag_singletons, rows_untagged, edges (between live rows), legacy_edges (why begins `legacy [[link]]`), judged_edges (`edges - legacy_edges`), edges_definition and edges_per_row. The shape block reports row body distribution (`body_chars_mean`/`body_chars_median`/`body_chars_p90`, `rows_over_2k`/`rows_over_4k`/`rows_over_8k`), versions per row (`versions_per_row_mean`/`versions_per_row_median`), and `linked_pct` (live rows with a live link neighbour); `versions_7d` aggregates consolidator decision records from the last seven days (`rewritten`, `grown`, `split`, `merged`, `rebalanced`, `created`, `discarded`, before/after size medians and p90) with no keys or text. Read-only, no args, no writes.",
         annotations(
             title = "Memory health (five numbers)",
             read_only_hint = true,
@@ -417,7 +375,7 @@ impl MemoryServer {
 
     #[tool(
         name = "memory_stats",
-        description = "Read-only digest of the whole store — counts, size, tag/link shape, top tags, usage (`visits`/`times_useful`), top useful, **top cited** (`top_cited`: the top 10 keys by inbound `[[links]]`, with `cited_total` inbound count, `cited_tail` below the cut, `cited_unresolved` edges whose target is missing or expired, and `cited_distribution` buckets `zero`/`one`/`two_to_five`/`six_plus`; `top_cited` sums + `cited_tail` = `cited_total`, and `cited_total` + `cited_unresolved` = `edges`, and each `top_cited` count agrees with `memory_backlinks`), age, and the ENCODE QUEUE (`encode_pending` documents still owing a vector, `encode_failed` those the encoder gave up on, `encode_oldest_s` how long the oldest has waited; `short_term_pending` unencoded short-term rows that are not expired, `short_term_oldest_unencoded_age_s` how long the oldest such row has waited, `null` when none are pending). A non-empty `encode_pending` is normal — a write schedules its document and returns; a growing `encode_oldest_s` means the worker is not keeping up. ★ `dangling` is a count of DISTINCT MISSING TARGETS, not edges: `memory_dangling` is the finder that names each broken edge. ★ `linked`/`orphans` follow the edge table PLUS the target deadline: an edge to a MISSING key still counts (the row is linked; the target is counted in `dangling`), an edge to an expired target does NOT (the row is an orphan). `memory_health.woven` is the narrower count (both ends live, memory link kind only), so linked >= woven and `linked_not_woven` is the difference (its keys in `linked_not_woven_keys`) — read `linked_definition`/`orphans_definition` in the reply (soma/ellmephant#372).",
+        description = "Read-only digest of the whole store — counts, size, tag/link shape, top tags, usage (`visits`/`times_useful`), top useful, **top connected** (`top_connected`: the top 10 keys by undirected degree — distinct live neighbours across both link columns — with `connected_total` the sum of degrees, `connected_tail` below the cut, and `connected_distribution` buckets `zero`/`one`/`two_to_five`/`six_plus`; `top_connected` sums + `connected_tail` = `connected_total` = 2*edges), age, and the ENCODE QUEUE (`encode_pending` documents still owing a vector, `encode_failed` those the encoder gave up on, `encode_oldest_s` how long the oldest has waited; `short_term_pending` unencoded short-term rows that are not expired, `short_term_oldest_unencoded_age_s` how long the oldest such row has waited, `null` when none are pending). A non-empty `encode_pending` is normal — a write schedules its document and returns; a growing `encode_oldest_s` means the worker is not keeping up. ★ Links are undirected judged edges: `edges` counts rows with both ends live, split into `legacy_edges` (migrated unjudged `[[link]]` pairs) and `judged_edges` (precision denominator). `linked`/`orphans` follow the edge table PLUS the target deadline: an edge to an expired target does NOT count (the row is an orphan); `memory_health.woven` and `linked` count the same set, so `linked_not_woven` is 0. Read `edges_definition`/`linked_definition`/`orphans_definition` in the reply.",
         annotations(
             title = "Store stats",
             read_only_hint = true,
@@ -441,7 +399,7 @@ impl MemoryServer {
 
     #[tool(
         name = "memory_garbage",
-        description = "Rank the rows most likely to be garbage — a REVIEW QUEUE, never a delete list. Read-only, no encoder, one query; its counters are correlated subqueries per row, so this is a sweep-time call, not a hot-path one. ★ The score (0-100) is additive and fully decomposed beside every row (`components`: age, silence, unlinked, isolated, unmaintained, untagged, optional text), so the ranking can be argued with rather than trusted. Signals come from the tables only: upvotes, distinct inbound/outbound links, version snapshots, tags. Hard exclusions (never returned unless `include_protected`): 5+ votes or 3+ inbound links. Defaults: `min_score` 60, `age_min_days` 21, 0.3 points/day after the floor, `max_votes` 0, `max_in_links` 0. `visits` is returned as evidence and NEVER scored — it counts automation, not interest. `likely_verb` is a proposal (`read` is a complete answer); this call changes nothing. The reply states the true `total` before `limit`; an empty list means no nomination, never that the store is clean.",
+        description = "Rank the rows most likely to be garbage — a REVIEW QUEUE, never a delete list. Read-only, no encoder, one query; its counters are correlated subqueries per row, so this is a sweep-time call, not a hot-path one. ★ The score (0-100) is additive and fully decomposed beside every row (`components`: age, silence, unlinked, isolated, unmaintained, untagged, optional text), so the ranking can be argued with rather than trusted. Signals come from the tables only: upvotes, undirected distinct link degree (inbound/outbound collapsed; evidence reports in_links and out_links as the same degree), version snapshots, tags. Hard exclusions (never returned unless `include_protected`): 5+ votes or 3+ linked neighbours. Defaults: `min_score` 60, `age_min_days` 21, 0.3 points/day after the floor, `max_votes` 0, `max_in_links` 0. `visits` is returned as evidence and NEVER scored — it counts automation, not interest. `likely_verb` is a proposal (`read` is a complete answer); this call changes nothing. The reply states the true `total` before `limit`; an empty list means no nomination, never that the store is clean.",
         annotations(
             title = "Likely garbage (ranked)",
             read_only_hint = true,
@@ -577,45 +535,6 @@ impl MemoryServer {
             "dim": report.dim,
             "rebuilt": report.rebuilt,
             "model": report.model,
-        })))
-    }
-
-    #[tool(
-        name = "memory_reparse",
-        description = "Rebuild the `[[link]]` graph from every memory body — NO model, NO queue, milliseconds. Edge derivation happens at \
-                       write time, so a textual rewrite (rename, merge), a parser change, or an \
-                       older binary can leave edges the bodies no longer imply. \
-                       `memory_reembed` repairs the same thing but loads the model and queues the \
-                       whole store; run this first, and check `memory_stats` for `dangling` \
-                       afterwards. Returns `rows` visited and `edges` the graph now holds.",
-        annotations(
-            title = "Re-parse link graph",
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = false
-        )
-    )]
-    async fn memory_reparse(
-        &self,
-        ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
-        Parameters(_): Parameters<ListParams>,
-    ) -> std::result::Result<String, String> {
-        let pen = pen_name(&ctx, self.declared.as_deref(), &self.paths)?;
-        let report = self
-            .with_store("memory_reparse", move |s| s.reparse())
-            .await?;
-        tracing::info!(
-            tool = "memory_reparse",
-            pen = %pen,
-            rows = report.rows,
-            edges = report.edges,
-            "re-parsed the link graph"
-        );
-        Ok(json_ok(serde_json::json!({
-            "status": "reparsed",
-            "rows": report.rows,
-            "edges": report.edges,
         })))
     }
 

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::names::{Key, Pen};
 use crate::store::record::{self, NewRecord};
-use crate::store::{Patch, clock, guard_protected_lease, links, may_write, write};
+use crate::store::{Patch, clock, guard_protected_lease, may_write, write};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SplitPart {
@@ -94,29 +94,10 @@ fn join_keys(keys: &[Key]) -> String {
         .join(", ")
 }
 
-fn with_refs(body: &str, refs: &[&str], self_key: &str) -> String {
-    let existing: HashSet<String> = links::extract_links(body)
-        .into_iter()
-        .filter(|(kind, _)| *kind == links::Kind::Memory)
-        .map(|(_, key)| key)
-        .collect();
-    let missing: Vec<String> = refs
-        .iter()
-        .map(|key| Key::slug(key))
-        .filter(|key| key.as_str() != self_key)
-        .filter(|key| !existing.contains(key.as_str()))
-        .map(|key| format!("[[{key}]]"))
-        .collect();
-    if missing.is_empty() {
-        return body.trim_end().to_string();
-    }
-    format!("{}\nRelated: {}", body.trim_end(), missing.join(" "))
-}
-
 fn hub_body(keys: &[Key], parts: &[SplitPart]) -> String {
     let mut body = String::from("Split into:");
     for (key, part) in keys.iter().zip(parts) {
-        body.push_str(&format!("\n- [[{key}]] {}", part.title.trim()));
+        body.push_str(&format!("\n- {key} {}", part.title.trim()));
     }
     body
 }
@@ -230,9 +211,7 @@ pub fn split(
     let mut written_parts: Vec<String> = Vec::new();
     let mut after_chars = hub.chars().count();
     for (key, part) in keys.iter().zip(&parts) {
-        let mut refs = vec![source.as_str()];
-        refs.extend(keys.iter().filter(|other| *other != key).map(Key::as_str));
-        let body = with_refs(&part.body, &refs, key.as_str());
+        let body = part.body.trim_end().to_string();
         after_chars += body.chars().count();
         let mut patch = Patch {
             key: Some(key.clone()),
@@ -250,6 +229,23 @@ pub fn split(
         }
         write::merge_in_tx(&tx, &patch)?;
         written_parts.push(body);
+    }
+
+    let hub_why = {
+        let wanted = format!("split hub/part of {source}");
+        if wanted.chars().count() <= crate::store::links::MAX_WHY_CHARS {
+            wanted
+        } else {
+            "split hub/part".to_string()
+        }
+    };
+    for key in &keys {
+        crate::store::links::relate_tx(&tx, &source, key, &hub_why, acted_by)?;
+    }
+    for i in 0..keys.len() {
+        for j in (i + 1)..keys.len() {
+            crate::store::links::relate_tx(&tx, &keys[i], &keys[j], "split sibling", acted_by)?;
+        }
     }
 
     let parts_chars: usize = written_parts.iter().map(|body| body.chars().count()).sum();

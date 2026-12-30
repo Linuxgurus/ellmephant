@@ -422,10 +422,6 @@ impl Session {
         maintain::reembed(&self.conn, &self.vec_spec(), &self.cfg.instruction)
     }
 
-    pub fn reparse(&self) -> Result<maintain::Reparse> {
-        maintain::reparse(&self.conn)
-    }
-
     pub fn next_encode(
         &self,
         skip: &std::collections::HashSet<String>,
@@ -467,13 +463,17 @@ impl Session {
             .with(|e| encode::encode_one(&self.conn, e, &keyslug))
     }
 
-    pub fn backlinks(&self, key: &Key) -> Result<Vec<links::Backlink>> {
+    pub fn links_of(&self, key: &Key) -> Result<Vec<links::Link>> {
         let mem = self.show(key)?;
-        links::backlinks(&self.conn, &mem.key)
+        links::links_of(&self.conn, &mem.key)
     }
 
-    pub fn dangling(&self) -> Result<links::Audit> {
-        links::audit(&self.conn)
+    pub fn relate(&self, caller: &Pen, a: &Key, b: &Key, why: &str) -> Result<links::LinkChange> {
+        links::relate(&self.conn, a, b, why, caller)
+    }
+
+    pub fn unrelate(&self, caller: &Pen, a: &Key, b: &Key) -> Result<links::UnlinkOutcome> {
+        links::unrelate(&self.conn, a, b, caller)
     }
 
     pub fn note_rebuild_finished(&self) -> Result<()> {

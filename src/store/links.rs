@@ -6,13 +6,12 @@ use serde::Serialize;
 
 use crate::embed::projection;
 use crate::error::{Error, Result};
-use crate::index;
 use crate::names::{Key, Pen};
 
 pub(in crate::store) static LINK_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[\[([a-z0-9-]+)\]\]").expect("link regex is valid"));
 
-pub(in crate::store) fn spans(s: &str) -> Vec<(bool, &str)> {
+pub(crate) fn spans(s: &str) -> Vec<(bool, &str)> {
     let mut out = Vec::new();
     let mut in_code = false;
     let mut start = 0;
@@ -28,6 +27,17 @@ pub(in crate::store) fn spans(s: &str) -> Vec<(bool, &str)> {
 }
 
 pub use super::kind::Kind;
+
+/// Fixed, queryable prefix for edges migrated from the old `[[key]]` prose tokens (#523).
+pub const LEGACY_WHY_PREFIX: &str = "legacy [[link]]";
+
+/// The exact reason every migrated edge carries while it is unjudged.
+pub const LEGACY_WHY: &str = "legacy [[link]] (unjudged)";
+
+pub const MAX_WHY_CHARS: usize = 120;
+
+/// Bare placeholders that state no relationship. Refused case-insensitively.
+pub const GENERIC_WHYS: &[&str] = &["related", "see also", "similar", "see", "link", "links"];
 
 pub fn extract_links(body: &str) -> Vec<(Kind, String)> {
     let mut seen = Vec::new();
@@ -70,14 +80,11 @@ pub fn strip_code_spans(s: &str) -> String {
         .join(" ")
 }
 
-/// Rewrite prose `[[from]]` tokens to `[[to]]`, leaving code spans, other links and every
-/// unparseable shape byte-for-byte alone. Returns the body and whether anything changed.
-///
-/// This is the one rewrite a body may have: SQL `replace()` cannot see backticks, so a token
-/// inside a code span is inert prose and must survive a rename or merge untouched.
-pub fn rewrite_links(body: &str, from: &str, to: &str) -> (String, bool) {
-    let mut changed = false;
-    let rewritten = spans(body)
+/// Migration helper: replace every ACTIVE prose `[[key]]` token with its plain key text, leaving
+/// code spans byte-for-byte untouched. Returns `(new_body, replaced_tokens)`.
+pub(crate) fn strip_active_tokens(body: &str) -> (String, usize) {
+    let mut replaced = 0usize;
+    let out = spans(body)
         .into_iter()
         .map(|(is_code, segment)| {
             if is_code {
@@ -85,183 +92,302 @@ pub fn rewrite_links(body: &str, from: &str, to: &str) -> (String, bool) {
             } else {
                 LINK_RE
                     .replace_all(segment, |caps: &regex::Captures| {
-                        if &caps[1] == from {
-                            changed = true;
-                            format!("[[{to}]]")
-                        } else {
-                            caps[0].to_string()
-                        }
+                        replaced += 1;
+                        caps[1].to_string()
                     })
                     .into_owned()
             }
         })
         .collect::<Vec<_>>()
         .join("`");
-    (rewritten, changed)
+    (out, replaced)
 }
 
-/// Update every stored body that carries `from` in prose. `skip` is the row a merge is about to
-/// delete. Each rewritten row is snapshotted first, with `note` naming the cause: a rewrite is a
-/// document change, and the store does not destroy a body without a copy.
-pub(in crate::store) fn rewrite_bodies(
-    conn: &Connection,
-    from: &str,
-    to: &str,
-    skip: Option<i64>,
-    note: &str,
-) -> Result<usize> {
-    let rows: Vec<(i64, String, String)> = {
-        let mut stmt = conn.prepare("SELECT id, key, body FROM memory ORDER BY id")?;
-        let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        mapped.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    let mut bodies = 0;
-    for (id, key, body) in rows {
-        if Some(id) == skip {
+/// Proof that stripping changed ONLY token occurrences: code spans are byte-identical and every
+/// prose segment keeps its literal chunks in order, with each `[[key]]` replaced by `key`.
+pub(crate) fn verify_strip(original: &str, stripped: &str) -> bool {
+    let old = spans(original);
+    let new = spans(stripped);
+    if old.len() != new.len() {
+        return false;
+    }
+    for ((old_code, old_seg), (new_code, new_seg)) in old.into_iter().zip(new) {
+        if old_code != new_code {
+            return false;
+        }
+        if old_code {
+            if old_seg != new_seg {
+                return false;
+            }
             continue;
         }
-        let (next, changed) = rewrite_links(&body, from, to);
-        if changed {
-            crate::store::version::snapshot(conn, Kind::Memory, id, &key, Some(note))?;
-            conn.execute(
-                "UPDATE memory SET body = ?2, updated = datetime('now') WHERE id = ?1",
-                params![id, next],
-            )?;
-            bodies += 1;
+        let mut expected = String::new();
+        let mut last = 0usize;
+        for cap in LINK_RE.captures_iter(old_seg) {
+            let whole = cap.get(0).expect("whole match");
+            expected.push_str(&old_seg[last..whole.start()]);
+            expected.push_str(&cap[1]);
+            last = whole.end();
+        }
+        expected.push_str(&old_seg[last..]);
+        if expected != new_seg {
+            return false;
         }
     }
-    Ok(bodies)
+    true
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct Dangling {
-    pub to_key: String,
-    pub to_type: Kind,
-    pub from_keys: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct DanglingEdge {
-    pub from_key: String,
-    pub from_type: Kind,
-    pub to_key: String,
-    pub to_type: Kind,
-}
-
-pub fn group_dangling(rows: Vec<(String, Kind, String)>) -> Result<Vec<Dangling>> {
-    let mut out: Vec<Dangling> = Vec::new();
-    for (to_key, to_type, from_key) in rows {
-        match out.last_mut() {
-            Some(group) if group.to_key == to_key && group.to_type == to_type => {
-                group.from_keys.push(from_key);
-            }
-            _ => out.push(Dangling {
-                to_key,
-                to_type,
-                from_keys: vec![from_key],
-            }),
-        }
+pub fn validate_why(raw: &str) -> Result<String> {
+    let why = raw.trim();
+    if why.is_empty() {
+        return Err(Error::Invalid(
+            "`why` is required: say how the two memories relate, one line".into(),
+        ));
     }
-    Ok(out)
+    if why.contains('\n') || why.contains('\r') {
+        return Err(Error::Invalid("`why` must be ONE line: no newlines".into()));
+    }
+    let chars = why.chars().count();
+    if chars > MAX_WHY_CHARS {
+        return Err(Error::Invalid(format!(
+            "`why` is too long: {chars} chars (limit {MAX_WHY_CHARS}); say how they relate, not the \
+             story — evidence belongs in a body"
+        )));
+    }
+    let lower = why.to_lowercase();
+    if GENERIC_WHYS.iter().any(|generic| lower == *generic) {
+        return Err(Error::Invalid(format!(
+            "`why` must say HOW the rows relate, not a bare placeholder like `{why}`"
+        )));
+    }
+    Ok(why.to_string())
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct Audit {
-    pub dangling: Vec<DanglingEdge>,
+pub struct Link {
+    pub key: String,
+    pub title: String,
+    pub why: String,
 }
 
-impl Audit {
-    pub fn targets(&self) -> usize {
-        dangling_targets(&self.dangling)
+#[derive(Debug, Clone, Serialize)]
+pub struct LinkChange {
+    pub a: Key,
+    pub b: Key,
+    pub why: String,
+    pub created: bool,
+    pub updated: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UnlinkOutcome {
+    pub a: Key,
+    pub b: Key,
+    pub removed: bool,
+}
+
+fn canonical<'a>(a: &'a Key, b: &'a Key) -> (&'a Key, &'a Key) {
+    if a.as_str() <= b.as_str() {
+        (a, b)
+    } else {
+        (b, a)
     }
 }
 
-type DanglingRow = (String, Kind, String, Kind);
-
-pub fn dangling(conn: &Connection) -> Result<Vec<Dangling>> {
-    group_dangling(
-        dangling_rows(conn)?
-            .into_iter()
-            .map(|(to_key, to_type, from_key, _)| (to_key, to_type, from_key))
-            .collect(),
+fn live_id(conn: &Connection, key: &Key) -> Result<i64> {
+    conn.query_row(
+        "SELECT id FROM memory
+          WHERE key = ?1 AND (keep_until IS NULL OR keep_until > datetime('now'))",
+        params![key],
+        |r| r.get(0),
     )
+    .optional()?
+    .ok_or_else(|| Error::NotFound(key.to_string()))
 }
 
-pub fn dangling_edges(conn: &Connection) -> Result<Vec<DanglingEdge>> {
-    Ok(edges(dangling_rows(conn)?))
-}
-
-pub fn audit(conn: &Connection) -> Result<Audit> {
-    Ok(Audit {
-        dangling: edges(dangling_rows(conn)?),
+fn pair_ids(conn: &Connection, a: &Key, b: &Key) -> Result<(i64, i64)> {
+    let a_id = live_id(conn, a)?;
+    let b_id = live_id(conn, b)?;
+    Ok(if a_id < b_id {
+        (a_id, b_id)
+    } else {
+        (b_id, a_id)
     })
 }
 
-fn edges(rows: Vec<DanglingRow>) -> Vec<DanglingEdge> {
-    rows.into_iter()
-        .map(|(to_key, to_type, from_key, from_type)| DanglingEdge {
-            from_key,
-            from_type,
-            to_key,
-            to_type,
-        })
-        .collect()
+/// Insert or update one undirected judged edge inside an existing transaction.
+pub(in crate::store) fn relate_tx(
+    tx: &Connection,
+    a: &Key,
+    b: &Key,
+    why: &str,
+    caller: Option<&Pen>,
+) -> Result<LinkChange> {
+    let why = validate_why(why)?;
+    let (lo, hi) = canonical(a, b);
+    if lo == hi {
+        return Err(Error::Invalid(format!(
+            "a memory cannot relate to itself: `{lo}`"
+        )));
+    }
+    super::may_write(tx, lo.as_str(), caller)?;
+    super::may_write(tx, hi.as_str(), caller)?;
+    super::guard_protected_lease(tx, lo.as_str(), caller)?;
+    super::guard_protected_lease(tx, hi.as_str(), caller)?;
+    let (a_id, b_id) = pair_ids(tx, lo, hi)?;
+    let actor = caller.map(Pen::as_str).unwrap_or("anonymous").to_string();
+    let existing: Option<String> = tx
+        .query_row(
+            "SELECT why FROM memory_link WHERE a_id = ?1 AND b_id = ?2",
+            params![a_id, b_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match existing {
+        Some(current) if current == why => Ok(LinkChange {
+            a: lo.clone(),
+            b: hi.clone(),
+            why,
+            created: false,
+            updated: false,
+        }),
+        Some(_) => {
+            tx.execute(
+                "UPDATE memory_link
+                    SET why = ?3, asserted_by = ?4, asserted_at = datetime('now')
+                  WHERE a_id = ?1 AND b_id = ?2",
+                params![a_id, b_id, why, actor],
+            )?;
+            Ok(LinkChange {
+                a: lo.clone(),
+                b: hi.clone(),
+                why,
+                created: false,
+                updated: true,
+            })
+        }
+        None => {
+            tx.execute(
+                "INSERT INTO memory_link (a_id, b_id, why, asserted_by, asserted_at)
+                 VALUES (?1, ?2, ?3, ?4, datetime('now'))",
+                params![a_id, b_id, why, actor],
+            )?;
+            Ok(LinkChange {
+                a: lo.clone(),
+                b: hi.clone(),
+                why,
+                created: true,
+                updated: false,
+            })
+        }
+    }
 }
 
-pub fn dangling_targets(edges: &[DanglingEdge]) -> usize {
-    let mut targets: Vec<(&str, Kind)> = edges
-        .iter()
-        .map(|e| (e.to_key.as_str(), e.to_type))
-        .collect();
-    targets.sort_unstable();
-    targets.dedup();
-    targets.len()
-}
-
-/// Broken edges whose referrer this reader may see. The target's existence is read from truth (a
-/// key that is not in `memory`), never from the reader's scope: a private target still resolves,
-/// so it is not reported as missing to anyone.
-fn dangling_rows(conn: &Connection) -> Result<Vec<DanglingRow>> {
-    let scope = crate::store::scope::Scope::all_live();
-    let rows = scope.rows(
-        conn,
-        "SELECT l.to_key, l.to_type, m.key, 'memory' FROM memory_link l
-           JOIN memory m ON m.id = l.from_id
-          WHERE l.to_type = 'memory'
-            AND l.to_key NOT IN (SELECT key FROM memory)
-            AND ({pred})
-          ORDER BY l.to_key, m.key",
-        |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                Kind::from_stored(&r.get::<_, String>(1)?),
-                r.get::<_, String>(2)?,
-                Kind::from_stored(&r.get::<_, String>(3)?),
-            ))
-        },
-    )?;
-    let mut out: Vec<DanglingRow> = rows;
-    out.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.cmp(&b.1))
-            .then_with(|| a.2.cmp(&b.2))
-            .then_with(|| a.3.cmp(&b.3))
-    });
+pub fn relate(conn: &Connection, a: &Key, b: &Key, why: &str, caller: &Pen) -> Result<LinkChange> {
+    let why = validate_why(why)?;
+    let tx = conn.unchecked_transaction()?;
+    let out = relate_tx(&tx, a, b, &why, Some(caller))?;
+    tx.commit()?;
     Ok(out)
 }
 
-pub fn reparse(conn: &Connection) -> Result<usize> {
-    let rows: Vec<(i64, String, String)> = {
-        let mut stmt = conn.prepare("SELECT id, key, body FROM memory ORDER BY id")?;
-        let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+pub fn unrelate(conn: &Connection, a: &Key, b: &Key, caller: &Pen) -> Result<UnlinkOutcome> {
+    let (lo, hi) = canonical(a, b);
+    if lo == hi {
+        return Err(Error::Invalid(format!(
+            "a memory cannot be unrelated from itself: `{lo}`"
+        )));
+    }
+    let tx = conn.unchecked_transaction()?;
+    super::may_write(&tx, lo.as_str(), Some(caller))?;
+    super::may_write(&tx, hi.as_str(), Some(caller))?;
+    super::guard_protected_lease(&tx, lo.as_str(), Some(caller))?;
+    super::guard_protected_lease(&tx, hi.as_str(), Some(caller))?;
+    let (a_id, b_id) = pair_ids(&tx, lo, hi)?;
+    let removed = tx.execute(
+        "DELETE FROM memory_link WHERE a_id = ?1 AND b_id = ?2",
+        params![a_id, b_id],
+    )? > 0;
+    tx.commit()?;
+    Ok(UnlinkOutcome {
+        a: lo.clone(),
+        b: hi.clone(),
+        removed,
+    })
+}
+
+/// One undirected neighbour list for `key`, same from either side. Only live neighbours appear.
+pub fn links_of(conn: &Connection, key: &str) -> Result<Vec<Link>> {
+    let id: Option<i64> = conn
+        .query_row("SELECT id FROM memory WHERE key = ?1", params![key], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let Some(id) = id else {
+        return Ok(Vec::new());
+    };
+    let mut stmt = conn.prepare(
+        "SELECT m.key, m.title, l.why
+           FROM memory_link l
+           JOIN memory m ON m.id = CASE WHEN l.a_id = ?1 THEN l.b_id ELSE l.a_id END
+          WHERE (l.a_id = ?1 OR l.b_id = ?1)
+            AND (m.keep_until IS NULL OR m.keep_until > datetime('now'))
+          ORDER BY m.key",
+    )?;
+    let rows = stmt.query_map(params![id], |r| {
+        Ok(Link {
+            key: r.get(0)?,
+            title: r.get(1)?,
+            why: r.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Remap every edge touching `loser` onto `survivor`; `OR IGNORE` collisions, but a judged `why`
+/// beats the legacy sentinel, and self-edges are dropped. The loser row's edges are removed.
+pub(in crate::store) fn remap_merge_edges(
+    tx: &Connection,
+    loser: i64,
+    survivor: i64,
+) -> Result<usize> {
+    let rows: Vec<(i64, String, String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT CASE WHEN a_id = ?1 THEN b_id ELSE a_id END, why, asserted_by, asserted_at
+               FROM memory_link WHERE a_id = ?1 OR b_id = ?1",
+        )?;
+        let mapped = stmt.query_map(params![loser], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?;
         mapped.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    let tx = conn.unchecked_transaction()?;
-    for (id, key, body) in &rows {
-        crate::store::write_links(&tx, *id, key, body)?;
+    tx.execute(
+        "DELETE FROM memory_link WHERE a_id = ?1 OR b_id = ?1",
+        params![loser],
+    )?;
+    let mut moved = 0usize;
+    for (other, why, by, at) in rows {
+        if other == survivor {
+            continue;
+        }
+        let (a_id, b_id) = if other < survivor {
+            (other, survivor)
+        } else {
+            (survivor, other)
+        };
+        tx.execute(
+            "INSERT INTO memory_link (a_id, b_id, why, asserted_by, asserted_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(a_id, b_id) DO UPDATE SET
+                 why = excluded.why,
+                 asserted_by = excluded.asserted_by,
+                 asserted_at = excluded.asserted_at
+              WHERE memory_link.why LIKE ?6 AND excluded.why NOT LIKE ?6",
+            params![a_id, b_id, why, by, at, format!("{LEGACY_WHY_PREFIX}%")],
+        )?;
+        moved += 1;
     }
-    tx.commit()?;
-    Ok(rows.len())
+    Ok(moved)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -349,7 +475,6 @@ pub fn merge_into(
               WHERE id = ?1",
             params![into_id, body, keep_until, acted_by],
         )?;
-        crate::store::write_links(&tx, into_id, &into, &body)?;
         let doc = projection::embed_document(&into, &into_title, &body);
         crate::store::encode::enqueue(
             &tx,
@@ -358,24 +483,7 @@ pub fn merge_into(
             crate::store::encode::PRIORITY_LIVE,
         )?;
     }
-    let bodies = rewrite_bodies(
-        &tx,
-        &from,
-        &into,
-        Some(from_id),
-        &format!("merge from {from}"),
-    )?;
-    tx.execute(
-        "UPDATE OR REPLACE memory_link SET to_key = ?2
-          WHERE to_key = ?1 AND to_type = 'memory'",
-        params![from, into],
-    )?;
-    tx.execute(
-        "DELETE FROM memory_link
-          WHERE to_type = 'memory'
-            AND to_key = (SELECT key FROM memory WHERE id = memory_link.from_id)",
-        [],
-    )?;
+    remap_merge_edges(&tx, from_id, into_id)?;
     crate::store::version::snapshot(
         &tx,
         Kind::Memory,
@@ -384,12 +492,12 @@ pub fn merge_into(
         Some(&format!("merge into {into}")),
     )?;
     tx.execute("DELETE FROM memory WHERE id = ?1", params![from_id])?;
-    index::vec::delete(&tx, from_id)?;
+    crate::index::vec::delete(&tx, from_id)?;
     crate::store::encode::forget(&tx, &Kind::Memory.keyslug(&from))?;
     let detail = serde_json::json!({
         "action": "merge",
         "integrated": integrated.len(),
-        "bodies": bodies,
+        "bodies": 0,
         "before": {
             "from": crate::store::consolidator::sizes(&from_body),
             "into": crate::store::consolidator::sizes(&into_body),
@@ -404,9 +512,8 @@ pub fn merge_into(
     crate::store::consolidator::record_rewrite_decision(
         &tx,
         &format!(
-            "merge: integrated {} line(s), rewrote {} body/bodies",
-            integrated.len(),
-            bodies
+            "merge: integrated {} line(s), rewrote 0 body/bodies",
+            integrated.len()
         ),
         &detail,
         acted_by,
@@ -416,7 +523,7 @@ pub fn merge_into(
     Ok(MergeInto {
         from,
         into,
-        bodies,
+        bodies: 0,
         integrated,
     })
 }
@@ -499,7 +606,6 @@ pub fn fold_into(
         "UPDATE memory SET body = ?2, edited_by = ?3, keep_until = ?4, updated = datetime('now') WHERE id = ?1",
         params![into_id, body, acted_by, keep_until],
     )?;
-    crate::store::write_links(&tx, into_id, &into, &body)?;
     let doc = projection::embed_document(&into, &into_title, &body);
     crate::store::encode::enqueue(
         &tx,
@@ -540,31 +646,6 @@ pub fn fold_into(
 }
 
 pub use super::rename::{RenameOutcome, rename, rename_by};
-
-#[derive(Debug, Serialize)]
-pub struct Backlink {
-    pub key: String,
-    pub title: String,
-    pub from_type: Kind,
-}
-
-pub fn backlinks(conn: &Connection, key: &str) -> Result<Vec<Backlink>> {
-    let scope = crate::store::scope::Scope::all_live();
-    let rows = scope.query(
-        conn,
-        "SELECT m.key, m.title FROM memory_link l JOIN memory m ON m.id = l.from_id
-          WHERE l.to_key = ? AND l.to_type = 'memory' AND ({pred}) ORDER BY m.key",
-        &[rusqlite::types::Value::Text(key.to_string())],
-        |r| {
-            Ok(Backlink {
-                key: r.get(0)?,
-                title: r.get(1)?,
-                from_type: Kind::Memory,
-            })
-        },
-    )?;
-    Ok(rows)
-}
 
 #[cfg(test)]
 mod tests;

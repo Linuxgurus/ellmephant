@@ -4,6 +4,7 @@ mod common;
 use common::temp_store;
 use ellmephant::db;
 use ellmephant::embed::HashEmbedder;
+use ellmephant::names::Pen;
 use ellmephant::store::{self, Memory, links, stats};
 
 const DIM: usize = 8;
@@ -28,17 +29,25 @@ fn digest_counts_spread_tags_and_links() {
     common::add_now(
         &conn,
         &embedder,
-        &memory("a", "links to [[b]] and [[missing]]", &["k8s", "infra"]),
+        &memory("a", "links to b", &["k8s", "infra"]),
     )
     .expect("add a");
     common::add_now(&conn, &embedder, &memory("b", "plain body", &["k8s"])).expect("add b");
     common::add_now(&conn, &embedder, &memory("c", "orphan body", &[])).expect("add c");
+    links::relate(
+        &conn,
+        &Key::new("a").unwrap(),
+        &Key::new("b").unwrap(),
+        "extends",
+        &Pen::new("tester").unwrap(),
+    )
+    .expect("relate");
 
     let s = stats::compute(&conn).expect("stats");
 
     assert_eq!(s.memories, 3);
     assert_eq!(s.body_min, "plain body".len() as i64);
-    assert_eq!(s.body_max, "links to [[b]] and [[missing]]".len() as i64);
+    assert_eq!(s.body_max, "orphan body".len() as i64);
     assert_eq!(s.with_source, 3);
     assert_eq!(s.tagged, 2);
     assert!(
@@ -57,8 +66,9 @@ fn digest_counts_spread_tags_and_links() {
     assert!((s.avg_tags_per_memory() - 1.0).abs() < 1e-9);
     assert!((s.avg_memories_per_tag() - 1.5).abs() < 1e-9);
 
-    assert_eq!(s.edges, 2);
-    assert_eq!(s.dangling, 1);
+    assert_eq!(s.edges, 1);
+    assert_eq!(s.legacy_edges, 0);
+    assert_eq!(s.judged_edges, 1);
     assert_eq!(s.orphans, 1);
     assert_eq!(s.linked, 2);
 
@@ -183,100 +193,110 @@ fn vocabulary_is_the_whole_tag_set_count_desc_then_name() {
 }
 
 #[test]
-fn top_cited_ranks_inbound_links_with_parity_distribution_and_backlinks() {
+fn top_connected_ranks_undirected_degree_with_parity_distribution() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");
     let embedder = HashEmbedder::new(DIM);
+    let tester = Pen::new("tester").unwrap();
+    let k = |s: &str| Key::new(s).unwrap();
 
     for key in ["hub-six", "hub-three", "hub-one", "lonely"] {
         common::add_now(&conn, &embedder, &memory(key, "target", &[])).expect("target");
     }
-    for (key, body) in [
-        ("r01", "[[hub-six]] [[hub-three]]"),
-        ("r02", "[[hub-six]] [[hub-three]]"),
-        ("r03", "[[hub-six]] [[hub-three]]"),
-        ("r04", "[[hub-six]] [[hub-one]]"),
-        ("r05", "[[hub-six]]"),
-        ("r06", "[[hub-six]]"),
-    ] {
-        common::add_now(&conn, &embedder, &memory(key, body, &[])).expect("referrer");
+    for key in ["r01", "r02", "r03", "r04", "r05", "r06"] {
+        common::add_now(&conn, &embedder, &memory(key, "ref", &[])).expect("referrer");
     }
+    for r in ["r01", "r02", "r03"] {
+        links::relate(&conn, &k(r), &k("hub-six"), "extends", &tester).unwrap();
+        links::relate(&conn, &k(r), &k("hub-three"), "extends", &tester).unwrap();
+    }
+    links::relate(&conn, &k("r04"), &k("hub-six"), "extends", &tester).unwrap();
+    links::relate(&conn, &k("r04"), &k("hub-one"), "extends", &tester).unwrap();
+    links::relate(&conn, &k("r05"), &k("hub-six"), "extends", &tester).unwrap();
+    links::relate(&conn, &k("r06"), &k("hub-six"), "extends", &tester).unwrap();
 
     let s = stats::compute(&conn).expect("stats");
     assert_eq!(s.edges, 10);
+    assert_eq!(s.judged_edges, 10);
+    assert_eq!(s.legacy_edges, 0);
     assert_eq!(
-        s.top_cited,
+        s.top_connected,
         vec![
             ("hub-six".to_string(), 6),
             ("hub-three".to_string(), 3),
+            ("r01".to_string(), 2),
+            ("r02".to_string(), 2),
+            ("r03".to_string(), 2),
+            ("r04".to_string(), 2),
             ("hub-one".to_string(), 1),
-        ],
-        "ranked by inbound count, then key; rows with no inbound links are absent"
+            ("r05".to_string(), 1),
+            ("r06".to_string(), 1),
+        ]
     );
-    assert_eq!(s.cited_total, 10, "total inbound count beside the ranking");
-    assert_eq!(s.cited_tail, 0, "all cited rows fit inside the top 10");
-    assert_eq!(s.cited_unresolved, 0);
+    // Ranked by degree desc then key.
+    assert_eq!(s.top_connected[0], ("hub-six".to_string(), 6));
+    assert_eq!(s.top_connected[1], ("hub-three".to_string(), 3));
+    assert_eq!(s.connected_total, 20, "sum of degrees = 2 * edges");
     assert_eq!(
-        s.top_cited.iter().map(|(_, n)| n).sum::<i64>() + s.cited_tail,
-        s.cited_total
+        s.top_connected.iter().map(|(_, n)| n).sum::<i64>() + s.connected_tail,
+        s.connected_total
     );
-    assert_eq!(s.cited_total + s.cited_unresolved, s.edges);
     assert_eq!(
-        s.cited_distribution,
-        stats::CitedDistribution {
-            zero: 7,
-            one: 1,
-            two_to_five: 1,
+        s.connected_distribution,
+        stats::DegreeDistribution {
+            zero: 1,
+            one: 3,
+            two_to_five: 5,
             six_plus: 1,
         }
     );
-    let d = &s.cited_distribution;
+    let d = &s.connected_distribution;
     assert_eq!(d.zero + d.one + d.two_to_five + d.six_plus, s.memories);
 
-    for (key, count) in s.top_cited.iter().take(3) {
+    for (key, count) in &s.top_connected {
         assert_eq!(
-            links::backlinks(&conn, key).expect("backlinks").len() as i64,
+            links::links_of(&conn, key).expect("links").len() as i64,
             *count,
-            "memory_backlinks agrees for top key {key}"
+            "memory_get.links agrees for top key {key}"
         );
     }
 }
 
 #[test]
-fn top_cited_truncates_and_the_tail_completes_edge_parity() {
+fn top_connected_truncates_and_the_tail_completes_degree_parity() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");
     let embedder = HashEmbedder::new(DIM);
+    let tester = Pen::new("tester").unwrap();
 
     for i in 0..12 {
         let key = format!("t{i:02}");
         common::add_now(&conn, &embedder, &memory(&key, "target", &[])).expect("target");
     }
-    let refs: String = (0..12)
-        .map(|i| format!("[[t{i:02}]]"))
-        .chain(std::iter::once("[[ghost]]".to_string()))
-        .collect::<Vec<_>>()
-        .join(" ");
-    common::add_now(&conn, &embedder, &memory("cite-all", &refs, &[])).expect("referrer");
+    common::add_now(&conn, &embedder, &memory("cite-all", "ref", &[])).expect("referrer");
+    for i in 0..12 {
+        links::relate(
+            &conn,
+            &Key::new("cite-all").unwrap(),
+            &Key::new(&format!("t{i:02}")).unwrap(),
+            "extends",
+            &tester,
+        )
+        .unwrap();
+    }
 
     let s = stats::compute(&conn).expect("stats");
-    assert_eq!(s.edges, 13);
-    assert_eq!(s.top_cited.len(), stats::TOP_CITED);
+    assert_eq!(s.edges, 12);
+    assert_eq!(s.top_connected.len(), stats::TOP_CONNECTED);
+    assert_eq!(s.top_connected[0], ("cite-all".to_string(), 12));
     assert_eq!(
-        s.top_cited.iter().map(|(_, n)| n).sum::<i64>(),
-        10,
-        "ten cited rows in the head"
+        s.top_connected.iter().map(|(_, n)| n).sum::<i64>() + s.connected_tail,
+        s.connected_total
     );
-    assert_eq!(s.cited_total, 12);
-    assert_eq!(s.cited_tail, 2, "the two cited rows below the cut");
-    assert_eq!(s.cited_unresolved, 1, "the missing [[ghost]] edge is named");
-    assert_eq!(
-        s.top_cited.iter().map(|(_, n)| n).sum::<i64>() + s.cited_tail,
-        s.cited_total
-    );
-    assert_eq!(s.cited_total + s.cited_unresolved, s.edges);
-    assert_eq!(s.cited_distribution.zero, 1, "only cite-all has no inbound");
-    assert_eq!(s.cited_distribution.one, 12);
-    assert_eq!(s.cited_distribution.two_to_five, 0);
-    assert_eq!(s.cited_distribution.six_plus, 0);
+    assert_eq!(s.connected_total, 24);
+    assert_eq!(s.connected_tail, 3, "the three targets below the cut");
+    assert_eq!(s.connected_distribution.zero, 0);
+    assert_eq!(s.connected_distribution.one, 12);
+    assert_eq!(s.connected_distribution.two_to_five, 0);
+    assert_eq!(s.connected_distribution.six_plus, 1);
 }

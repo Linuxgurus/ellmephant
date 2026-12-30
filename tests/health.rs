@@ -66,6 +66,14 @@ fn the_five_numbers_match_the_fixture() {
     let note_dst = "target body";
     let src_id = add(&conn, &embedder, &memory("note-src", note_src, &["link"]));
     let dst_id = add(&conn, &embedder, &memory("note-dst", note_dst, &["link"]));
+    store::links::relate(
+        &conn,
+        &ellmephant::names::Key::new("note-src").unwrap(),
+        &ellmephant::names::Key::new("note-dst").unwrap(),
+        "extends",
+        &ellmephant::names::Pen::new("tester").unwrap(),
+    )
+    .expect("relate");
 
     let dup_body = "duplicate body";
     let dup_a = add(&conn, &embedder, &memory("dup-a", dup_body, &["dup"]));
@@ -135,8 +143,7 @@ fn the_five_numbers_match_the_fixture() {
         h.suppressed
     );
     approx(h.woven, 2.0 / rows as f64 * 100.0);
-    approx(h.woven_inbound, 1.0 / rows as f64 * 100.0);
-    approx(h.woven_outbound, 1.0 / rows as f64 * 100.0);
+    approx(h.linked_pct, 2.0 / rows as f64 * 100.0);
 
     assert_eq!(h.cold30_population, 2);
     assert_eq!(h.cold30, Some(50.0));
@@ -146,7 +153,8 @@ fn the_five_numbers_match_the_fixture() {
     assert_eq!(h.rows_untagged, 9);
 
     assert_eq!(h.edges, 1);
-    assert_eq!(h.dangling, 0);
+    assert_eq!(h.judged_edges, 1);
+    assert_eq!(h.legacy_edges, 0);
     assert!((h.edges_per_row.expect("rows > 0") - 1.0 / rows as f64).abs() < 1e-9);
 }
 
@@ -180,8 +188,6 @@ fn an_empty_store_suppresses_every_ratio() {
     assert_eq!(h.rows, 0);
     assert!(h.log_share.is_none(), "{h:?}");
     assert!(h.woven.is_none(), "{h:?}");
-    assert!(h.woven_inbound.is_none(), "{h:?}");
-    assert!(h.woven_outbound.is_none(), "{h:?}");
     assert!(h.dup_pairs_min_distance.is_none(), "{h:?}");
     assert!(
         h.edges_per_row.is_none(),

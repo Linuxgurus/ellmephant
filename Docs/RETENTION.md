@@ -95,7 +95,7 @@ an expired row it does all of the following in one transaction:
   `encode::missing()` only reads rows in `memory`;
 - **the links**: links *from* the row go; links *to* it become dangling, exactly as a delete leaves
   them. This is a cost, not a bug: `memory_stats.dangling` reports it, and the pre-expiry report
-  (§6) is where a `[[key]]` pointing at a dying memory is seen while it can still be repaired.
+  (§6) is where a link to a dying memory is seen while it can still be repaired.
 
 There is no log line and no audit row: an audit row naming the key would be the tombstone by another
 name. The sweep's own count is the only trace.
@@ -109,7 +109,7 @@ already passes through, not to each tool:
 - **Removed (`#485`):** the audience/Reader tier no longer exists; `memory_get`, `memory_history`, and every key-addressed
   read answer `NotFound`, including a read of a past version by key (a version is not a loophole:
   while the row is expired-but-unswept its key is dead, and after the sweep its versions are gone);
-- **Removed (`#485`):** `Scope` now only filters expired rows; search, stats, backlinks and
+- **Removed (`#485`):** `Scope` now only filters expired rows; search, stats, links and
   every count inherit it in one place. A vector hit is filtered by `visible_ids` even before the
   vector is purged, so a lagging sweep cannot disclose through search.
 

@@ -4,7 +4,6 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::error::Result;
-use crate::store::scope::Scope;
 use crate::store::{encode, tags};
 
 mod parts;
@@ -14,22 +13,23 @@ pub const TOP_TAGS: usize = 10;
 
 pub const TOP_USEFUL: usize = 5;
 
-pub const TOP_CITED: usize = 10;
+pub const TOP_CONNECTED: usize = 10;
 
 pub const TOP_UNVOTED: usize = 5;
 
 pub const UNVOTED_MIN_VISITS: i64 = 2;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct CitedDistribution {
+pub struct DegreeDistribution {
     pub zero: i64,
     pub one: i64,
     pub two_to_five: i64,
     pub six_plus: i64,
 }
 
-pub const LINKED_DEFINITION: &str = "linked is `rows - orphans`: rows the stats count as having an edge. `orphans` is the complement: a row with no edge to a live target and no inbound edge from a live referrer. An edge whose target is MISSING from the store still counts as an edge (the row is linked and the target is counted in `dangling`); an edge to an expired target does NOT. `memory_health.woven` counts the narrower set (an edge counts only when BOTH ends are live, and only the memory link kind), so linked >= woven and `linked_not_woven` (keys in `linked_not_woven_keys`) is the difference: rows linked only through a missing target.";
-pub const ORPHANS_DEFINITION: &str = "orphans is the count of rows with no edge a reader can follow: no edge to a live target and no inbound edge from a live referrer. An edge to a missing key counts as an edge; an edge to an expired target does not. `orphans_total` is the ALL store count: rows with no `memory_link` edge row at all. `memory_search(orphans:true)` uses the store-wide predicate.";
+pub const LINKED_DEFINITION: &str = "linked is `rows - orphans`: live rows with at least one undirected `memory_link` edge to another LIVE row. A link to an expired target does not count; there is no direction anymore, so inbound and outbound collapse into one degree. `memory_health.woven` counts the same set now.";
+pub const ORPHANS_DEFINITION: &str = "orphans is the count of live rows with NO undirected `memory_link` edge to another live row (degree zero). `orphans_total` is the ALL store count using the same live-neighbour rule; `memory_search(orphans:true)` uses the store-wide predicate.";
+pub const EDGES_DEFINITION: &str = "edges is the count of undirected `memory_link` rows whose BOTH ends are live. `legacy_edges` are migrated `[[key]]` pairs whose why begins with `legacy [[link]]`; `judged_edges = edges - legacy_edges` is the judged-edge denominator for precision.";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Stats {
@@ -50,6 +50,9 @@ pub struct Stats {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub all_tags: Vec<(String, i64)>,
     pub edges: i64,
+    pub legacy_edges: i64,
+    pub judged_edges: i64,
+    pub edges_definition: &'static str,
     pub linked: i64,
     pub orphans: i64,
     pub linked_not_woven: i64,
@@ -57,17 +60,15 @@ pub struct Stats {
     pub linked_not_woven_keys: Vec<String>,
     pub linked_definition: &'static str,
     pub orphans_definition: &'static str,
-    pub dangling: i64,
     pub link_components: i64,
     pub largest_component: i64,
     pub visits_total: i64,
     pub useful_total: i64,
     pub top_useful: Vec<(String, i64)>,
-    pub top_cited: Vec<(String, i64)>,
-    pub cited_total: i64,
-    pub cited_tail: i64,
-    pub cited_unresolved: i64,
-    pub cited_distribution: CitedDistribution,
+    pub top_connected: Vec<(String, i64)>,
+    pub connected_total: i64,
+    pub connected_tail: i64,
+    pub connected_distribution: DegreeDistribution,
     pub unvoted_hot: Vec<(String, i64)>,
     pub oldest: Option<String>,
     pub newest: Option<String>,
@@ -113,20 +114,6 @@ fn ratio(a: i64, b: i64) -> f64 {
     if b <= 0 { 0.0 } else { a as f64 / b as f64 }
 }
 
-pub fn linked_not_woven_keys(conn: &Connection) -> Result<Vec<String>> {
-    let orphaning = "NOT EXISTS (SELECT 1 FROM memory_link l WHERE l.from_id = m.id AND ( \
-             l.to_type <> 'memory' \
-             OR l.to_key NOT IN (SELECT key FROM memory) \
-             OR l.to_key IN (SELECT key FROM memory WHERE {pred}))) \
-         AND NOT EXISTS (SELECT 1 FROM memory_link l JOIN memory r ON r.id = l.from_id \
-             WHERE l.to_type = 'memory' AND l.to_key = m.key AND ({pred}))";
-    let clause = format!(
-        "SELECT m.key FROM memory m WHERE ({{pred}}) AND NOT ({orphaning}) AND NOT ({}) ORDER BY m.key",
-        crate::store::health::WOVEN_PREDICATE
-    );
-    Scope::all_live().rows(conn, &clause, |r| r.get(0))
-}
-
 pub fn vocabulary(conn: &Connection) -> Result<Vec<(String, i64)>> {
     let mut counts = tags::list(conn)?;
     counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -144,8 +131,7 @@ pub fn compute_with(conn: &Connection, with_tags: bool) -> Result<Stats> {
     let links = link_summary(conn, &rows)?;
     let woven = crate::store::health::woven_count(conn)?;
     let linked_not_woven = (t.memories - links.orphans) - woven;
-    let gap_keys = linked_not_woven_keys(conn)?;
-    let citations = citation_summary(conn, &rows)?;
+    let gap_keys: Vec<String> = Vec::new();
     let rankings = useful_rankings(conn)?;
     let queue = encode::counts(conn)?;
     let short_queue = crate::store::short_term_vec::counts(conn)?;
@@ -176,23 +162,24 @@ pub fn compute_with(conn: &Connection, with_tags: bool) -> Result<Stats> {
         top_tags: tag_info.top,
         all_tags: tag_info.all,
         edges: links.edges,
+        legacy_edges: links.legacy_edges,
+        judged_edges: links.judged_edges,
+        edges_definition: EDGES_DEFINITION,
         linked: t.memories - links.orphans,
         linked_not_woven,
         linked_not_woven_keys: gap_keys,
         linked_definition: LINKED_DEFINITION,
         orphans_definition: ORPHANS_DEFINITION,
         orphans: links.orphans,
-        dangling: links.dangling,
         link_components: links.components,
         largest_component: links.largest,
         visits_total: t.visits_total,
         useful_total: t.useful_total,
         top_useful: rankings.useful,
-        top_cited: citations.top,
-        cited_total: citations.total,
-        cited_tail: citations.tail,
-        cited_unresolved: citations.unresolved,
-        cited_distribution: citations.distribution,
+        top_connected: links.top,
+        connected_total: links.total,
+        connected_tail: links.tail,
+        connected_distribution: links.distribution,
         unvoted_hot: rankings.unvoted_hot,
         oldest: t.oldest,
         newest: t.newest,
@@ -246,23 +233,24 @@ mod tests {
             top_tags: Vec::new(),
             all_tags: Vec::new(),
             edges: 0,
+            legacy_edges: 0,
+            judged_edges: 0,
+            edges_definition: EDGES_DEFINITION,
             linked: 0,
             orphans: 0,
             linked_not_woven: 0,
             linked_not_woven_keys: Vec::new(),
             linked_definition: LINKED_DEFINITION,
             orphans_definition: ORPHANS_DEFINITION,
-            dangling: 0,
             link_components: 0,
             largest_component: 0,
             visits_total: 0,
             useful_total: 0,
             top_useful: Vec::new(),
-            top_cited: Vec::new(),
-            cited_total: 0,
-            cited_tail: 0,
-            cited_unresolved: 0,
-            cited_distribution: CitedDistribution::default(),
+            top_connected: Vec::new(),
+            connected_total: 0,
+            connected_tail: 0,
+            connected_distribution: DegreeDistribution::default(),
             unvoted_hot: Vec::new(),
             oldest: None,
             newest: None,

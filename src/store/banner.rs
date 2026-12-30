@@ -91,10 +91,9 @@ fn opens_with(line: &str, word: &str) -> bool {
 
 /// The refusal: name the banner, then the process that replaces it.
 ///
-/// The exit deliberately does NOT say "point a `[[wikilink]]` at the replacement". An edge to a
-/// deleted row is a broken edge (`memory_dangling`), and the doctrine is explicit: name the
-/// deleted key by its PLAIN name in the good row, because a pointer that resolves to nothing is
-/// not a reference.
+/// The exit deliberately does NOT say "point a `[[wikilink]]` at the replacement": bodies carry
+/// plain prose, and links are judged undirected edges via `memory_relate(a, b, why)`. Deleting a
+/// row cascades its edges, so name the deleted key by its PLAIN name in the good row.
 pub fn refusal(word: &str, key: &str) -> String {
     format!(
         "this body opens `{word}`, which is a BANNER, not a memory — and the banner is the one part \
@@ -108,11 +107,11 @@ as a lesson, never in the row that described the wrong mechanics.\n\
    2. `memory_delete` `{key}`. The versions are snapshotted (`versions_remaining`), so the words \
 stay recoverable with `memory_history` and stop answering searches. Deletion is the archival act.\n\
    3. Name `{key}` in the good row by its PLAIN name — `the old key \\`{key}\\` (deleted \
-<date>)` — and NOT as a `[[wikilink]]`: an edge to a deleted row is a broken edge \
-(`memory_dangling`), and a pointer that resolves to nothing is not a reference.\n\
+<date>)` — NOT as a `[[key]]` token: bodies carry plain prose, and links are judged undirected \
+edges (`memory_relate(a, b, why)` with a required why).\n\
 \n\
-If the replacement already exists, name ITS key the same way; a `[[wikilink]]` is fine only while \
-the target is live and readable by the pens who will read this row.\n\
+If the replacement already exists, name ITS key the same way and relate the two rows with \
+`memory_relate(a, b, why)`.\n\
 \n\
 If this really is a memory — prose that happens to open with one of those words — pass \
 `force: true` and it will be written unchanged."
@@ -215,14 +214,14 @@ is what replaced it.";
     }
 
     #[test]
-    fn the_refusal_names_the_process_and_forbids_the_dangling_edge() {
+    fn the_refusal_names_the_process_and_points_at_judged_edges() {
         let msg = refusal("SUPERSEDED", "old-mechanics");
         assert!(msg.contains("SUPERSEDED"));
         assert!(msg.contains("memory_delete"));
         assert!(msg.contains("versions_remaining"), "deletion is archival");
         assert!(
-            msg.contains("NOT as a `[[wikilink]]`"),
-            "the exit must not create a dangling edge: {msg}"
+            msg.contains("NOT as a `[[key]]`") && msg.contains("memory_relate"),
+            "the exit must point at judged edges, not prose tokens: {msg}"
         );
         assert!(msg.contains("force: true"), "the override is named");
     }

@@ -3,8 +3,9 @@ mod common;
 use common::temp_store;
 use ellmephant::db;
 use ellmephant::embed::HashEmbedder;
+use ellmephant::names::{Key, Pen};
 use ellmephant::search::{self, Hit, MatchMode, Neighbor, Query};
-use ellmephant::store::Memory;
+use ellmephant::store::{self, Memory};
 use ellmephant::wire::search::{Field, Fields, to_wire_json};
 use rusqlite::Connection;
 
@@ -176,9 +177,26 @@ fn expand_pulls_link_neighbours_and_backlinks() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");
     let embedder = HashEmbedder::new(DIM);
-    seed(&conn, &embedder, "note-a", "start here [[note-b]]", &[]);
-    seed(&conn, &embedder, "note-b", "middle [[note-c]]", &[]);
+    seed(&conn, &embedder, "note-a", "start here", &[]);
+    seed(&conn, &embedder, "note-b", "middle", &[]);
     seed(&conn, &embedder, "note-c", "the terminal note", &[]);
+    let pen = Pen::new("tester").unwrap();
+    store::links::relate(
+        &conn,
+        &Key::new("note-a").unwrap(),
+        &Key::new("note-b").unwrap(),
+        "extends",
+        &pen,
+    )
+    .unwrap();
+    store::links::relate(
+        &conn,
+        &Key::new("note-b").unwrap(),
+        &Key::new("note-c").unwrap(),
+        "extends",
+        &pen,
+    )
+    .unwrap();
 
     let mut q = query(Some("start here"));
     q.k = 1;
@@ -604,8 +622,16 @@ fn the_orphan_predicate_lists_what_the_stat_counts_and_retires_a_row_that_gains_
     let conn = db::open(&paths).expect("open");
     let embedder = HashEmbedder::new(DIM);
     seed(&conn, &embedder, "lonely", "nobody names me", &["mail"]);
-    seed(&conn, &embedder, "root", "points at [[leaf]]", &["mail"]);
+    seed(&conn, &embedder, "root", "points at leaf", &["mail"]);
     seed(&conn, &embedder, "leaf", "named by root", &["mail"]);
+    store::links::relate(
+        &conn,
+        &Key::new("root").unwrap(),
+        &Key::new("leaf").unwrap(),
+        "extends",
+        &Pen::new("tester").unwrap(),
+    )
+    .unwrap();
 
     let mut q = query(None);
     q.orphans = true;
@@ -628,8 +654,12 @@ fn the_orphan_predicate_lists_what_the_stat_counts_and_retires_a_row_that_gains_
 
     let patch = ellmephant::store::Patch {
         keep_until: None,
-        key: Some(TryInto::<ellmephant::names::Key>::try_into("lonely").unwrap()),
-        body: Some("now I name [[leaf]]".into()),
+        key: Some(Key::new("lonely").unwrap()),
+        body: Some("now related to leaf".into()),
+        links: Some(vec![store::LinkSpec {
+            key: Key::new("leaf").unwrap(),
+            why: "extends".into(),
+        }]),
         ..Default::default()
     };
     common::merge_now(&conn, &embedder, &patch).expect("link it");
@@ -644,10 +674,21 @@ fn the_untagged_predicate_intersects_and_agrees_with_the_stat() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");
     let embedder = HashEmbedder::new(DIM);
-    seed(&conn, &embedder, "linked-tagged", "[[anchor]]", &["x"]);
+    seed(&conn, &embedder, "linked-tagged", "linked", &["x"]);
     seed(&conn, &embedder, "anchor", "the target", &["x"]);
     seed(&conn, &embedder, "bare", "no tag, no edge", &[]);
-    seed(&conn, &embedder, "bare-linked", "[[anchor]]", &[]);
+    seed(&conn, &embedder, "bare-linked", "linked too", &[]);
+    let pen = Pen::new("tester").unwrap();
+    for from in ["linked-tagged", "bare-linked"] {
+        store::links::relate(
+            &conn,
+            &Key::new(from).unwrap(),
+            &Key::new("anchor").unwrap(),
+            "extends",
+            &pen,
+        )
+        .unwrap();
+    }
 
     let mut q = query(None);
     q.untagged = true;

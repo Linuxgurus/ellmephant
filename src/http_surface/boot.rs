@@ -239,7 +239,7 @@ const STYLE_SECTION: &str = "\n## 4. STYLE — how to work here (the full standi
      \x20 smart-caveman: big words in, small words out. Upvote any memory that shaped your task.\n\
      \x20 A project is an ordinary memory carrying `project` plus `status:<todo|active|paused|done|aborted>`.\n\
      \x20 Its body is `## Goal`, `## State`, `## Fields` with `start_date:` and `end_date:` lines.\n\
-     \x20 Members carry `prj:<key>`; links are ordinary `[[key]]` memory links, and the tool descriptions are the spec.\n";
+     \x20 Members carry `prj:<key>`; link memories with judged edges (`memory_relate` or upsert `links`, required why), never `[[key]]` prose tokens, and the tool descriptions are the spec.\n";
 
 fn tools_section(tools: Option<&[BootTool]>) -> String {
     match tools {

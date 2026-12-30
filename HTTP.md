@@ -37,11 +37,12 @@ wrappers over the same `Session`. This adds a door; it does not move one.
 | `GET /health` | read-only readiness + the writer witness | **implemented** |
 | `GET /bootstrap` | the boot payload in one read | **implemented** |
 | `GET /stats`, `GET /dupes` | the read surfaces | **implemented** |
-| `GET /memory/{key}`, `GET /memory/{key}/backlinks` | one memory, body included | **implemented** |
+| `GET /memory/{key}` | one memory, body included, plus its undirected `links` | **implemented** |
 | `GET /search?q=&k=&tag=` | the query surface; matching unfiled short-term items ride in `short_term` marked `provisional: true` | **implemented** |
 | `GET /reminisce?query=&limit=&k=` | short-term first, marked provisional | **implemented** |
 | `POST /memory`, `DELETE /memory/{key}`, `POST /memory/{key}/merge` | writes | **implemented** |
 | `POST /memory/{key}/upvote` | writes | **implemented** |
+| `POST /memory/relate`, `POST /memory/unrelate` | judged undirected memory edges with a required `why` | **implemented** |
 | `POST /reembed` | QUEUES a re-embed (`{queued: N}`) and returns; the worker does the work | **implemented** |
 | `GET /api`, `GET /api/{group}` | the surface map for clients that cannot carry every schema | **implemented** |
 | `GET /short-term`, `POST /short-term/claim`, `GET /short-term/neighbours`, `POST /short-term/receipt` | consolidator v1 store verbs (claim / neighbours / receipt / list) | **implemented** |
@@ -71,7 +72,7 @@ a proxy that has to construct calls. Groups: `core`, `hygiene`, `identity`, `con
 document; the store's encode worker indexes it a moment later, so a `GET /search` immediately after a
 write may not see it. The row's `encode_hash` reads `encode_pending` until the worker settles it. The
 write's reply carries `queued: true|false` to say what happened, plus `body_chars` (the stored
-body's length) and `links` (only the `[[...]]` edges this write created; empty when none).
+body's length) and `links` (keys of the judged edges this write created or updated through `links: [{key, why}]`; empty when none). Bodies never author `[[key]]` tokens.
 
 **A body shaped like a run receipt is refused.** `POST /memory` (and `memory_upsert`) returns a
 `400`-class error if the body carries three time-of-day timestamps, or one plus two run markers
@@ -141,14 +142,13 @@ becomes a compatibility shim for clients that speak it rather than a dependency 
 | `semantic_search` | `GET /semantic` | **implemented** |
 | `memory_get` | `GET /memory/{key}` | **implemented** |
 | `memory_history` | `GET /history` | **implemented** |
-| `memory_backlinks` | `GET /memory/{key}/backlinks` | **implemented** |
-| `memory_dangling` | `GET /dangling` | **implemented** |
+| `memory_relate` | `POST /memory/relate` | **implemented** |
+| `memory_unrelate` | `POST /memory/unrelate` | **implemented** |
 | `memory_upvote` | `POST /memory/{key}/upvote` | **implemented** |
 | `memory_stats` | `GET /stats` | **implemented** |
 | `memory_dupes` | `GET /dupes` | **implemented** |
 | `memory_garbage` | `GET /garbage` | **implemented** |
 | `memory_reembed` | `POST /reembed` | **implemented** — QUEUES (`{queued: N}`); the worker does the work |
-| `memory_reparse` | `POST /reparse` | **implemented** |
 | `config_get` | `GET /config/{key}` | **implemented** |
 | `config_set` | `POST /config/{key}` | **implemented** |
 | `config_unset` | `DELETE /config/{key}` | **implemented** |
@@ -300,8 +300,7 @@ Reads — no auth, `?format=json` everywhere; pure except the `visits` counter:
 | GET | `/health` | *(new)* | `?format=json` |
 | GET | `/bootstrap` | *(new)* | `?format=json`; `?tools=true` adds the tool catalogue |
 | GET | `/stats` | `memory_stats` | `?tags=true` |
-| GET | `/memory/{key}` | `memory_get` | counts a `visits` read unless `?audit=true` |
-| GET | `/memory/{key}/backlinks` | `memory_backlinks` | — |
+| GET | `/memory/{key}` | `memory_get` | counts a `visits` read unless `?audit=true`; returns `links: [{key,title,why}]` |
 | GET | `/search` | `memory_search` | `?q=&k=&max_distance=&expand=&min_chars=&max_chars=&orphans=true&untagged=true&fields=a,b&tag=x&tag=y` |
 | GET | `/reminisce` | `reminisce` | `?query=&limit=&k=` |
 | GET | `/dupes` | `memory_dupes` | `?max_distance=&limit=` |
@@ -339,7 +338,7 @@ Writes — **auth-gated by design and OPEN today** (invariant 3; set `ELLMEPHANT
 **Learn queue door (#390, #392 → #418).** `learn(about, facts, expiration?, tags?, affects?)` enqueues ONE pending short-term item for the proven caller: `about` is required and is a stable entity anchor — the proper name of the entity/place/location/thing the facts are about, not a headline (keep state, dates, aspects and multiple topics in tags/facts; one entity per learn; max 200 chars); `facts` is one or more facts (a JSON array, or a newline-separated string accepted by the door), each up to 250 chars (over the cap refuses, never truncates), max 20 facts; optional `tags` (max 8, normalised like memory tags); optional `affects` (memory keys this learn may affect — a hint only, stored on the queue row as a JSON array, nothing written to the named memories at learn time; max 16, deduped, shape-validated keys); optional UTC `expiration`. `short_term` / `short_term_discard` carry `about`, `facts` (JSON array), `tags` (JSON array) and `affects` (JSON array), while `information` stays the derived searchable text (`about + facts`) used by FTS, embedding and recounting. `short_term_neighbours` appends visible hinted keys as `via: "affects"` even when search misses them. Repeated facts in a later `learn` matching a discarded item are counted by the relearning counter. `learn` is open to every proven pen — there is no per-pen flag.
 
 **Weekly discard read (#398).** `short_term_report` is the brain schedule's out-of-band read: the store exposes the data, the brain writes the report; it is read-only with no writes or visits/audit. `days` defaults to 7 (max 365), `sample_limit` to 10 (max 100). The reply carries `window {days, since, until}`; `discard {count, by_reason, sample, total_relearned, relearned_rows}` where count/by_reason/sample cover `discarded_at` in the window, `total_relearned` counts relearning matches in the window (a later `learn` matching a discarded item's content words by FTS increments the counter, sets `last_relearned_at`, records a dated match and never re-enqueues), and `relearned_rows` counts distinct discard rows matched in the window; `refusals {count, over_cap_count, accepted_count, rate, over_cap_rate, by_size_bucket, sample}` over the window with `rate = count / (count + accepted_count)` and `over_cap_rate = over_cap_count / (count + accepted_count)` against accepted learn items (queue plus discard, by `created`), null when there were no attempts; each refusal row keeps the refused `about`, `facts`, `reason` and a 30-day `keep_until` shelf life, and `sample` returns up to `sample_limit` readable rows; `latency {filed_count, p50_seconds, p90_seconds}` for learn rows filed in the window (`created` to `resolved_at`); and the current queue snapshot `queue {pending, oldest_pending_age_s, grouped, discarded, groups_of_one}` for learn rows.
-**Shape numbers (#399).** `memory_health` reports the store's shape over visible rows: body size `body_chars_mean`/`body_chars_median`/`body_chars_p90`, `rows_over_2k`/`rows_over_4k`/`rows_over_8k`, `versions_per_row_mean`/`versions_per_row_median` (a row with no history is 0), and `outbound_link_pct` (percentage of visible rows with at least one outbound `memory_link` row). `versions_7d` aggregates `record` decision rows (`source='consolidator'`, `kind='run'`) from the last seven days: `rewritten`, `grown`, `split`, `merged`, `rebalanced`, `created`, `discarded`, plus before/after body-size median and p90; it carries no keys or item text. Each `short_term_receipt` decision writes one such content-free record row (`subject='short_term:<id>'`, summary `short_term #<id> <action> -> <outcome>`, detail JSON with only `action`, `outcome`, `item_id`, `before_chars`, `after_chars` — no memory keys, titles, bodies, or caller-supplied reason text, because record rows are unscoped) so the weekly aggregate counts consolidator work rather than self-reporting.
+**Shape numbers (#399).** `memory_health` reports the store's shape over visible rows: body size `body_chars_mean`/`body_chars_median`/`body_chars_p90`, `rows_over_2k`/`rows_over_4k`/`rows_over_8k`, `versions_per_row_mean`/`versions_per_row_median` (a row with no history is 0), and `linked_pct` (percentage of live rows with at least one undirected `memory_link` edge to another live row). `versions_7d` aggregates `record` decision rows (`source='consolidator'`, `kind='run'`) from the last seven days: `rewritten`, `grown`, `split`, `merged`, `rebalanced`, `created`, `discarded`, plus before/after body-size median and p90; it carries no keys or item text. Each `short_term_receipt` decision writes one such content-free record row (`subject='short_term:<id>'`, summary `short_term #<id> <action> -> <outcome>`, detail JSON with only `action`, `outcome`, `item_id`, `before_chars`, `after_chars` — no memory keys, titles, bodies, or caller-supplied reason text, because record rows are unscoped) so the weekly aggregate counts consolidator work rather than self-reporting.
 
 **Consolidator v3 merge / split / rebalance (#397).** All three are store verbs that write through the existing write path in ONE transaction and emit a content-free consolidator decision row (`record` source=`consolidator`, kind=`run`, subject=`consolidator`, detail JSON with `action` = `merge` | `split` | `rebalance` | `grow`, `outcome="ok"`, and counts/sizes only — no memory keys or body text, because record rows are unscoped) for the weekly aggregate (#399). `memory_split` takes a source `key` and `parts` (each requires a NEW distinct `key`, `title`, `body`; optional `tags`, defaulting to the source's tags): the source key SURVIVES as the hub, its row rewritten to an index linking every part (previous body kept as a version with note `split into <keys>`), and each part is written with the source keep_until, version note `split from <source>`, a link to the hub and its siblings, and its own encode queue entry. Incoming links to the source remain valid; outbound link edges are rebuilt from the written bodies. Refusals use the existing write authority and protected-lease rules on source and destinations; split never overwrites an existing destination row. `memory_rebalance` moves one fact from `from` to `to`: `fact` must exist in the source as an exact whitespace-normalised line or exact substring of one line; it is removed from the source and appended to the destination (not duplicated if already present), requires write authority and the protected lease on both keys, refuses an absent fact and refuses a move that would leave the source empty (naming `memory_merge`/`memory_delete`), snapshots both sides with notes `rebalance to <to>` and `rebalance from <from>`, updates links and encode queue in the same transaction. `memory_merge` now also snapshots the absorbed source before deletion (note `merge into <into>`) so its dead-key history is kept, snapshots the survivor before appending (`merge from <from>`), and records its decision row; `memory_fold` records action `grow`.
 

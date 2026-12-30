@@ -22,7 +22,7 @@ fn memory(key: &str, body: &str) -> Memory {
 }
 
 #[test]
-fn memory_health_reports_body_shape_versions_and_outbound_links() {
+fn memory_health_reports_body_shape_versions_and_linked_pct() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");
     let embedder = HashEmbedder::new(DIM);
@@ -35,6 +35,14 @@ fn memory_health_reports_body_shape_versions_and_outbound_links() {
     )
     .unwrap();
     add_now(&conn, &embedder, &memory("d", &"w".repeat(8000))).unwrap();
+    store::links::relate(
+        &conn,
+        &Key::new("c").unwrap(),
+        &Key::new("b").unwrap(),
+        "extends",
+        &Pen::new("tester").unwrap(),
+    )
+    .unwrap();
 
     let patch = Patch {
         key: Some(Key::new("a").unwrap()),
@@ -51,7 +59,7 @@ fn memory_health_reports_body_shape_versions_and_outbound_links() {
     assert_eq!(h.rows_over_8k, 1);
     assert_eq!(h.body_chars_median, Some(3303.0));
     assert_eq!(h.body_chars_p90, Some(8000.0));
-    assert_eq!(h.outbound_link_pct, Some(25.0));
+    assert_eq!(h.linked_pct, Some(50.0), "c and b are linked (2/4 rows)");
     assert_eq!(h.versions_per_row_median, Some(0.0));
     assert!(h.versions_per_row_mean.unwrap() > 0.0);
     assert!(h.shape_definition.contains("p90"));

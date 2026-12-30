@@ -5,9 +5,8 @@ pub(super) const REEMBED_DESCRIPTION: &str = "\
 Queue every stored document that needs (re-)embedding, and rebuild the derived index. Needed when \
 the encoder changes — a different model, projection or dimension — because the vector table's width \
 is fixed when it is created, and the store refuses to reinterpret stored vectors rather than hand \
-back wrong neighbours. It also re-parses every body to rebuild the `[[link]]` graph, whose edges are \
-computed at write time and so do not follow a parser change on their own. It repairs a torn index \
-too: a document with no vector is queued, and the index is what says so — nothing on the row claims \
+back wrong neighbours. It rebuilds only derived vectors: `memory_link` is the judged source of \
+truth and is NEVER touched by a re-embed. It repairs a torn index too: a document with no vector is queued, and the index is what says so — nothing on the row claims \
 it was indexed. The rows (`memory` — keys, tags, titles, bodies) are the source of truth; everything this \
 touches is derived, so nothing written can be lost and re-running it is harmless. It is a \
 PRODUCER, not an embedder: it returns immediately with `{queued: N}` and a background worker \
@@ -23,8 +22,9 @@ was checked once, write it to the record shelf instead (`record append source=�
 The scope test: state the scope in one phrase (\"why the word recess\"). If it can only be named as \
 a topic (`recess`, `hygiene-hygiene`), it is a page — split it by the questions it answers. One \
 tight scope per memory — closely clustered facts, one per line; never a misc/gotchas bucket. A \
-second subject is a second memory linked with `[[…]]`; do not append over time to the same row, \
-because that is how a scope grows with the calendar. Name the key for the CLAIM it states, not the broad subject (`a-memory-is-a-nugget-not-a-ledger`, \
+second subject is a second memory, related through `memory_relate` or the `links` argument with a \
+required one-line `why`; never author `[[key]]` tokens in bodies. Do not append over time to the \
+same row, because that is how a scope grows with the calendar. Name the key for the CLAIM it states, not the broad subject (`a-memory-is-a-nugget-not-a-ledger`, \
 not `recess`) — the subject is the graph. Keys are UNDATED addresses — put dates in \
 `body` or `source`; a date in a NEW key is refused. WRITE in smart-caveman. Before saving, check: \
 self-contained · cohesive · hard-won · linked. Trim junk on edit; never add a second subject. Merge \
@@ -36,8 +36,13 @@ never be empty. A new key needs both a `title` and a `body`. The reply's \
 `queued` says whether this write scheduled an embed: a written document is indexed a moment later by \
 the store's encode worker, so a semantic search straight after a write may not see it yet. Nothing on \
 the ROW records encoding state — the queue holds the work and the index holds the result, by design. \
-The same reply carries `body_chars` (stored body length) and `links` (only the `[[...]]` edges this \
-write created; empty when none). \
+The same reply carries `body_chars` (stored body length) and `links` (keys of the judged edges this \
+write created or updated through the optional `links: [{key, why}]` argument; applied in the same \
+transaction, empty when none). A link `why` is REQUIRED: one line, <=120 chars, no newlines, how \
+the two rows relate (not a bare placeholder like `related`/`see also`); similarity is candidate \
+recall only, never an edge. At filing add only from bounded candidates (1-3 edges); unlink only on \
+a trigger (merged, deleted, superseded/contradicted, reported, or the body changed so the why must \
+be rechecked), never an open sweep. \
 PROVENANCE: pass `from_record: <record id>` when promoting a record-shelf row to a memory; the id \
 must name an existing record at write time, is stored in the `from_record` column, echoed in the \
 reply, and survives later pruning of the record. On merge/fold the keeper keeps its OWN \
@@ -100,8 +105,10 @@ the hit(s) you'll use; a known `key` goes straight there. Nothing fits? Widen �
 pub(super) const MERGE_DESCRIPTION: &str = "\
 Integrate one redundant memory about the SAME tightly scoped subject into another and delete it — \
 never concatenate distinct subjects into a page; split a page instead. Every line of `from`'s body that `into` does not \
-already carry is appended to `into` VERBATIM — nothing is lost, nothing is paraphrased — then every \
-`[[from]]` reference is repointed at `into` (bodies and the `[[…]]` graph) and `from` is deleted. `into` SURVIVES: name the keeper as `into`, because you are judging \
+already carry is appended to `into` VERBATIM — nothing is lost, nothing is paraphrased — then \
+`from`'s judged edges are remapped onto `into` (collisions prefer a judged why over the legacy \
+sentinel, self-edges drop) and `from` is deleted. Bodies are NOT rewritten: links are edges by row \
+id, not prose. `into` SURVIVES: name the keeper as `into`, because you are judging \
 which of the two is the stronger memory. Lines `into` already carries are not appended, so a merge \
 REMOVES redundancy — that is what it is for, and a merge that only ever appends is the thing this \
 replaces. The survivor takes the EARLIER `keep_until` of the two — absorbing an expiring body into a \
@@ -118,7 +125,7 @@ needs the survivor's write authority, and two sibling pens can never tidy each o
 it. A fold can only APPEND — it cannot change the keeper's title, tags, or any line it \
 already carries — and it still needs the keeper's lease if it is PROTECTED. The keeper takes the EARLIER `keep_until` of the two — a fold must not launder an expiring \
 body into a longer life. It records `edited_by` (the pen that folded) and the absorbed key, and it \
-names both in its report. It never deletes `from` and never repoints `[[links]]`. It requires a PROVEN pen: an append nobody is named for is \
+names both in its report. It never deletes `from` and never changes any memory_link edge. It requires a PROVEN pen: an append nobody is named for is \
 indistinguishable from a mistake, so an unproven caller is refused rather than recorded with no \
 actor. It is not for growing a keeper into a page: if the two rows answer different questions, \
 keep them separate and link them. If the keeper already carries every line, it says so and writes nothing \
@@ -163,6 +170,41 @@ pub struct HistoryEraseParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct RelateParams {
+    #[schemars(description = "One memory key (slug). Both keys must name live memories.")]
+    pub a: String,
+    #[schemars(description = "The other memory key (slug). A memory cannot relate to itself.")]
+    pub b: String,
+    #[schemars(
+        description = "REQUIRED: how the two rows relate, ONE line <=120 chars, no newlines, not a bare placeholder (`related`, `see also`, `similar`, `see`, `link`, `links`). Say how they relate (`extends`, `supersedes`, `same incident as`); evidence belongs in a body."
+    )]
+    pub why: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UnrelateParams {
+    #[schemars(description = "One memory key of the pair to unlink.")]
+    pub a: String,
+    #[schemars(description = "The other memory key of the pair to unlink.")]
+    pub b: String,
+}
+
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LinkParam {
+    #[schemars(
+        description = "Neighbour memory key (slug). Must name a live memory; not this row itself."
+    )]
+    pub key: String,
+    #[schemars(
+        description = "REQUIRED: how the two rows relate, ONE line <=120 chars, no newlines, not a bare placeholder. Re-applying with a new why updates the edge and its attribution."
+    )]
+    pub why: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct UpsertParams {
     #[serde(default)]
     #[schemars(
@@ -174,7 +216,7 @@ pub struct UpsertParams {
     pub title: Option<String>,
     #[serde(default)]
     #[schemars(
-        description = "Facts, one per line. Link memory with `[[other-key]]`. Omit to keep the stored body; never empty."
+        description = "Facts, one per line. Do not write `[[key]]` tokens: link memories with the `links` argument or `memory_relate` and a required `why`. Omit to keep the stored body; never empty."
     )]
     pub body: Option<String>,
     #[serde(default)]
@@ -219,6 +261,11 @@ pub struct UpsertParams {
     pub force: Option<bool>,
     #[serde(default)]
     #[schemars(
+        description = "Optional judged edges to upsert in the SAME transaction, after the row write. Each `{key, why}`: `why` is required (one line <=120 chars, no newlines, how the rows relate, not a bare placeholder). Applied to this memory and the named live neighbour; a self-link is refused. Returned as `links` in the reply (keys created or updated)."
+    )]
+    pub links: Option<Vec<LinkParam>>,
+    #[serde(default)]
+    #[schemars(
         description = "Write only if the memory is STILL at this `version` (the field `memory_get` returns). A mismatch writes nothing and returns `status: conflict` with the current version — the safe way to read-modify-write (a bank balance, a counter). `0` means 'this key does not exist yet'. Omit for last-write-wins."
     )]
     pub expected_version: Option<i64>,
@@ -226,7 +273,22 @@ pub struct UpsertParams {
 
 impl UpsertParams {
     pub(super) fn into_patch(self) -> std::result::Result<store::Patch, String> {
+        let links = self
+            .links
+            .map(|specs| {
+                specs
+                    .into_iter()
+                    .map(|spec| {
+                        Ok(store::LinkSpec {
+                            key: crate::names::Key::new(&spec.key).map_err(|e| e.to_string())?,
+                            why: spec.why,
+                        })
+                    })
+                    .collect::<std::result::Result<Vec<_>, String>>()
+            })
+            .transpose()?;
         Ok(store::Patch {
+            links,
             acted_by: None,
             key: self.key.map(|k| crate::names::Key::slug(&k)),
             title: self.title,
@@ -363,7 +425,7 @@ pub struct SearchParams {
     pub key_prefix: Option<bool>,
     #[serde(default)]
     #[schemars(
-        description = "`true` returns only rows with NO `memory_link` edge in either direction — never linked, never named. Answered from the edge table, so it costs one join, not a body scan; intersects every other filter, and a row that gains an edge stops appearing with no reparse."
+        description = "`true` returns only rows with NO undirected `memory_link` edge to another live row (degree zero) — never linked. Answered from the edge table, so it costs one join, not a body scan; intersects every other filter."
     )]
     pub orphans: Option<bool>,
     #[serde(default)]
@@ -389,7 +451,7 @@ pub struct SearchParams {
     pub max_votes: Option<i64>,
     #[serde(default)]
     #[schemars(
-        description = "Minimum distinct memories linking TO a row. Answered from `memory_link`, never by parsing bodies."
+        description = "Minimum undirected degree: distinct live memories linked to this row. Direction is gone; same value as min_out_links. Answered from `memory_link`, never by parsing bodies."
     )]
     pub min_in_links: Option<i64>,
     #[serde(default)]
@@ -530,8 +592,8 @@ pub struct HistoryParams {
 pub(super) const APPEND_DESCRIPTION: &str = "\
 Append ONE line to an existing memory when the fact belongs to the SAME tightly scoped subject — a \
 detail of the same small picture, never a new event about the topic over time. If the line \
-introduces another subject or a dated occurrence, write a NEW memory (linked `[[…]]`) or a \
-`record append`, not an append. No key read, no title, no tags, no body resent: one call appends \
+introduces another subject or a dated occurrence, write a NEW memory (link it with \
+`memory_relate(a, b, why)`) or a `record append`, not an append. Bodies never carry `[[key]]` tokens. No key read, no title, no tags, no body resent: one call appends \
 the line to the existing memory and returns the version it superseded. It NEVER creates (a missing \
 key is refused and names `memory_upsert`, because a subject that does not exist yet needs a title) \
 and it never changes the title, tags or an existing line, and it KEEPS the stored \
@@ -561,7 +623,7 @@ pub struct AppendParams {
 #[serde(deny_unknown_fields)]
 pub struct MergeParams {
     #[schemars(
-        description = "The key to delete — the weaker memory. Its lines are integrated into `into`, its `[[…]]` references are repointed at `into`, then it is deleted."
+        description = "The key to delete — the weaker memory. Its lines are integrated into `into`, its judged edges are remapped onto `into`, then it is deleted."
     )]
     pub from: String,
     #[schemars(
@@ -578,7 +640,7 @@ pub struct RenameParams {
     )]
     pub key: String,
     #[schemars(
-        description = "The new key (slug). The rename refuses a key that already exists, and never merges. Links follow the row in one transaction; versions stay addressed under the old key."
+        description = "The new key (slug). The rename refuses a key that already exists, and never merges. Links are edges by row id so they follow the row untouched; bodies are not rewritten; versions stay addressed under the old key."
     )]
     pub new_key: String,
 }
@@ -597,12 +659,12 @@ pub struct FoldParams {
 pub(super) const SPLIT_DESCRIPTION: &str = "\
 Split one memory into scoped parts in ONE transaction while the source key becomes the HUB. Each \
 part needs its own new `key`, `title` and `body`; `tags` is optional and defaults to the source's \
-tags. The source row is rewritten as a short index linking every part (its previous body is kept as \
+tags. The source row becomes a short plain index of every part (its previous body is kept as \
 a version with note `split into <keys>`), and each part is written through the existing store path \
-with the source keep_until, version note `split from <source>`, a link back to the hub \
-and links to its siblings. Incoming links to the source stay valid because the source key survives \
-as the hub; outbound links are rebuilt from the written bodies and every changed/created row is \
-queued for encode. Refused by the same write-authority and protected-lease rules on the source and \
+with the source keep_until and version note `split from <source>`. The hub/part edges and sibling \
+edges are created as judged edges with concise whys (`split hub/part of <source>`, `split sibling`); \
+bodies carry no `[[key]]` tokens. Edges touching the source stay valid because the source key \
+survives as the hub; every changed/created row is queued for encode. Refused by the same write-authority and protected-lease rules on the source and \
 every destination; a destination key that already exists is refused (split never overwrites another \
 row). Records a consolidator decision row (action=split, before/after sizes, outcome=ok).";
 
@@ -1298,10 +1360,15 @@ decide create/rewrite/discard, not a verdict. Expired rows are refused by id. Qu
 (other short_term rows) are pulled by `short_term_group_pull`. Order: claim → neighbours or \
 group_pull → write the memory row via `memory_upsert`/`memory_fold` (a created row sets \
 `origin = \"short_term:<id>\"`) → receipt. Prefer small, linked rows: write a focused memory (one \
-claim/entity), link related neighbours by key as `[[key]]` in the body, and when a group of items \
-would make one fat row split it into several small rows instead. In the receipt, say what happened \
-to each `affects` hint (rewrote / retired / linked / left alone); if a related neighbour was not \
-linked, say why in the receipt. Store verb only: no model/key/prompt.";
+claim/entity) and link it with `memory_relate(a, b, why)` or `memory_upsert.links: [{key, why}]` — \
+NEVER author `[[key]]` tokens in bodies. `why` is required: one line saying how the rows relate \
+(e.g. extends, supersedes, same incident as), not a story. Similarity is only candidate recall, \
+never an edge: add only at filing from the bounded neighbours here, 1-3 edges per filing. Unlink \
+with `memory_unrelate` only on a trigger (merged/deleted, contradiction/superseded, reported, or a \
+body edit that makes the why suspect), never an open sweep. When a group of items would make one \
+fat row split it into several small rows instead. In the receipt, say what happened to each \
+`affects` hint (rewrote / retired / linked / left alone); if a related neighbour was not linked, \
+say why in the receipt. Store verb only: no model/key/prompt.";
 
 pub(super) const SHORT_TERM_GROUP_PULL_DESCRIPTION: &str = "\
 Pull ONE consolidation group: pick the oldest pending `kind = remember` seed past the hold \
@@ -1316,8 +1383,11 @@ Returns `{group_id, items, stale_claims, expired, lexical_error, semantic_error}
 the pull's recovery/sweep); `lexical_error` and `semantic_error` are separate fields so \"no neighbours\" and \"lookup failed\" are distinguishable. An empty group \
 (no eligible seed) is not an error. Items in a group share an anchor or overlap; prefer small, \
 well-linked memory rows: emit several focused rows when the group covers distinct claims/entities \
-rather than one fat row, link related existing memories as `[[key]]`, and record what happened to \
-any `affects` hints in the receipts. Order: `short_term_group_pull` → write memory via \
+rather than one fat row. Link a filed row to related existing memories with `memory_relate` or \
+`memory_upsert.links` and a required why (one line: how they relate; not a story; never `[[key]]` \
+tokens). Similarity is only candidate recall, not an edge: add 1-3 edges per filing from bounded \
+candidates; unlink with `memory_unrelate` only on a trigger, never an open sweep. Record what \
+happened to any `affects` hints in the receipts. Order: `short_term_group_pull` → write memory via \
 `memory_upsert`/`memory_fold` with `origin = \"short_term:<id>\"` → `short_term_receipt` per item. \
 Store verb only: no model/key/prompt/schedule.";
 
@@ -1348,10 +1418,13 @@ receipt for a missing row is refused) and set `status = filed`, `filed_key`, `re
 via FTS). A claimed item past its expiration is moved to `short_term_discard` with reason `expired`. \
 Guard: only the proven pen holding the claim (`claimed_by`) or an ancestor may receipt; an \
 unclaimed, already-filed, or stale claim (older than the hold) is refused with a named reason. A caller that is not the holder or an ancestor is refused. One item at a time. Keep the memory row small and well linked: \
-prefer creating or rewriting a focused row (one claim/entity), reference related memories by key \
-as `[[key]]` in the body, and split rather than grow a row that is becoming fat. The receipt is \
-the place to say what happened to each neighbour / `affects` hint (rewrote / retired / linked / \
-left alone) and why anything related was not linked. Order: claim/group_pull → neighbours → write \
+prefer creating or rewriting a focused row (one claim/entity). Link via `memory_relate` or \
+`memory_upsert.links` with a required why (how they relate, one line, not a story); never author \
+`[[key]]` tokens. Similarity is only candidate recall; add only at filing from bounded candidates, \
+1-3 per filing; unlink only on triggers with `memory_unrelate`, never an open sweep. Split rather \
+than grow a row that is becoming fat. The receipt is the place to say what happened to each \
+neighbour / `affects` hint (rewrote / retired / linked / left alone) and why anything related was \
+not linked. Order: claim/group_pull → neighbours → write \
 → receipt.";
 
 pub(super) const SHORT_TERM_LIST_DESCRIPTION: &str = "\
@@ -1557,3 +1630,22 @@ pub struct DiffParams {
     )]
     pub n: Option<usize>,
 }
+
+pub(super) const RELATE_DESCRIPTION: &str = "\
+Link two live memories with ONE undirected judged edge and a required `why` — say HOW they relate \
+(`extends`, `supersedes`, `same incident as`, `why the rule exists`), one line <=120 chars, no \
+newlines; bare placeholders (`related`, `see also`, `similar`, `see`, `link`, `links`) are refused. \
+The pair is canonical regardless of argument order, and `memory_get` on either key lists the other \
+with the same `why`. Re-relating an existing pair with a new why updates it and its attribution to \
+the calling pen (`asserted_by`/`asserted_at`); the same why is a no-op. Both keys must resolve and \
+a memory cannot relate to itself. Any proven pen may call it through the ordinary write path; a \
+protected row's live lease (or its absence) gates the write like any other write. Similarity is \
+candidate recall only, never an edge: add only from bounded candidates (1-3 per filing); do not \
+sweep links in. Unlink with `memory_unrelate` only on a trigger.";
+
+pub(super) const UNRELATE_DESCRIPTION: &str = "\
+Remove the undirected judged edge between two live memories (canonical pair, order of arguments \
+does not matter). Idempotent: reports `removed: false` when no edge existed. Both keys must \
+resolve. Same authority as `memory_relate` (ordinary write path; protected live leases gate it). \
+Unlink only on a trigger — target merged/deleted, contradiction/superseded, a reported bad edge, or \
+a body edit that makes the `why` suspect — never as an open-ended sweep.";

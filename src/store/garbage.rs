@@ -136,17 +136,14 @@ impl Candidate {
     }
 }
 
-/// ★ Three `{pred}` occurrences, expanded in place with their binds: the row, an inbound
-/// citer, and an outbound memory target. Without the citer predicate the store discloses an
-/// edge to a row the caller cannot see, and a hidden citer silently protects a visible row.
+/// One undirected degree: distinct live neighbours across BOTH columns of `memory_link`.
 const CANDIDATE_SQL: &str = "SELECT m.key, m.title, m.body, m.tags, m.times_useful, m.visits,
                 CAST(julianday('now') - julianday(m.created) AS INTEGER) AS age_days,
-                (SELECT count(DISTINCT l.from_id) FROM memory_link l
-                  WHERE l.to_key = m.key AND l.to_type = 'memory'
-                    AND l.from_id IN (SELECT c.id FROM memory c WHERE {pred})) AS in_links,
-                (SELECT count(DISTINCT l.to_key) FROM memory_link l
-                  WHERE l.from_id = m.id AND l.to_type = 'memory'
-                    AND l.to_key IN (SELECT t.key FROM memory t WHERE {pred})) AS out_links,
+                (SELECT count(DISTINCT CASE WHEN l.a_id = m.id THEN l.b_id ELSE l.a_id END)
+                   FROM memory_link l
+                   JOIN memory n ON n.id = CASE WHEN l.a_id = m.id THEN l.b_id ELSE l.a_id END
+                  WHERE (l.a_id = m.id OR l.b_id = m.id)
+                    AND (n.keep_until IS NULL OR n.keep_until > datetime('now'))) AS degree,
                 (SELECT count(*) FROM memory_version v
                   WHERE v.type = 'memory' AND v.key = m.key) AS versions,
                 EXISTS(SELECT 1 FROM memory_version v JOIN pen p ON p.id = v.edited_by
@@ -310,9 +307,9 @@ pub fn find(conn: &Connection, args: &Args) -> Result<Report> {
             visits: r.get(5)?,
             age_days: r.get(6)?,
             in_links: r.get(7)?,
-            out_links: r.get(8)?,
-            versions: r.get(9)?,
-            foreign_editor: r.get::<_, i64>(10)? != 0,
+            out_links: r.get(7)?,
+            versions: r.get(8)?,
+            foreign_editor: r.get::<_, i64>(9)? != 0,
         })
     })?;
 

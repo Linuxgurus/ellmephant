@@ -31,9 +31,10 @@ The decisions the code obeys:
   meaning — which is what makes voting and ranking meaningful.
 - **A project is an ordinary memory carrying the `project` tag.** Its fields live in a small body
   record and a `status:<value>` tag: one kind, one embed partition, one history (§7.1).
-- **Everything else is derived.** `memory_vec` (the KNN index), `memory_link` (the `[[key]]` graph)
-  and `encode_queue` (the documents that still owe a vector) are computed from the rows and
-  rebuildable at any time (the `memory_reembed` tool). The relational store must never lie, so there
+- **Edges are judged truth, vectors are derived.** `memory_link` is the source-of-truth table of
+  undirected judged edges (`memory_relate`/`memory_unrelate`, upsert `links`); `memory_vec` (the
+  KNN index) and `encode_queue` (the documents that still owe a vector) are derived and rebuildable
+  at any time (the `memory_reembed` tool). The relational store must never lie, so there
   is no FTS index and no tag table to keep in sync.
 - **A write does not embed.** It upserts the row and schedules the document — both in one transaction,
   because both are one file — and one background worker indexes it, holding the store lock for a row
@@ -102,7 +103,7 @@ One SQLite file holds two kinds of thing, and both are truth:
 Everything else is **derived** from those rows and can be rebuilt at any time:
 
 - `memory_vec` — `sqlite-vec` `vec0` KNN index over the document embeddings.
-- `memory_link` — the `[[key]]` link graph, forward edges and backlinks.
+- `memory_link` — judged, undirected edges with a required `why` and provenance (source of truth; delete cascades).
 
 A `meta` table mirrors `dim` / `model` / `instruction` for drift detection at startup. **No truth row
 carries encoding state** (★ NO HASH, 2026-10-21): the old per-row `encode_hash` was a stamp describing
@@ -114,7 +115,7 @@ not a column on a row. Ids are local; `key` is the stable identity (upsert targe
 Dimensions are frozen at `CREATE`; changing the embedder's width is a deliberate `reembed`, not an
 implicit migration.
 
-Links are ordinary `[[key]]` memory edges; there is one key namespace after the project fold.
+Links are judged undirected `memory_link` edges; bodies never author `[[key]]` tokens; there is one key namespace after the project fold.
 
 ## Embeddings
 
@@ -169,11 +170,15 @@ tags and distances when asked, never dumps**; a body is a `show`/`memory_get` aw
 
 ## Wiki links
 
-Links are authored inline in the body as `[[key]]` and become derived `memory_link` edges at write
-time; search finds forward links and backlinks, and `--expand` walks them. Links are **by key,
-never by id**, so they survive a `reembed` and forward references. A `[[key]]` with no target is
-reported by `doctor` as a count rather than an error. `memory_rename` rewrites the tokens and
-repoints the edges in one transaction.
+Links are **judged undirected edges** in `memory_link(a_id, b_id, why, asserted_by, asserted_at)`,
+created with `memory_relate(a, b, why)` or `memory_upsert.links: [{key, why}]` and removed with
+`memory_unrelate`; search finds links and `--expand` walks them from either side. `why` is one
+line (<=120 chars, no newlines, not a generic placeholder) saying how the rows relate; similarity
+is candidate recall only, never an edge. Add only at filing from bounded candidates (1-3); unlink
+only on triggers, never an open sweep. Edges are by row id, so rename leaves them untouched, merge
+remaps both columns, split creates hub/part and sibling edges, delete cascades. Bodies carry plain
+prose; migration 0085 stripped legacy `[[key]]` active tokens (keeping code spans, versions and
+re-embedding exactly the changed rows) and marked migrated edges `legacy [[link]] (unjudged)`.
 
 ## Maintenance
 

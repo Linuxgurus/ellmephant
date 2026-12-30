@@ -98,7 +98,7 @@ fn add_writes_row_one_vector_tags_and_no_prose_links() {
         0,
         "authoring [[ghost]] prose creates no edge; links are judged edges"
     );
-    assert_eq!(got.body, "the quick brown fox sees [[ghost]]");
+    assert_eq!(got.body, "the quick brown fox sees ghost");
 }
 
 #[test]

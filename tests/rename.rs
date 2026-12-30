@@ -72,8 +72,8 @@ fn rename_is_one_transaction_and_links_follow_it() {
     );
     assert_eq!(
         store::get(&conn, "ref").unwrap().unwrap().body,
-        "see [[old]] and `[[old]]`",
-        "prose is never rewritten"
+        "see old and `[[old]]`",
+        "rename never rewrites prose; the token was stripped when the row was written"
     );
     let from_new = links::links_of(&conn, "renamed").unwrap();
     assert_eq!(from_new.len(), 1);

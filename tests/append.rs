@@ -193,7 +193,7 @@ fn a_link_token_in_the_appended_line_is_inert_prose() {
         "authoring [[key]] prose never creates an edge; relate supplies judged edges"
     );
     let body = store::get(&conn, "subject").unwrap().unwrap().body;
-    assert!(body.contains("see [[neighbour]] for the rest"));
+    assert_eq!(body, "the fact\nsee neighbour for the rest");
 }
 
 #[test]

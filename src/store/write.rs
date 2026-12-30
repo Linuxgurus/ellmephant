@@ -32,11 +32,12 @@ fn resolve_key(conn: &Connection, mem: &Memory) -> Result<Key> {
 }
 
 pub fn add(conn: &Connection, mem: &Memory) -> Result<(i64, Key)> {
+    let mut mem = mem.clone();
+    mem.body = links::strip_active(&mem.body);
     check_body(&mem.body)?;
     if let Some(stamp) = &mem.keep_until {
         crate::store::clock::canonical(conn, stamp)?;
     }
-    let mem = mem.clone();
     if let Some(author) = &mem.asserted_by {
         super::pen_authority::ensure_writable(conn, author)?;
     }
@@ -312,6 +313,7 @@ fn document(ctx: &rules::WriteCtx<'_>) -> Result<(Memory, bool)> {
         .clone()
         .or_else(|| old.map(|o| o.body.clone()))
         .unwrap_or_default();
+    let body = links::strip_active(&body);
     check_body(&body)?;
     let tags = patch
         .tags

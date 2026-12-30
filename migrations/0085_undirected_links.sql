@@ -1,7 +1,8 @@
 -- #523: memory_link becomes an undirected judged edge (a_id < b_id, why, provenance).
 -- The old directed token projection is renamed aside; the Rust migration step (db/migrate.rs)
--- preflights it against the bodies, converts resolved pairs into the new table, strips active
--- [[key]] prose tokens, snapshots versions, enqueues changed rows, then drops memory_link_old.
+-- preflights it against the bodies, converts resolved pairs into the new table, leaves bodies
+-- untouched (legacy [[key]] tokens are stripped lazily when a row is next updated), then drops
+-- memory_link_old.
 DROP INDEX IF EXISTS idx_link_to;
 DROP INDEX IF EXISTS idx_memory_link_rel;
 ALTER TABLE memory_link RENAME TO memory_link_old;

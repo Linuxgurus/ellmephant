@@ -131,7 +131,7 @@ fn projects_migrate_to_tagged_memories_and_their_links_follow() {
         .unwrap();
     assert_eq!(row.0, "Alpha");
     assert!(row.1.contains("## Goal\nship it"));
-    assert!(row.1.contains("line one\nline two ghost"));
+    assert!(row.1.contains("line one\nline two [[ghost]]"));
     assert!(!row.1.contains("owner:"));
     assert!(!row.1.contains("preload:"));
     assert!(row.2.split(',').any(|t| t == "project"));
@@ -147,8 +147,8 @@ fn projects_migrate_to_tagged_memories_and_their_links_follow() {
     assert_eq!(doc.status, "active");
     assert_eq!(doc.goal, "ship it");
     assert_eq!(
-        doc.state, "line one\nline two ghost\np1",
-        "migration 0085 strips active tokens to plain key text"
+        doc.state, "line one\nline two [[ghost]]\n[[p1]]",
+        "legacy bodies keep their inert tokens until the row is next updated"
     );
     assert_eq!(doc.start_date, "2026-01-03");
 
@@ -157,7 +157,7 @@ fn projects_migrate_to_tagged_memories_and_their_links_follow() {
             Ok((r.get(0)?, r.get(1)?))
         })
         .unwrap();
-    assert_eq!(member.0, "member sees alpha and `[[prj:alpha]]`");
+    assert_eq!(member.0, "member sees [[alpha]] and `[[prj:alpha]]`");
     assert!(member.1.split(',').any(|t| t == "prj:alpha"));
 
     let m1_links = links::links_of(&conn, "m1").unwrap();
@@ -274,7 +274,7 @@ fn colliding_project_keys_get_a_deterministic_new_key_and_links_rewrite() {
         conn.query_row("SELECT body FROM memory WHERE key = 'm'", [], |r| r
             .get::<_, String>(0))
             .unwrap(),
-        "sees alpha-project-2"
+        "sees [[alpha-project-2]]"
     );
     assert_eq!(
         conn.query_row("SELECT tags FROM memory WHERE key = 'm'", [], |r| r
@@ -354,7 +354,7 @@ fn dangling_project_tokens_are_left_alone_and_recorded() {
     let member: String = conn
         .query_row("SELECT body FROM memory WHERE key = 'm'", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(member, "see real and [[prj:ghost]]");
+    assert_eq!(member, "see [[real]] and [[prj:ghost]]");
     let dangling = db::meta::get(&conn, "migration.0076.dangling_project_tokens")
         .unwrap()
         .unwrap();

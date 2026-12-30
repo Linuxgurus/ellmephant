@@ -176,9 +176,11 @@ created with `memory_relate(a, b, why)` or `memory_upsert.links: [{key, why}]` a
 line (<=120 chars, no newlines, not a generic placeholder) saying how the rows relate; similarity
 is candidate recall only, never an edge. Add only at filing from bounded candidates (1-3); unlink
 only on triggers, never an open sweep. Edges are by row id, so rename leaves them untouched, merge
-remaps both columns, split creates hub/part and sibling edges, delete cascades. Bodies carry plain
-prose; migration 0085 stripped legacy `[[key]]` active tokens (keeping code spans, versions and
-re-embedding exactly the changed rows) and marked migrated edges `legacy [[link]] (unjudged)`.
+remaps both columns, split creates hub/part and sibling edges, delete cascades. Bodies are stored
+without active `[[key]]` prose: the write path strips tokens to plain key text (code spans
+untouched) whenever a row is written. Migration 0085 converted legacy tokens to edges marked
+`legacy [[link]] (unjudged)` and left bodies untouched, so old tokens disappear lazily on the next
+update.
 
 ## Maintenance
 

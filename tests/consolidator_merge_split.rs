@@ -232,7 +232,7 @@ fn split_turns_source_into_hub_with_linked_parts_versions_queue_and_record() {
     assert!(!part_b.body.contains("[["), "{}", part_b.body);
     assert_eq!(links_of(&conn, "part-b"), vec!["part-a", "wide"]);
 
-    assert_eq!(memory(&conn, "referrer").body, "see [[wide]]");
+    assert_eq!(memory(&conn, "referrer").body, "see wide");
     let hub_links = links::links_of(&conn, "wide").unwrap();
     let referrer = hub_links.iter().find(|l| l.key == "referrer").unwrap();
     assert_eq!(
@@ -413,21 +413,25 @@ fn rebalance_moves_a_line_with_versions_links_queue_and_record() {
         &conn,
         &key("source"),
         &key("dest"),
-        "move me [[target]]",
+        "move me target",
         Some(&pen("stet")),
     )
     .expect("rebalance");
 
     assert_eq!(out.from.as_str(), "source");
     assert_eq!(out.to.as_str(), "dest");
-    assert_eq!(out.fact, "move me [[target]]");
+    assert_eq!(out.fact, "move me target");
     assert_eq!(out.from_chars_before, source_before.chars().count());
     assert_eq!(out.from_chars_after, "keep this\nlast line".chars().count());
     assert_eq!(out.to_chars_before, dest_before.chars().count());
     assert!(out.to_chars_after > out.to_chars_before);
 
     assert_eq!(memory(&conn, "source").body, "keep this\nlast line");
-    assert_eq!(memory(&conn, "dest").body, "existing\nmove me [[target]]");
+    assert_eq!(memory(&conn, "dest").body, "existing\nmove me target");
+    assert!(
+        source_before.starts_with("keep this\nmove me target"),
+        "active tokens are stripped when the row is written"
+    );
     assert!(
         links_of(&conn, "source").contains(&"target".to_string()),
         "rebalance moves prose only; judged edges stay by row id"
@@ -558,8 +562,8 @@ fn merge_keeps_dead_key_history_repoints_links_and_records_the_decision() {
     assert_eq!(memory(&conn, "new").body, "shared\nold only");
     assert_eq!(
         memory(&conn, "ref").body,
-        "see [[old]]",
-        "bodies are not rewritten"
+        "see old",
+        "merge does not rewrite unrelated bodies; the token was stripped on write"
     );
     assert_eq!(links_of(&conn, "ref"), vec!["new"], "edges remap by id");
     assert!(store::get(&conn, "old").expect("get").is_none());
@@ -602,7 +606,7 @@ fn merge_keeps_dead_key_history_repoints_links_and_records_the_decision() {
     );
     assert_no_record_leak(
         &conn,
-        &["old", "new", "ref", "shared", "old only", "see [[old]]"],
+        &["old", "new", "ref", "shared", "old only", "see old"],
     );
 }
 

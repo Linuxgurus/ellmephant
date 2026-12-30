@@ -62,7 +62,7 @@ fn the_five_numbers_match_the_fixture() {
         ids.push(add(&conn, &embedder, &memory(key, body, &[])));
     }
 
-    let note_src = "see [[note-dst]]";
+    let note_src = "see note-dst";
     let note_dst = "target body";
     let src_id = add(&conn, &embedder, &memory("note-src", note_src, &["link"]));
     let dst_id = add(&conn, &embedder, &memory("note-dst", note_dst, &["link"]));

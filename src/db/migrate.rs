@@ -426,7 +426,7 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
     (
         85,
         include_str!("../../migrations/0085_undirected_links.sql"),
-        "undirected judged memory_link (a_id < b_id, why, asserted_by, asserted_at); strip active [[key]] tokens (#523)",
+        "undirected judged memory_link (a_id < b_id, why, asserted_by, asserted_at); bodies untouched, legacy tokens stripped lazily (#523)",
     ),
 ];
 

@@ -26,7 +26,7 @@ pub fn append(
     force: bool,
 ) -> Result<Appended> {
     let key = Key::slug(key.as_str());
-    let line = checked_line(line)?;
+    let line = crate::store::links::strip_active(checked_line(line)?);
     let tx = conn.unchecked_transaction()?;
     crate::store::may_write(&tx, &key, acted_by)?;
 
@@ -36,16 +36,16 @@ pub fn append(
              title and a body; the next line can then be an append."
         )));
     };
-    if carries(&stored.body, line) {
+    if carries(&stored.body, &line) {
         return Ok(Appended {
             key,
             appended: false,
-            line: line.to_string(),
+            line,
             version: None,
             style: None,
         });
     }
-    let next = format!("{}\n{line}", stored.body.trim_end());
+    let next = crate::store::links::strip_active(&format!("{}\n{line}", stored.body.trim_end()));
     if !force && let Some(hint) = crate::store::shape::record_hint(&next, &key) {
         return Err(Error::Invalid(crate::store::shape::refusal(&hint, &key)));
     }
@@ -57,7 +57,7 @@ pub fn append(
         acted_by,
     )?;
     refuse_oversized(&key, &next)?;
-    let version = apply_line(&tx, &stored, &key, line, &next, acted_by)?;
+    let version = apply_line(&tx, &stored, &key, &line, &next, acted_by)?;
     tx.commit()?;
 
     let style = (!crate::store::style::is_identity(&key))
@@ -66,7 +66,7 @@ pub fn append(
     Ok(Appended {
         key,
         appended: true,
-        line: line.to_string(),
+        line,
         version: Some(version),
         style,
     })

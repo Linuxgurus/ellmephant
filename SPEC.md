@@ -292,11 +292,11 @@ with canonical `a_id < b_id`, `CHECK (a_id < b_id)`, FK `ON DELETE CASCADE`, PK 
   bare placeholder (`related`, `see also`, `similar`, `see`, `link`, `links`). It says HOW the rows
   relate; evidence belongs in a body. Any proven pen may call through the ordinary write path
   (protected leases gate it); re-relating with a new why updates attribution.
-- **No prose tokens:** bodies carry plain text; authoring `[[key]]` creates no edge. Migration 0085
+- **No prose tokens:** bodies are stored without active `[[key]]` prose; authoring one creates no
+  edge and the write path strips it to plain key text (code spans untouched). Migration 0085
   converted active legacy tokens to undirected edges with `why = 'legacy [[link]] (unjudged)'`,
-  stripped the active tokens to plain key text (code spans untouched, versions snapshotted, only
-  changed rows enqueued for re-embed), dropped unresolved tokens after a preflight that refused a
-  drifted graph, and rebuilt `memory_link`.
+  dropped unresolved tokens after a preflight that refused a drifted graph, and rebuilt
+  `memory_link` — leaving legacy bodies untouched until the row is next updated.
 - **Mutation:** rename changes no edges or bodies (edges are by id); merge remaps both columns
   loser->survivor, prefers a judged why over the legacy sentinel on collision, drops self-edges;
   delete cascades; split creates hub/part edges (`split hub/part of <source>`, `split sibling`);

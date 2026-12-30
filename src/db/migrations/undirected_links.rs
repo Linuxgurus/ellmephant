@@ -2,10 +2,9 @@
 //!
 //! The SQL migration renames the old `memory_link` aside and creates the new table. This step
 //! preflights the old edge set against the parser's active `[[key]]` tokens, converts resolved
-//! pairs to canonical undirected edges (dangling tokens are reported and dropped), strips active
-//! tokens from bodies with a per-row proof that only token occurrences changed, snapshots each
-//! changed body, enqueues its new embedding document in the same transaction, and drops the old
-//! table.
+//! pairs to canonical undirected edges (dangling tokens are reported and dropped), and drops the
+//! old table. Bodies are left untouched: legacy `[[key]]` prose stays inert until the row is next
+//! updated, where the write path strips it to plain key text.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,22 +12,20 @@ use rusqlite::{Connection, params};
 
 use crate::db::meta;
 use crate::error::{Error, Result};
-use crate::store::links::{self, Kind};
-use crate::store::{encode, version};
+use crate::store::links;
 
 const REPORT_KEY: &str = "migration.0085.links";
-const VERSION_NOTE: &str = "strip [[links]]";
 
 struct Row {
     id: i64,
     key: String,
-    title: String,
     body: String,
 }
 
 pub fn run(tx: &Connection) -> Result<()> {
     let rows = memory_rows(tx)?;
     let by_key: BTreeMap<String, i64> = rows.iter().map(|r| (r.key.clone(), r.id)).collect();
+    // `rows` only supplies ids/keys/bodies for preflight now; no body is rewritten.
 
     // 1. Preflight: the parser's active prose edge set must equal the old edge table exactly.
     let mut parsed: BTreeSet<(i64, String)> = BTreeSet::new();
@@ -84,34 +81,8 @@ pub fn run(tx: &Connection) -> Result<()> {
     let legacy_edges: i64 = tx.query_row("SELECT count(*) FROM memory_link", [], |r| r.get(0))?;
     debug_assert_eq!(legacy_edges as usize, inserted);
 
-    // 3. Strip active prose tokens, snapshot, update and enqueue exactly the changed rows.
-    let mut bodies_stripped = 0usize;
-    let mut tokens_replaced = 0usize;
-    let mut encode_enqueued = 0usize;
-    for row in &rows {
-        let (next, replaced) = links::strip_active_tokens(&row.body);
-        if replaced == 0 {
-            continue;
-        }
-        if !links::verify_strip(&row.body, &next) {
-            return Err(Error::Config(format!(
-                "migration 0085 masked-identity proof failed for {}: stripping changed more than \
-                 the active token occurrences",
-                row.key
-            )));
-        }
-        version::snapshot(tx, Kind::Memory, row.id, &row.key, Some(VERSION_NOTE))?;
-        tx.execute(
-            "UPDATE memory SET body = ?2, updated = datetime('now') WHERE id = ?1",
-            params![row.id, next],
-        )?;
-        encode::enqueue_memory(tx, &row.key, &row.title, &next, encode::PRIORITY_LIVE)?;
-        bodies_stripped += 1;
-        tokens_replaced += replaced;
-        encode_enqueued += 1;
-    }
-
-    // 4. Drop the old directed table (index went with it).
+    // 3. Drop the old directed table (index went with it). Bodies stay untouched; legacy tokens
+    //    are stripped lazily by the write path when a row is next updated.
     tx.execute("DROP TABLE memory_link_old", [])?;
 
     let report = serde_json::json!({
@@ -123,30 +94,27 @@ pub fn run(tx: &Connection) -> Result<()> {
         "dangling_tokens_dropped": dangling.len(),
         "dangling": dangling.iter().map(|(f, t)| serde_json::json!({"from": f, "to": t}))
             .collect::<Vec<_>>(),
-        "bodies_stripped": bodies_stripped,
-        "tokens_replaced": tokens_replaced,
-        "encode_enqueued": encode_enqueued,
+        "bodies_stripped": 0,
+        "tokens_replaced": 0,
+        "encode_enqueued": 0,
     });
     meta::set(tx, REPORT_KEY, &report.to_string())?;
     tracing::info!(
         legacy_edges,
         judged_edges = 0,
         dangling = dangling.len(),
-        bodies_stripped,
-        encode_enqueued,
         "migration 0085: undirected judged links"
     );
     Ok(())
 }
 
 fn memory_rows(tx: &Connection) -> Result<Vec<Row>> {
-    let mut stmt = tx.prepare("SELECT id, key, title, body FROM memory ORDER BY id")?;
+    let mut stmt = tx.prepare("SELECT id, key, body FROM memory ORDER BY id")?;
     let rows = stmt.query_map([], |r| {
         Ok(Row {
             id: r.get(0)?,
             key: r.get(1)?,
-            title: r.get(2)?,
-            body: r.get(3)?,
+            body: r.get(2)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

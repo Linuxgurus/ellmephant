@@ -2682,8 +2682,8 @@ async fn memory_rename_over_http_requires_proven_pen_and_repoints_links() {
     let (_, referrer, _) = get(&app, "/memory/ref?format=json").await;
     let referrer: serde_json::Value = serde_json::from_str(&referrer).expect("json");
     assert_eq!(
-        referrer["body"], "see [[old]]",
-        "rename never rewrites prose"
+        referrer["body"], "see old",
+        "rename never rewrites prose; the token was stripped when the row was written"
     );
     let (status, _, _) = get(&app, "/memory/old?format=json").await;
     assert_eq!(status, StatusCode::NOT_FOUND);

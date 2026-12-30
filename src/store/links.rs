@@ -80,8 +80,9 @@ pub fn strip_code_spans(s: &str) -> String {
         .join(" ")
 }
 
-/// Migration helper: replace every ACTIVE prose `[[key]]` token with its plain key text, leaving
-/// code spans byte-for-byte untouched. Returns `(new_body, replaced_tokens)`.
+/// Replace every ACTIVE prose `[[key]]` token with its plain key text, leaving code spans
+/// byte-for-byte untouched. Returns `(new_body, replaced_tokens)`. Used when a row is written:
+/// legacy bodies keep their inert tokens until their next update.
 pub(crate) fn strip_active_tokens(body: &str) -> (String, usize) {
     let mut replaced = 0usize;
     let out = spans(body)
@@ -101,6 +102,17 @@ pub(crate) fn strip_active_tokens(body: &str) -> (String, usize) {
         .collect::<Vec<_>>()
         .join("`");
     (out, replaced)
+}
+
+/// Strip active prose tokens for storage, returning the body unchanged when there are none.
+pub(crate) fn strip_active(body: &str) -> String {
+    let (out, replaced) = strip_active_tokens(body);
+    if replaced == 0 {
+        body.to_string()
+    } else {
+        debug_assert!(verify_strip(body, &out), "strip changed more than tokens");
+        out
+    }
 }
 
 /// Proof that stripping changed ONLY token occurrences: code spans are byte-identical and every
@@ -458,7 +470,11 @@ pub fn merge_into(
 
     let tx = conn.unchecked_transaction()?;
     if !integrated.is_empty() {
-        let body = format!("{}\n{}", into_body.trim_end(), integrated.join("\n"));
+        let body = strip_active(&format!(
+            "{}\n{}",
+            into_body.trim_end(),
+            integrated.join("\n")
+        ));
         into_after = body.clone();
         let keep_until = crate::store::clock::earlier(from_keep.as_deref(), into_keep.as_deref());
         crate::store::version::snapshot(
@@ -593,7 +609,11 @@ pub fn fold_into(
         });
     }
 
-    let body = format!("{}\n{}", into_body.trim_end(), integrated.join("\n"));
+    let body = strip_active(&format!(
+        "{}\n{}",
+        into_body.trim_end(),
+        integrated.join("\n")
+    ));
     crate::store::version::snapshot(
         &tx,
         Kind::Memory,

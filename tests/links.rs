@@ -559,5 +559,9 @@ fn code_span_tokens_in_bodies_are_not_edges_and_upsert_previously_did_not_create
         0,
         "authoring [[key]] in a new body never creates an edge"
     );
-    assert_eq!(store::get(&conn, "writer").unwrap().unwrap().body, body);
+    assert_eq!(
+        store::get(&conn, "writer").unwrap().unwrap().body,
+        "prose target plus code `[[target]]`",
+        "active prose tokens are stripped on write; code spans stay verbatim"
+    );
 }

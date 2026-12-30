@@ -5,7 +5,6 @@ mod common;
 use common::temp_store;
 use ellmephant::db;
 use ellmephant::db::migrate;
-use ellmephant::embed::projection;
 use ellmephant::store::links;
 use rusqlite::{Connection, params};
 
@@ -49,7 +48,7 @@ fn old_edge(conn: &Connection, from: i64, to: &str) {
 }
 
 #[test]
-fn migration_preflights_converts_strips_snapshots_and_enqueues_exact_changed_rows() {
+fn migration_preflights_and_converts_edges_while_leaving_bodies_untouched() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).unwrap();
     downgrade_to_84(&conn);
@@ -126,42 +125,27 @@ fn migration_preflights_converts_strips_snapshots_and_enqueues_exact_changed_row
     assert_eq!(report["judged_edges"], 0);
     assert_eq!(report["dangling_tokens_dropped"], 1);
     assert!(report.to_string().contains("ghost"), "{report}");
-    assert_eq!(report["bodies_stripped"], 2);
-    assert_eq!(report["encode_enqueued"], 2);
+    assert_eq!(report["bodies_stripped"], 0);
+    assert_eq!(report["tokens_replaced"], 0);
+    assert_eq!(report["encode_enqueued"], 0);
 
-    // Bodies: active tokens become key text; code spans stay byte-identical.
+    // Bodies stay untouched; legacy tokens are stripped lazily by the write path on update.
     let body = |key: &str| -> String {
         conn.query_row("SELECT body FROM memory WHERE key = ?1", [key], |r| {
             r.get(0)
         })
         .unwrap()
     };
-    assert_eq!(body("changed"), "see target and `[[target]]` plus ghost");
-    assert_eq!(body("target"), "points back changed");
+    assert_eq!(
+        body("changed"),
+        "see [[target]] and `[[target]]` plus [[ghost]]"
+    );
+    assert_eq!(body("target"), "points back [[changed]]");
     assert_eq!(body("code-only"), "write `[[target]]` only");
     assert_eq!(body("plain"), "no links here");
 
-    // Versions: one snapshot for each changed row with the pre-strip body and note.
-    for (key, original) in [
-        ("changed", "see [[target]] and `[[target]]` plus [[ghost]]"),
-        ("target", "points back [[changed]]"),
-    ] {
-        let history =
-            ellmephant::store::version::history(&conn, ellmephant::store::links::Kind::Memory, key)
-                .unwrap();
-        assert_eq!(history.len(), 1, "{key}");
-        assert_eq!(history[0].note.as_deref(), Some("strip [[links]]"));
-        let snapshot = ellmephant::store::version::read(
-            &conn,
-            ellmephant::store::links::Kind::Memory,
-            key,
-            history[0].n,
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(snapshot["body"], original);
-    }
-    for key in ["code-only", "plain"] {
+    // No version snapshots and no re-embedding: the migration changes no body.
+    for key in ["changed", "target", "code-only", "plain"] {
         assert!(
             ellmephant::store::version::history(
                 &conn,
@@ -170,27 +154,57 @@ fn migration_preflights_converts_strips_snapshots_and_enqueues_exact_changed_row
             )
             .unwrap()
             .is_empty(),
-            "{key} did not change and gains no version"
+            "{key} gained no version"
         );
     }
-
-    // Encode queue: exactly the changed rows, with the projection of the NEW body.
-    let mut queued: Vec<(String, String)> = conn
-        .prepare("SELECT keyslug, content FROM encode_queue ORDER BY keyslug")
-        .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap()
-        .collect::<rusqlite::Result<_>>()
+    let queued: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM encode_queue WHERE keyslug LIKE 'memory:%'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
-    queued.sort();
-    let expected_changed = projection::embed_document("changed", "Changed title", &body("changed"));
-    let expected_target = projection::embed_document("target", "Target title", &body("target"));
-    let mut expected = vec![
-        ("memory:changed".to_string(), expected_changed),
-        ("memory:target".to_string(), expected_target),
-    ];
-    expected.sort();
-    assert_eq!(queued, expected);
+    assert_eq!(queued, 0, "no memory re-embed was enqueued");
+
+    // Updating a legacy row strips its inert tokens (code spans untouched), snapshots the old
+    // body, and enqueues one re-embed — without creating an edge from the prose.
+    ellmephant::store::append::append(
+        &conn,
+        &ellmephant::names::Key::new("changed").unwrap(),
+        "next fact [[target]]",
+        None,
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        body("changed"),
+        "see target and `[[target]]` plus ghost\nnext fact target"
+    );
+    let history = ellmephant::store::version::history(
+        &conn,
+        ellmephant::store::links::Kind::Memory,
+        "changed",
+    )
+    .unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(
+        ellmephant::store::version::read(
+            &conn,
+            ellmephant::store::links::Kind::Memory,
+            "changed",
+            history[0].n,
+        )
+        .unwrap()
+        .unwrap()["body"],
+        "see [[target]] and `[[target]]` plus [[ghost]]"
+    );
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM memory_link", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1,
+        "stripping prose never creates edges"
+    );
 }
 
 #[test]

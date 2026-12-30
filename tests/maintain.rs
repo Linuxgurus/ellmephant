@@ -530,14 +530,74 @@ fn a_spec_change_over_budget_is_refused_without_purging() {
         rebuild_max_documents: 0,
         ..Default::default()
     };
-    let err = maintain::reembed_on_spec_change(&conn, &cfg).unwrap_err();
-    assert!(err.to_string().contains("rebuild_max_documents"), "{err}");
+    assert!(
+        maintain::reembed_on_spec_change(&conn, &cfg)
+            .unwrap()
+            .is_none(),
+        "same-dim refusal keeps the store serving"
+    );
     assert_eq!(vec::count(&conn).unwrap(), 1, "vectors are untouched");
     assert_eq!(ellmephant::store::encode::pending(&conn).unwrap(), 0);
     assert_eq!(meta(&conn, "model").as_deref(), Some(embedder.model_id()));
+    assert!(
+        vec::projection_stale(&conn).unwrap(),
+        "the refused index is marked stale"
+    );
     let record = meta(&conn, maintain::REBUILD).unwrap();
     assert!(record.starts_with("REFUSED"), "{record}");
     assert!(record.contains("reason=spec"), "{record}");
+}
+
+#[test]
+fn a_dimension_change_over_budget_refuses_to_start_without_purging() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(8);
+    add(&conn, &embedder, "a", "alpha", &[]);
+    maintain::reembed(&conn, &VecSpec::of(&embedder), "old").unwrap();
+    common::settle(&conn, &embedder);
+
+    let cfg = ellmephant::config::Config {
+        model: "intfloat/multilingual-e5-base".to_string(),
+        dim: 768,
+        rebuild_max_documents: 0,
+        ..Default::default()
+    };
+    let err = maintain::reembed_on_spec_change(&conn, &cfg).unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("REFUSES TO START"), "{msg}");
+    assert!(msg.contains("CrashLoopBackOff"), "{msg}");
+    assert_eq!(vec::count(&conn).unwrap(), 1, "vectors are untouched");
+    assert_eq!(vec::stored_dim(&conn).unwrap(), Some(8));
+    assert_eq!(ellmephant::store::encode::pending(&conn).unwrap(), 0);
+    assert_eq!(meta(&conn, "model").as_deref(), Some(embedder.model_id()));
+}
+
+#[test]
+fn a_bad_embedder_config_does_not_purge_the_index() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(8);
+    add(&conn, &embedder, "a", "alpha", &[]);
+    maintain::reembed(&conn, &VecSpec::of(&embedder), "old").unwrap();
+    common::settle(&conn, &embedder);
+    drop(conn);
+
+    let cfg = ellmephant::config::Config {
+        model: "intfloat/multilingual-e5-base".to_string(),
+        dim: 8,
+        offline: true,
+        ..Default::default()
+    };
+    let spec = ellmephant::model::Spec::from_config(&cfg, &paths);
+    assert!(
+        ellmephant::store::session::Session::open(paths.clone(), cfg, spec).is_err(),
+        "an unloadable embedder must fail before any purge"
+    );
+    let conn = db::open(&paths).expect("open");
+    assert_eq!(vec::count(&conn).unwrap(), 1, "vectors are untouched");
+    assert_eq!(ellmephant::store::encode::pending(&conn).unwrap(), 0);
+    assert_eq!(meta(&conn, "model").as_deref(), Some(embedder.model_id()));
 }
 
 #[test]

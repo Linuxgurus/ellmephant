@@ -64,6 +64,10 @@ impl Encoder {
         Ok(self.inner.get().expect("set just above").as_ref())
     }
 
+    pub fn warm(&self) -> Result<()> {
+        self.embedder().map(|_| ())
+    }
+
     pub fn with<T>(&self, f: impl FnOnce(&dyn Embedder) -> Result<T>) -> Result<T> {
         f(self.embedder()?)
     }
@@ -93,8 +97,12 @@ pub struct Session {
 impl Session {
     pub fn open(paths: Paths, cfg: Config, spec: model::Spec) -> Result<Self> {
         let conn = db::open_with(&paths, &cfg)?;
-        maintain::reembed_on_spec_change(&conn, &cfg)?;
         let encoder = Encoder::new(spec, cfg.clone());
+        let vec_spec = VecSpec::new(cfg.model.clone(), cfg.dim);
+        if maintain::spec_changed(&conn, &vec_spec, &cfg.instruction)? {
+            encoder.warm()?;
+        }
+        maintain::reembed_on_spec_change(&conn, &cfg)?;
         Ok(Self {
             paths,
             cfg,

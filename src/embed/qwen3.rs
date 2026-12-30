@@ -2,7 +2,6 @@ pub const MODEL_ID: &str = "Qwen/Qwen3-Embedding-0.6B";
 
 pub fn matches(model: &str) -> bool {
     model.to_ascii_lowercase().contains("qwen3-embedding")
-        || model.to_ascii_lowercase().contains("qwen")
 }
 
 #[derive(Debug, Clone)]

@@ -207,6 +207,7 @@ pub fn reembed_on_spec_change(
     let rows = live_documents(conn)?;
     let documents = rows.len();
     let estimate = Estimate::of(documents);
+    let rebuilt = index::vec::stored_dim(conn)? != Some(cfg.dim);
     if !cfg.rebuild_allow_over_budget && documents as u64 > cfg.rebuild_max_documents {
         meta::set(
             conn,
@@ -219,16 +220,32 @@ pub fn reembed_on_spec_change(
                 now_epoch(conn)?
             ),
         )?;
-        return Err(Error::Config(format!(
-            "embedder changed to {} (dim {}) but the store holds {} document(s), over \
-             rebuild_max_documents={}; raise rebuild_max_documents or set \
-             rebuild_allow_over_budget=true",
-            cfg.model, cfg.dim, documents, cfg.rebuild_max_documents
-        )));
+        tracing::error!(
+            documents = documents,
+            est_seconds = estimate.seconds,
+            budget = cfg.rebuild_max_documents,
+            model = %cfg.model,
+            dim = cfg.dim,
+            "index: embedder rebuild REFUSED — raise `rebuild_max_documents` or roll the config back"
+        );
+        if rebuilt {
+            return Err(Error::Config(format!(
+                "embedder changed to {} (dim {}) but the store holds {} document(s), over \
+                 rebuild_max_documents={}; the old index has dim {} and cannot answer new-dim \
+                 queries, so the store REFUSES TO START (CrashLoopBackOff) with its vectors \
+                 untouched. Raise rebuild_max_documents or set rebuild_allow_over_budget=true.",
+                cfg.model,
+                cfg.dim,
+                documents,
+                cfg.rebuild_max_documents,
+                index::vec::stored_dim(conn)?.unwrap_or(0)
+            )));
+        }
+        meta::set(conn, meta::PROJECTION, "REFUSED:spec")?;
+        return Ok(None);
     }
 
     let started = now_epoch(conn)?;
-    let rebuilt = index::vec::stored_dim(conn)? != Some(cfg.dim);
     if rebuilt {
         index::vec::recreate(conn, cfg.dim)?;
         short_term_vec::recreate(conn, cfg.dim)?;

@@ -46,15 +46,6 @@ pub(crate) static RULES: &[Rule] = &[
         run: shape_gate,
     },
     Rule {
-        name: "dated-key",
-        why: "★ A KEY IS A STABLE ADDRESS, AND A DATED KEY IS AN OCCURRENCE WEARING A MEMORY'S \
-              ADDRESS (#340). Refuse an ISO date in a NEW key, naming the undated key + date in \
-              body/source, `record_append` for an occurrence, and `memory_merge` for an existing \
-              dated claim. Create-only: an existing legacy dated row can still be patched.",
-        phase: Phase::Pre,
-        run: dated_key_gate,
-    },
-    Rule {
         name: "occurrence-key",
         why: "A COMPACT-TIMESTAMPED OCCURRENCE KEY IS AN OCCURRENCE WEARING A MEMORY'S ADDRESS (measured 2026-12-22: 24 handoff-/result- rows, ~52 KB in one day). The dated-key gate matches an ISO date only; handoff-YYYYMMDD-HHMMSS-..., failed-handoff-..., result-... carry the timestamp without dashes and walked past it. Refuse a NEW key in those families, naming record_append and force: true. Create-only: a legacy row stays patchable.",
         phase: Phase::Pre,
@@ -157,16 +148,6 @@ fn shape_gate(ctx: &WriteCtx<'_>) -> Result<()> {
     Ok(())
 }
 
-fn dated_key_gate(ctx: &WriteCtx<'_>) -> Result<()> {
-    if ctx.patch.force || ctx.existing.is_some() {
-        return Ok(());
-    }
-    if let Some(date) = key::date_in_key(ctx.key) {
-        return Err(Error::Invalid(key::refusal(ctx.key, date)));
-    }
-    Ok(())
-}
-
 fn occurrence_key_gate(ctx: &WriteCtx<'_>) -> Result<()> {
     if ctx.patch.force || ctx.existing.is_some() {
         return Ok(());
@@ -256,10 +237,7 @@ mod tests {
     #[test]
     fn the_lists_are_in_the_documented_order() {
         assert_phase_order();
-        assert_eq!(
-            names(Phase::Pre),
-            vec!["shape", "dated-key", "occurrence-key", "banner"]
-        );
+        assert_eq!(names(Phase::Pre), vec!["shape", "occurrence-key", "banner"]);
         assert_eq!(names(Phase::Post), vec!["protected", "field", "credit"]);
     }
 

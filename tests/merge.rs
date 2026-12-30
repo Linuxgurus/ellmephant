@@ -521,6 +521,32 @@ fn a_dated_key_is_refused_on_create_and_force_writes_it() {
     );
 }
 
+#[test]
+fn the_store_create_layer_refuses_a_dated_key_outside_upsert_too() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("store");
+    let embedder = HashEmbedder::new(DIM);
+    let dated = "hygiene-2026-12-15-via-store-add";
+    let refused = common::add_now(
+        &conn,
+        &embedder,
+        &Memory {
+            key: TryInto::<ellmephant::names::Key>::try_into(dated).unwrap(),
+            title: "a pass".into(),
+            body: "A durable claim about tags.".into(),
+            ..Default::default()
+        },
+    );
+    let err = format!("{}", refused.unwrap_err());
+    assert!(err.to_lowercase().contains("date"), "{err}");
+    assert!(err.contains("record_append("), "{err}");
+    assert!(err.contains("force: true"), "{err}");
+    assert!(
+        store::get(&conn, dated).expect("read").is_none(),
+        "a refused store create writes nothing"
+    );
+}
+
 /// #257. A banner is an annotated wrong answer: search quotes an excerpt, so the one line that
 /// says "this is dead" is the one line no reader ever sees.
 #[test]

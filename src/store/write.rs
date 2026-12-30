@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::memory::get;
-use super::{Memory, MergeOutcome, Patch};
+use super::{Memory, MergeOutcome, Patch, key};
 use crate::error::{Error, Result};
 use crate::index;
 use crate::names::{Key, Pen};
@@ -41,7 +41,7 @@ pub fn add(conn: &Connection, mem: &Memory) -> Result<(i64, Key)> {
     if let Some(author) = &mem.asserted_by {
         super::pen_authority::ensure_writable(conn, author)?;
     }
-    let (id, key, _, _) = add_impl(conn, &mem, None, None)?;
+    let (id, key, _, _) = add_impl(conn, &mem, None, None, false)?;
     Ok((id, key))
 }
 
@@ -74,9 +74,10 @@ fn add_impl(
     mem: &Memory,
     note: Option<&str>,
     expected: Option<i64>,
+    force: bool,
 ) -> Result<(i64, Key, bool, Option<i64>)> {
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
-    let out = add_in_tx(&tx, mem, note, expected)?;
+    let out = add_in_tx(&tx, mem, note, expected, force)?;
     tx.commit()?;
     Ok(out)
 }
@@ -86,6 +87,7 @@ fn add_in_tx(
     mem: &Memory,
     note: Option<&str>,
     expected: Option<i64>,
+    force: bool,
 ) -> Result<(i64, Key, bool, Option<i64>)> {
     let conn = &**tx;
     let key = resolve_key(conn, mem)?;
@@ -108,7 +110,7 @@ fn add_in_tx(
     if let Some(current) = check_expected_version(conn, &prepared.key, expected)? {
         return Ok((0, prepared.key, false, Some(current)));
     }
-    let id = apply(conn, mem, &prepared)?;
+    let id = apply(conn, mem, &prepared, force)?;
     Ok((id, prepared.key, queued, None))
 }
 
@@ -268,6 +270,7 @@ pub(in crate::store) fn merge_in_tx(
         &mem,
         patch.version_note.as_deref(),
         patch.expected_version,
+        patch.force,
     )?;
     let style = if conflict.is_none() && !crate::store::style::is_identity(&key) {
         crate::store::style::style_hint(&mem.body)
@@ -397,7 +400,7 @@ fn prepare(conn: &Connection, mem: &Memory, note: Option<&str>) -> Result<Prepar
     })
 }
 
-fn apply(tx: &Connection, mem: &Memory, prepared: &Prepared) -> Result<i64> {
+fn apply(tx: &Connection, mem: &Memory, prepared: &Prepared, force: bool) -> Result<i64> {
     let pending = prepared.changes_document(mem);
     let id = match prepared.existing {
         Some((id, _, _, _)) => {
@@ -413,7 +416,7 @@ fn apply(tx: &Connection, mem: &Memory, prepared: &Prepared) -> Result<i64> {
             update_row(tx, id, mem)?;
             id
         }
-        None => insert_row(tx, &prepared.key, mem)?,
+        None => insert_row(tx, &prepared.key, mem, force)?,
     };
     if pending {
         encode::enqueue_memory(
@@ -467,7 +470,10 @@ fn update_row(tx: &Connection, id: i64, mem: &Memory) -> Result<()> {
     Ok(())
 }
 
-fn insert_row(tx: &Connection, key: &str, mem: &Memory) -> Result<i64> {
+fn insert_row(tx: &Connection, key: &str, mem: &Memory, force: bool) -> Result<i64> {
+    if !force && let Some(date) = key::date_in_key(key) {
+        return Err(Error::Invalid(key::refusal(key, date)));
+    }
     if let Some(name) = mem.asserted_by.as_ref() {
         ensure_pen(tx, name)?;
     }

@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::db::meta;
 use crate::embed::{VecSpec, projection};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::index;
 use crate::store::{encode, short_term_vec};
 
@@ -91,6 +91,8 @@ pub fn reindex(conn: &Connection, cfg: &crate::config::Config) -> Result<Rebuild
     index::vec::clear_all(&tx)?;
     short_term_vec::clear(&tx)?;
     short_term_vec::reset_encoded(&tx)?;
+    meta::set(&tx, meta::MODEL, &cfg.model)?;
+    meta::set(&tx, meta::INSTRUCTION, &cfg.instruction)?;
     meta::set(&tx, meta::PROJECTION, &projection::fingerprint())?;
     meta::set(
         &tx,
@@ -160,6 +162,120 @@ pub struct Report {
     pub dim: usize,
     pub rebuilt: bool,
     pub model: String,
+}
+
+pub fn spec_changed(conn: &Connection, spec: &VecSpec, instruction: &str) -> Result<bool> {
+    let Some(dim) = index::vec::stored_dim(conn)? else {
+        return Ok(false);
+    };
+    if dim != spec.dim {
+        return Ok(true);
+    }
+    if let Some(model) = meta::get(conn, meta::MODEL)?
+        && model != spec.model_id
+    {
+        return Ok(true);
+    }
+    if let Some(stored) = meta::get(conn, meta::INSTRUCTION)?
+        && stored != instruction
+    {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn record_spec(conn: &Connection, spec: &VecSpec, instruction: &str) -> Result<()> {
+    if meta::get(conn, meta::MODEL)?.is_none() {
+        meta::set(conn, meta::MODEL, &spec.model_id)?;
+    }
+    if meta::get(conn, meta::INSTRUCTION)?.is_none() {
+        meta::set(conn, meta::INSTRUCTION, instruction)?;
+    }
+    Ok(())
+}
+
+pub fn reembed_on_spec_change(
+    conn: &Connection,
+    cfg: &crate::config::Config,
+) -> Result<Option<Report>> {
+    let spec = VecSpec::new(cfg.model.clone(), cfg.dim);
+    if !spec_changed(conn, &spec, &cfg.instruction)? {
+        record_spec(conn, &spec, &cfg.instruction)?;
+        return Ok(None);
+    }
+
+    let rows = live_documents(conn)?;
+    let documents = rows.len();
+    let estimate = Estimate::of(documents);
+    if !cfg.rebuild_allow_over_budget && documents as u64 > cfg.rebuild_max_documents {
+        meta::set(
+            conn,
+            REBUILD,
+            &format!(
+                "REFUSED docs={} est_s={} budget={} reason=spec at={}",
+                estimate.documents,
+                estimate.seconds,
+                cfg.rebuild_max_documents,
+                now_epoch(conn)?
+            ),
+        )?;
+        return Err(Error::Config(format!(
+            "embedder changed to {} (dim {}) but the store holds {} document(s), over \
+             rebuild_max_documents={}; raise rebuild_max_documents or set \
+             rebuild_allow_over_budget=true",
+            cfg.model, cfg.dim, documents, cfg.rebuild_max_documents
+        )));
+    }
+
+    let started = now_epoch(conn)?;
+    let rebuilt = index::vec::stored_dim(conn)? != Some(cfg.dim);
+    if rebuilt {
+        index::vec::recreate(conn, cfg.dim)?;
+        short_term_vec::recreate(conn, cfg.dim)?;
+    }
+    let tx = conn.unchecked_transaction()?;
+    index::vec::clear_all(&tx)?;
+    short_term_vec::clear(&tx)?;
+    short_term_vec::reset_encoded(&tx)?;
+    meta::set(&tx, meta::DIM, &cfg.dim.to_string())?;
+    meta::set(&tx, meta::MODEL, &cfg.model)?;
+    meta::set(&tx, meta::INSTRUCTION, &cfg.instruction)?;
+    meta::set(&tx, meta::PROJECTION, &projection::fingerprint())?;
+    meta::set(
+        &tx,
+        REBUILD,
+        &format!(
+            "docs={} est_s={} budget={} reason=spec started={started}",
+            estimate.documents, estimate.seconds, cfg.rebuild_max_documents
+        ),
+    )?;
+    for (key, title, body) in &rows {
+        encode::enqueue_memory(&tx, key, title, body, encode::PRIORITY_BULK)?;
+    }
+    tx.commit()?;
+    tracing::warn!(
+        documents,
+        est_seconds = estimate.seconds,
+        model = %cfg.model,
+        dim = cfg.dim,
+        "index: embedder changed — purged every vector and queued every document for a full rebuild"
+    );
+    Ok(Some(Report {
+        queued: documents,
+        dim: cfg.dim,
+        rebuilt,
+        model: cfg.model.clone(),
+    }))
+}
+
+fn live_documents(conn: &Connection) -> Result<Vec<(String, String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT key, title, body FROM memory
+          WHERE keep_until IS NULL OR keep_until > datetime('now')
+          ORDER BY id",
+    )?;
+    let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    Ok(mapped.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 pub fn reembed(conn: &Connection, spec: &VecSpec, instruction: &str) -> Result<Report> {

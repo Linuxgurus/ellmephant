@@ -93,11 +93,11 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            model: "Qwen/Qwen3-Embedding-0.6B".to_string(),
+            model: "intfloat/multilingual-e5-base".to_string(),
             revision: "main".to_string(),
             cache_dir: String::new(),
             offline: false,
-            dim: 1024,
+            dim: 768,
             precision: "bf16".to_string(),
             device: "cpu".to_string(),
             instruction: DEFAULT_INSTRUCTION.to_string(),
@@ -105,7 +105,7 @@ impl Default for Config {
             default_max_distance: Some(DEFAULT_MAX_DISTANCE),
             port: DEFAULT_PORT,
             encode_interval_ms: 1_000,
-            rebuild_max_documents: 2_000,
+            rebuild_max_documents: 3_000,
             rebuild_allow_over_budget: false,
             history_keep: DEFAULT_HISTORY_KEEP,
         }

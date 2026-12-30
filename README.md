@@ -6,7 +6,7 @@ ellmephant gives your AI assistants a shared memory that lives entirely on your 
 a fact once, and later any assistant hooked up to Ellmephant can dig it back up *by meaning* — you
 don't have to remember the exact words you used.
 
-- Under the hood, an **embedder** (Qwen3-Embedding by default) turns everything into vectors. That's
+- Under the hood, an **embedder** (multilingual-e5-base by default) turns everything into vectors. That's
   what makes "search by meaning" actually work.
 - One SQLite file is the source of truth. The vector index and the link graph are just derived from
   it — nuke them and they rebuild themselves.
@@ -74,7 +74,7 @@ That first start takes a few minutes — Ellmephant has to set up its data stora
 LLM embedder it uses to encode your memories.
 
 The embedder — the model that turns memories into vectors — defaults to
-**`Qwen/Qwen3-Embedding-0.6B`** (~1.2 GB) and downloads once, on first use. You never have to
+**`intfloat/multilingual-e5-base`** (~1.1 GB) and downloads once, on first use. You never have to
 fetch, verify, or rebuild it by hand; the server takes care of it. If you like to tinker, the
 advanced knobs live in [`ENGINEERING.md`](ENGINEERING.md) and
 [`config.example.toml`](config.example.toml).
@@ -251,7 +251,7 @@ full workflow.
 
 ### Notes for those who like the details
 
-- One static binary, one SQLite file. The Qwen3 encoder runs in-process via candle — no Python, no
+- One static binary, one SQLite file. The encoder (multilingual E5 or Qwen3) runs in-process via candle — no Python, no
   ONNX Runtime, no sidecar.
 - The rows are the source of truth — `memory` (projects are memories with the `project` tag). The vector
   index (`sqlite-vec` `vec0`) and the link graph are derived and rebuildable.

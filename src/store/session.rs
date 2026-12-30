@@ -53,8 +53,7 @@ impl Encoder {
                     "loading encoder"
                 );
                 let started = std::time::Instant::now();
-                let loaded: Box<dyn Embedder> =
-                    Box::new(crate::embed::load_embedder(&self.spec, &self.cfg)?);
+                let loaded: Box<dyn Embedder> = crate::embed::load_embedder(&self.spec, &self.cfg)?;
                 let _ = self.inner.set(loaded);
                 tracing::info!(
                     elapsed_ms = started.elapsed().as_millis() as u64,
@@ -94,6 +93,7 @@ pub struct Session {
 impl Session {
     pub fn open(paths: Paths, cfg: Config, spec: model::Spec) -> Result<Self> {
         let conn = db::open_with(&paths, &cfg)?;
+        maintain::reembed_on_spec_change(&conn, &cfg)?;
         let encoder = Encoder::new(spec, cfg.clone());
         Ok(Self {
             paths,

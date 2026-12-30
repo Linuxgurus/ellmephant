@@ -448,6 +448,122 @@ fn a_deleted_document_moves_to_the_graveyard_and_is_found_by_asking() {
 }
 
 #[test]
+fn a_model_or_instruction_change_purges_and_requeues_every_document() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(8);
+    add(&conn, &embedder, "a", "alpha beta", &[]);
+    add(&conn, &embedder, "b", "gamma delta", &[]);
+    maintain::reembed(&conn, &VecSpec::of(&embedder), "old instruction").unwrap();
+    common::settle(&conn, &embedder);
+    assert_eq!(vec::count(&conn).unwrap(), 2);
+
+    let cfg = ellmephant::config::Config {
+        model: "intfloat/multilingual-e5-base".to_string(),
+        dim: 8,
+        instruction: "new instruction".to_string(),
+        ..Default::default()
+    };
+    let report = maintain::reembed_on_spec_change(&conn, &cfg)
+        .expect("rebuild")
+        .expect("stale");
+    assert!(!report.rebuilt, "same dimension keeps the table shape");
+    assert_eq!(report.queued, 2);
+    assert_eq!(vec::count(&conn).unwrap(), 0, "old-model vectors are gone");
+    assert_eq!(ellmephant::store::encode::pending(&conn).unwrap(), 2);
+    assert_eq!(
+        meta(&conn, "model").as_deref(),
+        Some("intfloat/multilingual-e5-base")
+    );
+    assert_eq!(
+        meta(&conn, "instruction").as_deref(),
+        Some("new instruction")
+    );
+    assert!(!vec::projection_stale(&conn).unwrap());
+
+    let again = maintain::reembed_on_spec_change(&conn, &cfg).unwrap();
+    assert!(again.is_none(), "a second open is a no-op");
+}
+
+#[test]
+fn a_dimension_change_recreates_the_tables_and_short_term_vectors() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let small = HashEmbedder::new(8);
+    add(&conn, &small, "a", "alpha beta", &[]);
+    maintain::reembed(&conn, &VecSpec::of(&small), "instruction").unwrap();
+    common::settle(&conn, &small);
+    let short = insert_short_term(&conn, "gateway is a pod");
+    assert!(short_term_vec::encode_one(&conn, &small, short).unwrap());
+
+    let wide = HashEmbedder::new(16);
+    let cfg = ellmephant::config::Config {
+        model: wide.model_id().to_string(),
+        dim: 16,
+        instruction: "instruction".to_string(),
+        ..Default::default()
+    };
+    let report = maintain::reembed_on_spec_change(&conn, &cfg)
+        .expect("rebuild")
+        .expect("stale");
+    assert!(report.rebuilt);
+    assert_eq!(vec::stored_dim(&conn).unwrap(), Some(16));
+    assert_eq!(short_term_vec::count(&conn).unwrap(), 0);
+    assert!(short_term_encoded_at(&conn, short).is_none());
+    assert!(short_term_vec::encode_one(&conn, &wide, short).unwrap());
+    let report = maintain::reembed_on_spec_change(&conn, &cfg).unwrap();
+    assert!(report.is_none(), "now current");
+}
+
+#[test]
+fn a_spec_change_over_budget_is_refused_without_purging() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(8);
+    add(&conn, &embedder, "a", "alpha", &[]);
+    maintain::reembed(&conn, &VecSpec::of(&embedder), "old").unwrap();
+    common::settle(&conn, &embedder);
+
+    let cfg = ellmephant::config::Config {
+        model: "intfloat/multilingual-e5-base".to_string(),
+        dim: 8,
+        rebuild_max_documents: 0,
+        ..Default::default()
+    };
+    let err = maintain::reembed_on_spec_change(&conn, &cfg).unwrap_err();
+    assert!(err.to_string().contains("rebuild_max_documents"), "{err}");
+    assert_eq!(vec::count(&conn).unwrap(), 1, "vectors are untouched");
+    assert_eq!(ellmephant::store::encode::pending(&conn).unwrap(), 0);
+    assert_eq!(meta(&conn, "model").as_deref(), Some(embedder.model_id()));
+    let record = meta(&conn, maintain::REBUILD).unwrap();
+    assert!(record.starts_with("REFUSED"), "{record}");
+    assert!(record.contains("reason=spec"), "{record}");
+}
+
+#[test]
+fn a_fresh_store_records_the_embedder_without_queueing() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let cfg = ellmephant::config::Config {
+        model: "intfloat/multilingual-e5-base".to_string(),
+        dim: 768,
+        instruction: "instruction".to_string(),
+        ..Default::default()
+    };
+    assert!(
+        maintain::reembed_on_spec_change(&conn, &cfg)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        meta(&conn, "model").as_deref(),
+        Some("intfloat/multilingual-e5-base")
+    );
+    assert_eq!(meta(&conn, "instruction").as_deref(), Some("instruction"));
+    assert_eq!(ellmephant::store::encode::pending(&conn).unwrap(), 0);
+}
+
+#[test]
 fn a_half_deleted_row_can_be_deleted_again() {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths).expect("open");

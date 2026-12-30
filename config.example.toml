@@ -1,14 +1,14 @@
 # Copy to ~/.ellmephant/config.toml and edit. Flags override these; these override the
 # built-in defaults. Every field is optional.
 
-model = "Qwen/Qwen3-Embedding-0.6B"   # HF repo id, or a directory name under models/
+model = "intfloat/multilingual-e5-base"  # HF repo id (E5 family or Qwen3-Embedding)
 revision = "main"                      # branch/tag (resolved once to a sha) or a pinned sha
 cache_dir = ""                         # weights cache root; empty = ~/.ellmephant/models
 offline = false                        # true = never open a socket (SPEC §6.4)
-dim = 1024                             # MRL allows 32..=1024; frozen at CREATE
+dim = 768                              # must match the model; frozen at CREATE, change triggers re-embed
 precision = "bf16"                     # bf16 (default) | f16
 device = "cpu"                         # cpu | metal
-instruction = "Given a question, retrieve relevant memories"  # query side only
+instruction = "Given a question, retrieve relevant memories"  # Qwen3 query side; E5 uses fixed prefixes
 default_k = 5                          # search result count
 default_max_distance = 0.52            # cosine-distance ceiling when a search omits it; null = off
 port = 8888                            # MCP HTTP port (`mcp --stdio` ignores it)
@@ -23,7 +23,7 @@ encode_interval_ms = 1000
 # at the measured 5-11.5 s/document, 2000 documents is ~6.4 h at the slow end. A refused rebuild
 # leaves every vector untouched and the index STALE (and the encoder holds its queue), so the
 # recovery is a decision — raise this, roll the config back, or run `memory_reembed`.
-rebuild_max_documents = 2000
+rebuild_max_documents = 3000
 
 # Proceed with a rebuild that exceeds the ceiling above, deliberately. Config, never a caller.
 rebuild_allow_over_budget = false

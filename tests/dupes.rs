@@ -78,8 +78,16 @@ fn pair(
     key_b: &str,
     body_b: &str,
 ) {
-    let (a, _) = common::add_now(conn, embedder, &memory(key_a, key_a, body_a)).unwrap();
-    let (b, _) = common::add_now(conn, embedder, &memory(key_b, key_b, body_b)).unwrap();
+    let add = |key: &str, body: &str| {
+        let row = memory(key, key, body);
+        if key.contains("2026-") {
+            common::seed_dated_now(conn, embedder, &row)
+        } else {
+            common::add_now(conn, embedder, &row)
+        }
+    };
+    let (a, _) = add(key_a, body_a).unwrap();
+    let (b, _) = add(key_b, body_b).unwrap();
     common::in_tx(conn, |tx| {
         vec::upsert(tx, a, "memory", key_a, &[1.0, 0.0, 0.0, 0.0]).unwrap();
         vec::upsert(tx, b, "memory", key_b, &[1.0, 0.0, 0.0, 0.0]).unwrap();
@@ -464,7 +472,7 @@ fn a_revision_pair_is_refused_as_a_supersession_and_the_direction_is_named() {
 
     // The live specimen from #252 §1: a rev-1 verbatim with two citers beside a rev-4 mirror with
     // none. Inbound refs favour the OLD row; that is exactly the signal that must not decide.
-    common::add_now(
+    common::seed_dated_now(
         &conn,
         &embedder,
         &memory(

@@ -348,6 +348,47 @@ fn split_refuses_foreign_owner_existing_destination_and_protected_source() {
 }
 
 #[test]
+fn split_refuses_to_mint_a_dated_part_key() {
+    let (_dir, conn) = store();
+    let embedder = HashEmbedder::new(4);
+    let source = "cleanout-2026-12-13-diffs";
+    let original = "one\ntwo";
+    common::seed_dated_now(
+        &conn,
+        &embedder,
+        &Memory {
+            key: key(source),
+            title: "Cleanout".to_string(),
+            body: original.to_string(),
+            asserted_by: Some(pen("stet")),
+            ..Default::default()
+        },
+    )
+    .expect("seed legacy dated source");
+    let part = format!("{source}-part-2");
+    let err = consolidator::split(
+        &conn,
+        &key(source),
+        vec![SplitPart {
+            key: key(&part),
+            title: "Continuation".to_string(),
+            body: "two".to_string(),
+            tags: None,
+        }],
+        Some(&pen("stet")),
+    )
+    .expect_err("split must not mint a dated part key");
+    assert!(err.to_string().contains("date"), "{err}");
+    assert!(err.to_string().contains("2026-12-13"), "{err}");
+    assert!(
+        store::get(&conn, &part).expect("get").is_none(),
+        "the dated part was not created"
+    );
+    assert_eq!(memory(&conn, source).body, original);
+    assert!(decisions(&conn).is_empty());
+}
+
+#[test]
 fn split_is_one_transaction_and_rolls_back_every_part_on_failure() {
     let (_dir, conn) = store();
     add_memory(&conn, "wide", "Wide", "one\ntwo", "stet", "public");

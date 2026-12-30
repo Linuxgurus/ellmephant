@@ -59,7 +59,15 @@ fn the_five_numbers_match_the_fixture() {
     ];
     let mut ids = Vec::new();
     for (key, body) in log_keys.iter().zip(log_bodies.iter()) {
-        ids.push(add(&conn, &embedder, &memory(key, body, &[])));
+        let row = memory(key, body, &[]);
+        let id = if key.contains("2026-") {
+            common::seed_dated_now(&conn, &embedder, &row)
+                .expect("seed legacy dated row")
+                .0
+        } else {
+            add(&conn, &embedder, &row)
+        };
+        ids.push(id);
     }
 
     let note_src = "see note-dst";

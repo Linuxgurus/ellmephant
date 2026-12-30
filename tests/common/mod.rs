@@ -33,6 +33,36 @@ pub fn add_now(
     Ok(out)
 }
 
+pub fn seed_dated_now(
+    conn: &Connection,
+    embedder: &dyn Embedder,
+    mem: &Memory,
+) -> Result<(i64, Key), ellmephant::error::Error> {
+    let _spec = VecSpec::of(embedder);
+    let out = store::merge(
+        conn,
+        &store::Patch {
+            key: Some(mem.key.clone()),
+            title: Some(mem.title.clone()),
+            body: Some(mem.body.clone()),
+            source: mem.source.clone(),
+            asserted_by: mem.asserted_by.clone(),
+            acted_by: mem.asserted_by.clone(),
+            origin: mem.origin.clone(),
+            tags: Some(mem.tags.clone()),
+            keep_until: mem.keep_until.clone(),
+            from_record: mem.from_record,
+            force: true,
+            ..Default::default()
+        },
+    )?;
+    settle(conn, embedder);
+    let id = store::get(conn, &out.key)?
+        .and_then(|row| row.id)
+        .expect("seeded row has an id");
+    Ok((id, out.key))
+}
+
 pub fn merge_now(
     conn: &Connection,
     embedder: &dyn Embedder,

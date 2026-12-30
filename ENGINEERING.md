@@ -68,7 +68,7 @@ The decisions the code obeys:
       SQLite  memory.db  —  the truth:  `memory` (facts; projects are memories with the `project` tag)
       everything else derived & rebuildable:  `memory_vec` · `memory_link`
                                   ▼
-      embed::qwen3  (candle, in-binary)  —  weights under ~/.ellmephant/models/
+      embed::{e5,qwen3}  (candle, in-binary)  —  weights under ~/.ellmephant/models/
 ```
 
 Read bottom-up: the encoder turns text into vectors; SQLite holds the rows and the derived
@@ -112,16 +112,19 @@ and a hash claiming "indexed" over a torn index. `encode_queue` now holds the re
 settle guard, and "is this a document change?" is answered by comparing the stored title/body, which
 is the question an embed actually depends on. `encode_pending` in `stats` is a COUNT over that queue,
 not a column on a row. Ids are local; `key` is the stable identity (upsert target and link target).
-Dimensions are frozen at `CREATE`; changing the embedder's width is a deliberate `reembed`, not an
-implicit migration.
+Dimensions are frozen at `CREATE`; changing the embedder's model, width or instruction triggers a
+budgeted re-embed at open (or explicitly via `memory_reembed`), never a silent mix.
 
 Links are judged undirected `memory_link` edges; bodies never author `[[key]]` tokens; there is one key namespace after the project fold.
 
 ## Embeddings
 
-The encoder is Qwen3-Embedding-0.6B on candle: 1024 dimensions, **last-token pooling** with left
-padding, L2-normalised. Queries get the `Instruct: <task>\nQuery: <q>` prefix; documents are
-embedded bare.
+The default encoder is multilingual-e5-base on candle: 768 dimensions, **mean pooling** with right
+padding, L2-normalised. Queries get `query: ` and documents `passage: `. Qwen3-Embedding-0.6B is
+also supported: 1024 dimensions, **last-token pooling** with left padding, queries prefixed with
+`Instruct: <task>\nQuery: <q>` and documents embedded bare. Changing model, dimension or instruction
+is detected at open and triggers the same budgeted purge/requeue as a projection change, so the
+store never mixes vectors from two encoders.
 
 Two implementation notes:
 
@@ -234,7 +237,7 @@ src/
 ├── http_surface/      the REST door, one module per route family
 ├── model/             weights cache: resolve, fetch, verify
 ├── db/                open, pragmas, migrate(), meta key/value
-├── embed/             Embedder trait, qwen3, tokenize, projection, the encoder loader
+├── embed/             Embedder trait, e5, qwen3, tokenize, projection, the encoder loader
 ├── store/             rows: add/get, project tag reader, derived indexes (slug, tags, links, shape),
 │                      the ordered write rules, and `session` (the façade both doors share)
 ├── index/             the vec0 (KNN) document-vector table

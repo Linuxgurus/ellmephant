@@ -53,8 +53,7 @@ impl Encoder {
                     "loading encoder"
                 );
                 let started = std::time::Instant::now();
-                let loaded: Box<dyn Embedder> =
-                    Box::new(crate::embed::load_embedder(&self.spec, &self.cfg)?);
+                let loaded: Box<dyn Embedder> = crate::embed::load_embedder(&self.spec, &self.cfg)?;
                 let _ = self.inner.set(loaded);
                 tracing::info!(
                     elapsed_ms = started.elapsed().as_millis() as u64,
@@ -63,6 +62,10 @@ impl Encoder {
             }
         }
         Ok(self.inner.get().expect("set just above").as_ref())
+    }
+
+    pub fn warm(&self) -> Result<()> {
+        self.embedder().map(|_| ())
     }
 
     pub fn with<T>(&self, f: impl FnOnce(&dyn Embedder) -> Result<T>) -> Result<T> {
@@ -95,6 +98,11 @@ impl Session {
     pub fn open(paths: Paths, cfg: Config, spec: model::Spec) -> Result<Self> {
         let conn = db::open_with(&paths, &cfg)?;
         let encoder = Encoder::new(spec, cfg.clone());
+        let vec_spec = VecSpec::new(cfg.model.clone(), cfg.dim);
+        if maintain::spec_changed(&conn, &vec_spec, &cfg.instruction)? {
+            encoder.warm()?;
+        }
+        maintain::reembed_on_spec_change(&conn, &cfg)?;
         Ok(Self {
             paths,
             cfg,

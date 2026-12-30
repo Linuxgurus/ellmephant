@@ -32,7 +32,7 @@ http://ellmephant.ellmephant.svc:8888/mcp
 
 1. The `init-store` container runs `ellmephant doctor`, creating the schema in `<store>/memory.db`.
 2. The `mcp` container binds `0.0.0.0:8888` and serves MCP.
-3. The embedder (~1.2 GB, `Qwen/Qwen3-Embedding-0.6B`) downloads **on first use** — the first
+3. The embedder (~1.1 GB, `intfloat/multilingual-e5-base`) downloads **on first use** — the first
    embedding is slow; later ones are not. Piping logs at startup shows the encoder loading.
 
 Two ways to avoid the slow first start:

@@ -1,5 +1,9 @@
 pub const MODEL_ID: &str = "Qwen/Qwen3-Embedding-0.6B";
 
+pub fn matches(model: &str) -> bool {
+    model.to_ascii_lowercase().contains("qwen3-embedding")
+}
+
 #[derive(Debug, Clone)]
 pub struct Options<'a> {
     pub model_id: &'a str,
@@ -27,7 +31,7 @@ impl<'a> Options<'a> {
 pub use real::Qwen3Embedder;
 
 #[cfg(any(feature = "encoder", test))]
-fn chunk_ranges(len: usize, window: usize, overlap: usize) -> Vec<(usize, usize)> {
+pub(super) fn chunk_ranges(len: usize, window: usize, overlap: usize) -> Vec<(usize, usize)> {
     if window == 0 || len <= window {
         return vec![(0, len)];
     }

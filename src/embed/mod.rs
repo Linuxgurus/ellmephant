@@ -1,3 +1,4 @@
+pub mod e5;
 pub mod projection;
 pub mod qwen3;
 pub mod tokenize;
@@ -91,11 +92,23 @@ impl Embedder for HashEmbedder {
 pub(crate) fn load_embedder(
     spec: &crate::model::Spec,
     cfg: &crate::config::Config,
-) -> Result<qwen3::Qwen3Embedder> {
+) -> Result<Box<dyn Embedder>> {
     let fetcher = crate::model::fetch::UreqFetcher::from_env();
     let dir = crate::model::ensure(spec, &fetcher)?;
-    let opts = qwen3::Options::new(cfg.dim, &cfg.device, &cfg.precision, &cfg.instruction);
-    qwen3::Qwen3Embedder::load(&dir, &opts)
+    if e5::matches(&cfg.model) {
+        let mut opts = e5::Options::new(cfg.dim, &cfg.device, &cfg.precision);
+        opts.model_id = &cfg.model;
+        return Ok(Box::new(e5::E5Embedder::load(&dir, &opts)?));
+    }
+    if qwen3::matches(&cfg.model) {
+        let mut opts = qwen3::Options::new(cfg.dim, &cfg.device, &cfg.precision, &cfg.instruction);
+        opts.model_id = &cfg.model;
+        return Ok(Box::new(qwen3::Qwen3Embedder::load(&dir, &opts)?));
+    }
+    Err(crate::error::Error::Config(format!(
+        "unsupported embedding model {:?}",
+        cfg.model
+    )))
 }
 
 #[cfg(test)]

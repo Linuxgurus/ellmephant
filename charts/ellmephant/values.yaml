@@ -156,17 +156,17 @@ config:
   existingConfigMap: ""
   toml: |
     # Defaults mirror src/config.rs; uncomment to override.
-    model = "Qwen/Qwen3-Embedding-0.6B"
+    model = "intfloat/multilingual-e5-base"
     revision = "main"
-    dim = 1024
+    dim = 768
     precision = "bf16"
     device = "cpu"
     default_k = 5
     default_max_distance = 0.52
     instruction = "Given a question, retrieve relevant memories"
-    # Price a projection-change rebuild BEFORE it purges: docs x 5-11.5 s, against this ceiling.
-    # A refusal keeps the old index and reports STALE (soma/ellmephant#76).
-    rebuild_max_documents = 2000
+    # Price an automatic rebuild (projection or embedder change) BEFORE it purges, against this
+    # ceiling. A refusal keeps the old index and reports STALE (soma/ellmephant#76).
+    rebuild_max_documents = 3000
     rebuild_allow_over_budget = false
 
 # Never open a socket; a cold weights cache is then a hard error (SPEC §6.4).

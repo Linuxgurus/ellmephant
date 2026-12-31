@@ -20,7 +20,7 @@ pub const MAX_DIM: usize = 1024;
 
 pub const DEFAULT_HISTORY_KEEP: usize = 3;
 
-pub const DEFAULT_MAX_DISTANCE: f32 = 0.52;
+pub const DEFAULT_MAX_DISTANCE: f32 = 0.20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {

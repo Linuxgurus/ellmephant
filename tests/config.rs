@@ -16,6 +16,10 @@ fn missing_config_file_yields_the_documented_defaults() {
     assert_eq!(cfg.precision, "bf16");
     assert_eq!(cfg.device, "cpu");
     assert_eq!(cfg.default_k, 5);
+    assert_eq!(
+        cfg.default_max_distance,
+        Some(ellmephant::config::DEFAULT_MAX_DISTANCE)
+    );
     assert_eq!(cfg.instruction, ellmephant::config::DEFAULT_INSTRUCTION);
     assert_eq!(cfg.port, 8888);
     assert_eq!(cfg.port, ellmephant::config::DEFAULT_PORT);
@@ -23,11 +27,21 @@ fn missing_config_file_yields_the_documented_defaults() {
 }
 
 #[test]
+fn default_max_distance_is_fitted_to_the_e5_scale() {
+    assert_eq!(ellmephant::config::DEFAULT_MAX_DISTANCE, 0.20);
+    assert_eq!(Config::default().default_max_distance, Some(0.20));
+
+    let (_dir, paths) = temp_store();
+    let cfg = Config::load(&paths).expect("load defaults");
+    assert_eq!(cfg.default_max_distance, Some(0.20));
+}
+
+#[test]
 fn config_toml_overrides_only_the_keys_it_names() {
     let (_dir, paths) = temp_store();
     std::fs::write(
         paths.config(),
-        "model = \"local/tiny\"\ndim = 256\noffline = true\ndefault_k = 3\nport = 9999\nhistory_keep = 7\n",
+        "model = \"local/tiny\"\ndim = 256\noffline = true\ndefault_k = 3\ndefault_max_distance = 0.35\nport = 9999\nhistory_keep = 7\n",
     )
     .expect("write config");
 
@@ -36,6 +50,7 @@ fn config_toml_overrides_only_the_keys_it_names() {
     assert_eq!(cfg.dim, 256);
     assert!(cfg.offline);
     assert_eq!(cfg.default_k, 3);
+    assert_eq!(cfg.default_max_distance, Some(0.35));
     assert_eq!(cfg.port, 9999);
     assert_eq!(cfg.history_keep, 7);
     assert_eq!(cfg.revision, "main");

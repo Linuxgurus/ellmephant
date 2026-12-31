@@ -349,7 +349,7 @@ plus a pattern keeps the semantic ranking and merely drops the rows the pattern 
 - **Params:** `query` (the semantic phrase), `pattern` (a literal/regex over the raw `key`/`title`/
   `body` — for a half-remembered string), `mode` (`literal`, the substring default, or `regex`;
   both case-insensitive), `k` (default `5`; caps the ranked case only), `max_distance` (optional,
-  falling back to `default_max_distance`, `0.52`; `null` disables), `semantic_only` (keep only rows
+  falling back to `default_max_distance`, `0.20`; `null` disables), `semantic_only` (keep only rows
   the semantic leg ranked, so an empty list means *no* instead of being refilled from the word index
   — it is still bounded by `max_distance`, so pass a wide ceiling, e.g. `1.2`, when testing whether
   a phrase reaches anything), `expand`, `fields` (the extra hit columns to return; default =
@@ -523,7 +523,7 @@ device     = "cpu"                        # cpu | metal
 instruction = "Given a question, retrieve relevant memories"
 dim        = 1024
 default_k  = 5
-default_max_distance = 0.6                # KNN cosine-distance ceiling; null = off
+default_max_distance = 0.20               # KNN cosine-distance ceiling; null = off
 port       = 8888                         # MCP HTTP port; `mcp --stdio` ignores it
 ```
 

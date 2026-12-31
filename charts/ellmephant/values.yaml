@@ -166,7 +166,7 @@ config:
     instruction = "Given a question, retrieve relevant memories"
     # Price an automatic rebuild (projection or embedder change) BEFORE it purges, against this
     # ceiling. A refusal keeps the old index and reports STALE (soma/ellmephant#76).
-    rebuild_max_documents = 3000
+    rebuild_max_documents = 10000
     rebuild_allow_over_budget = false
 
 # Never open a socket; a cold weights cache is then a hard error (SPEC §6.4).

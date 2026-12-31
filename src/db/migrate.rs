@@ -428,6 +428,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0085_undirected_links.sql"),
         "undirected judged memory_link (a_id < b_id, why, asserted_by, asserted_at); bodies untouched, legacy tokens stripped lazily (#523)",
     ),
+    (
+        86,
+        include_str!("../../migrations/0086_memory_chunk.sql"),
+        "memory_chunk map of per-chunk vector ids to memory ids (#535)",
+    ),
 ];
 
 pub const COMMONS_REPORT: &str = "migration.0065.commons_state";

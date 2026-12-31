@@ -445,6 +445,15 @@ impl Session {
         encode::settle_encoded(&self.conn, claim, vector)
     }
 
+    pub fn settle_encode_chunks(
+        &self,
+        claim: &encode::Claim,
+        chunks: &[String],
+        vectors: &[Vec<f32>],
+    ) -> Result<()> {
+        encode::settle_chunks(&self.conn, claim, chunks, vectors)
+    }
+
     pub fn refill(&self, skip: &std::collections::HashSet<String>) -> Result<usize> {
         let mut queued = 0;
         for (keyslug, content) in encode::missing(&self.conn)? {

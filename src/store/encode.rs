@@ -1,6 +1,6 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::embed::{Embedder, projection};
+use crate::embed::{Embedder, l2_normalize, projection};
 use crate::error::{Error, Result};
 use crate::index;
 use crate::store::links::Kind;
@@ -82,6 +82,9 @@ pub fn forget(conn: &Connection, keyslug: &str) -> Result<()> {
 pub struct Claim {
     keyslug: String,
     id: i64,
+    key: String,
+    title: String,
+    body: String,
     doc: String,
     claimed_content: String,
 }
@@ -93,6 +96,18 @@ impl Claim {
 
     pub fn keyslug(&self) -> &str {
         &self.keyslug
+    }
+
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn body(&self) -> &str {
+        &self.body
     }
 }
 
@@ -111,20 +126,25 @@ pub fn claim(conn: &Connection, keyslug: &str) -> Result<Option<Claim>> {
         forget(conn, keyslug)?;
         return Ok(None);
     };
-    let id: Option<i64> = match kind {
+    let row: Option<(i64, String, String)> = match kind {
         Kind::Memory => conn
-            .query_row("SELECT id FROM memory WHERE key = ?1", params![key], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT id, title, body FROM memory WHERE key = ?1",
+                params![key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
             .optional()?,
     };
-    let Some(id) = id else {
+    let Some((id, title, body)) = row else {
         forget(conn, keyslug)?;
         return Ok(None);
     };
     Ok(Some(Claim {
         keyslug: keyslug.to_string(),
         id,
+        key: key.to_string(),
+        title,
+        body,
         doc: claimed_content.clone(),
         claimed_content,
     }))
@@ -150,6 +170,23 @@ pub fn claim_batch(
 }
 
 pub fn settle_encoded(conn: &Connection, claim: &Claim, vector: &[f32]) -> Result<()> {
+    settle_chunks(
+        conn,
+        claim,
+        std::slice::from_ref(&claim.doc),
+        &[vector.to_vec()],
+    )
+}
+
+pub fn settle_chunks(
+    conn: &Connection,
+    claim: &Claim,
+    chunks: &[String],
+    vectors: &[Vec<f32>],
+) -> Result<()> {
+    if vectors.is_empty() || vectors.len() != chunks.len() {
+        return Err(Error::Config("chunk vectors must match chunks".into()));
+    }
     if index::vec::projection_stale(conn)? {
         return Err(Error::Config(
             "the vector index is STALE and its rebuild did not run or was refused — refusing to write \
@@ -158,7 +195,33 @@ pub fn settle_encoded(conn: &Connection, claim: &Claim, vector: &[f32]) -> Resul
                 .into(),
         ));
     }
-    index::vec::ensure(conn, vector.len())?;
+    let dim = vectors[0].len();
+    if vectors.iter().any(|v| v.len() != dim) {
+        return Err(Error::Config(
+            "chunk vectors have different dimensions".into(),
+        ));
+    }
+    index::vec::ensure(conn, dim)?;
+    let averaged = if vectors.len() == 1 {
+        vectors[0].clone()
+    } else {
+        let mut sum = vec![0.0f32; dim];
+        let mut total = 0.0f32;
+        for (chunk, vector) in chunks.iter().zip(vectors) {
+            let weight = chunk.chars().count().max(1) as f32;
+            for (acc, value) in sum.iter_mut().zip(vector) {
+                *acc += value * weight;
+            }
+            total += weight;
+        }
+        if total > 0.0 {
+            for value in &mut sum {
+                *value /= total;
+            }
+        }
+        l2_normalize(&mut sum);
+        sum
+    };
     let tx = conn.unchecked_transaction()?;
     let (kind, key) = Kind::from_keyslug(&claim.keyslug).ok_or_else(|| {
         Error::Config(format!(
@@ -166,7 +229,8 @@ pub fn settle_encoded(conn: &Connection, claim: &Claim, vector: &[f32]) -> Resul
             claim.keyslug
         ))
     })?;
-    index::vec::upsert(&tx, claim.id, kind.as_str(), key, vector)?;
+    index::vec::upsert(&tx, claim.id, kind.as_str(), key, &averaged)?;
+    index::vec::upsert_chunks(&tx, claim.id, kind.as_str(), key, vectors)?;
     settle(&tx, &claim.keyslug, &claim.claimed_content)?;
     tx.commit()?;
     Ok(())
@@ -176,8 +240,9 @@ pub fn encode_one(conn: &Connection, embedder: &dyn Embedder, keyslug: &str) -> 
     let Some(claimed) = claim(conn, keyslug)? else {
         return Ok(false);
     };
-    let vector = embedder.embed_one(claimed.doc())?;
-    settle_encoded(conn, &claimed, &vector)?;
+    let chunks = embedder.chunk_document(claimed.key(), claimed.title(), claimed.body())?;
+    let vectors = embedder.embed(&chunks)?;
+    settle_chunks(conn, &claimed, &chunks, &vectors)?;
     Ok(true)
 }
 
@@ -198,11 +263,32 @@ pub fn drain(conn: &Connection, embedder: &dyn Embedder, limit: usize) -> Result
             break;
         }
         done += claims.len();
-        let texts: Vec<String> = claims.iter().map(|c| c.doc().to_string()).collect();
+        let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(claims.len());
+        let mut texts: Vec<String> = Vec::new();
+        let mut chunk_error = false;
+        for claim in &claims {
+            match embedder.chunk_document(claim.key(), claim.title(), claim.body()) {
+                Ok(chunks) => {
+                    let start = texts.len();
+                    texts.extend(chunks);
+                    ranges.push((start, texts.len()));
+                }
+                Err(err) => {
+                    chunk_error = true;
+                    failed.insert(claim.keyslug().to_string());
+                    tracing::warn!(keyslug = %claim.keyslug(), error = %err, "encode: chunk failed, entry kept");
+                }
+            }
+        }
+        if chunk_error {
+            continue;
+        }
         match embedder.embed(&texts) {
-            Ok(vectors) if vectors.len() == claims.len() => {
-                for (claim, vector) in claims.iter().zip(vectors) {
-                    if let Err(err) = settle_encoded(conn, claim, &vector) {
+            Ok(vectors) if vectors.len() == texts.len() => {
+                for (claim, (start, end)) in claims.iter().zip(ranges) {
+                    let chunks = &texts[start..end];
+                    let chunk_vectors = &vectors[start..end];
+                    if let Err(err) = settle_chunks(conn, claim, chunks, chunk_vectors) {
                         failed.insert(claim.keyslug().to_string());
                         tracing::warn!(
                             keyslug = %claim.keyslug(),
@@ -213,10 +299,11 @@ pub fn drain(conn: &Connection, embedder: &dyn Embedder, limit: usize) -> Result
                 }
             }
             Ok(_) | Err(_) => {
-                for (claim, text) in claims.iter().zip(texts) {
-                    match embedder.embed_one(&text) {
-                        Ok(vector) => {
-                            if let Err(err) = settle_encoded(conn, claim, &vector) {
+                for (claim, (start, end)) in claims.iter().zip(ranges) {
+                    let chunks = &texts[start..end];
+                    match embedder.embed(chunks) {
+                        Ok(chunk_vectors) => {
+                            if let Err(err) = settle_chunks(conn, claim, chunks, &chunk_vectors) {
                                 failed.insert(claim.keyslug().to_string());
                                 tracing::warn!(
                                     keyslug = %claim.keyslug(),

@@ -221,45 +221,110 @@ fn pass(
     };
     if !claims.is_empty() {
         let started = std::time::Instant::now();
-        let docs: Vec<String> = claims.iter().map(|c| c.doc().to_string()).collect();
-        let mut embedded: Vec<Option<Vec<f32>>> = Vec::with_capacity(claims.len());
-        match encoder.with(|e| e.embed(&docs)) {
-            Ok(vectors) if vectors.len() == docs.len() => {
-                embedded.extend(vectors.into_iter().map(Some));
+        let mut chunks_per_claim: Vec<Option<Vec<String>>> = Vec::with_capacity(claims.len());
+        for claim in &claims {
+            match encoder.with(|e| e.chunk_document(claim.key(), claim.title(), claim.body())) {
+                Ok(chunks) => chunks_per_claim.push(Some(chunks)),
+                Err(err) => {
+                    skipped.insert(claim.keyslug().to_string(), std::time::Instant::now());
+                    tracing::warn!(
+                        keyslug = %claim.keyslug(),
+                        error = %err,
+                        skip_secs = SKIP_SECS,
+                        "encode worker: chunk failed — entry dropped, retried after the skip window"
+                    );
+                    chunks_per_claim.push(None);
+                }
             }
-            _ => {
-                for (claim, doc) in claims.iter().zip(&docs) {
-                    match encoder.with(|e| e.embed_one(doc)) {
-                        Ok(vector) => embedded.push(Some(vector)),
-                        Err(err) => {
-                            skipped.insert(claim.keyslug().to_string(), std::time::Instant::now());
-                            tracing::warn!(
-                                keyslug = %claim.keyslug(),
-                                error = %err,
-                                skip_secs = SKIP_SECS,
-                                "encode worker: embed failed — entry dropped, retried after the skip window"
-                            );
+        }
+        let mut ranges: Vec<Option<(usize, usize)>> = Vec::with_capacity(claims.len());
+        let mut docs: Vec<String> = Vec::new();
+        for chunk_set in &chunks_per_claim {
+            match chunk_set {
+                Some(chunks) => {
+                    let start = docs.len();
+                    docs.extend(chunks.iter().cloned());
+                    ranges.push(Some((start, docs.len())));
+                }
+                None => ranges.push(None),
+            }
+        }
+        let mut embedded: Vec<Option<Vec<Vec<f32>>>> = Vec::with_capacity(claims.len());
+        let all_ok = ranges
+            .iter()
+            .zip(&chunks_per_claim)
+            .all(|(r, c)| r.is_some() && c.is_some());
+        if all_ok {
+            match encoder.with(|e| e.embed(&docs)) {
+                Ok(vectors) if vectors.len() == docs.len() => {
+                    for (start, end) in ranges.iter().flatten() {
+                        embedded.push(Some(vectors[*start..*end].to_vec()));
+                    }
+                }
+                _ => {
+                    for (claim, chunks) in claims.iter().zip(&chunks_per_claim) {
+                        let Some(chunks) = chunks else {
                             embedded.push(None);
+                            continue;
+                        };
+                        match encoder.with(|e| e.embed(chunks)) {
+                            Ok(vectors) => embedded.push(Some(vectors)),
+                            Err(err) => {
+                                skipped
+                                    .insert(claim.keyslug().to_string(), std::time::Instant::now());
+                                tracing::warn!(
+                                    keyslug = %claim.keyslug(),
+                                    error = %err,
+                                    skip_secs = SKIP_SECS,
+                                    "encode worker: embed failed — entry dropped, retried after the skip window"
+                                );
+                                embedded.push(None);
+                            }
                         }
                     }
                 }
             }
+        } else {
+            for (claim, chunks) in claims.iter().zip(&chunks_per_claim) {
+                let Some(chunks) = chunks else {
+                    embedded.push(None);
+                    continue;
+                };
+                match encoder.with(|e| e.embed(chunks)) {
+                    Ok(vectors) => embedded.push(Some(vectors)),
+                    Err(err) => {
+                        skipped.insert(claim.keyslug().to_string(), std::time::Instant::now());
+                        tracing::warn!(
+                            keyslug = %claim.keyslug(),
+                            error = %err,
+                            skip_secs = SKIP_SECS,
+                            "encode worker: embed failed — entry dropped, retried after the skip window"
+                        );
+                        embedded.push(None);
+                    }
+                }
+            }
         }
-        let ready: Vec<(&crate::store::encode::Claim, Vec<f32>)> = claims
+        type ReadyClaim<'a> = (&'a crate::store::encode::Claim, Vec<String>, Vec<Vec<f32>>);
+        let ready: Vec<ReadyClaim<'_>> = claims
             .iter()
+            .zip(chunks_per_claim)
             .zip(embedded)
-            .filter_map(|(claim, vector)| vector.map(|vector| (claim, vector)))
+            .filter_map(|((claim, chunks), vectors)| match (chunks, vectors) {
+                (Some(chunks), Some(vectors)) => Some((claim, chunks, vectors)),
+                _ => None,
+            })
             .collect();
         if !ready.is_empty() {
             let counts = {
                 let _held = watch.held("memory_encode_write");
                 let session = lock(session)?;
-                for (claim, vector) in &ready {
-                    session.settle_encode(claim, vector)?;
+                for (claim, chunks, vectors) in &ready {
+                    session.settle_encode_chunks(claim, chunks, vectors)?;
                 }
                 session.encode_counts()?
             };
-            for (claim, _) in &ready {
+            for (claim, _, _) in &ready {
                 skipped.remove(claim.keyslug());
                 tracing::info!(
                     keyslug = %claim.keyslug(),

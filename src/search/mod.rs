@@ -987,6 +987,20 @@ fn semantic_ids(
     text: &str,
 ) -> Result<Vec<(i64, f32)>> {
     let query_vector = embedder.embed_query(text)?;
+    let chunks = index::vec::chunk_count(conn)?;
+    if chunks > 0 {
+        let pool = if q.semantic_only {
+            q.k.max(1)
+        } else {
+            fusion_pool(q.k)
+        };
+        let want = (pool.saturating_mul(8)).max(500).min(chunks as usize);
+        let hint = index::vec::Knn {
+            k: want,
+            max_distance: q.max_distance,
+        };
+        return index::vec::knn_chunks(conn, &query_vector, &hint, Some("memory"));
+    }
     let indexed = index::vec::count(conn)?;
     if indexed == 0 {
         let rows: i64 = conn.query_row("SELECT count(*) FROM memory", [], |r| r.get(0))?;

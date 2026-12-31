@@ -137,6 +137,24 @@ fn the_body_is_fetched_on_demand_never_copied_into_an_envelope() -> Result<()> {
 }
 
 #[test]
+fn a_letter_to_your_own_box_is_refused_and_never_stored() -> Result<()> {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths)?;
+    let stet = ellmephant::names::Pen::new("stet").unwrap();
+    let err = mail::send(&conn, &stet, &stet, &stet, "s", "b", "text").unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("a letter to your own box is never delivery"),
+        "{err}"
+    );
+    let count: i64 = conn.query_row("SELECT count(*) FROM mail", [], |r| r.get(0))?;
+    assert_eq!(count, 0, "the refused letter left no row");
+    let twine = ellmephant::names::Pen::new("twine").unwrap();
+    mail::send(&conn, &stet, &stet, &twine, "s", "b", "text")?;
+    Ok(())
+}
+
+#[test]
 fn a_letter_is_refused_when_it_is_not_a_letter() -> Result<()> {
     let (_dir, paths) = temp_store();
     let conn = db::open(&paths)?;

@@ -1055,7 +1055,22 @@ async fn semantic_search_searches_memories_without_a_kind_parameter() {
 #[tokio::test]
 async fn mail_index_search_next_and_get_are_one_queue_and_one_view() {
     let dir = tempfile::tempdir().unwrap();
-    let server = MemoryServer::new(session(dir.path())).with_identity("tester");
+    let store = session(dir.path());
+    let mailer = ellmephant::names::Pen::new("mailer").unwrap();
+    let tester = ellmephant::names::Pen::new("tester").unwrap();
+    for n in 0..2 {
+        store
+            .mail_send(
+                &mailer,
+                &mailer,
+                &tester,
+                &format!("letter {n}"),
+                "body",
+                "text",
+            )
+            .expect("seed letter");
+    }
+    let server = MemoryServer::new(store).with_identity("tester");
 
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);
     let handle = tokio::spawn(async move {
@@ -1068,21 +1083,6 @@ async fn mail_index_search_next_and_get_are_one_queue_and_one_view() {
             .expect("wait");
     });
     let client = ().serve(client_io).await.expect("client handshake");
-
-    for n in 0..2 {
-        let sent = call(
-            &client,
-            "mail_send",
-            serde_json::json!({
-                "sender": "tester",
-                "recipient": "tester",
-                "subject": format!("letter {n}"),
-                "body": "body",
-            }),
-        )
-        .await;
-        assert!(!sent.is_error.unwrap_or(false), "{}", text(&sent));
-    }
 
     let index = call(&client, "mail_index", serde_json::json!({ "count": 10 })).await;
     assert!(!index.is_error.unwrap_or(false), "{}", text(&index));

@@ -734,6 +734,80 @@ async fn memory_search_honours_k() {
 }
 
 #[tokio::test]
+async fn memory_search_honours_the_default_max_distance() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = MemoryServer::new(session(dir.path())).with_identity("tester");
+    let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+    let handle = tokio::spawn(async move {
+        server
+            .serve(server_io)
+            .await
+            .expect("serve")
+            .waiting()
+            .await
+            .expect("wait");
+    });
+    let client = ().serve(client_io).await.expect("client handshake");
+
+    for (key, body) in [
+        ("alpha-note", "alpha beta gamma"),
+        ("other-note", "epsilon zeta eta"),
+    ] {
+        let added = call(
+            &client,
+            "memory_upsert",
+            serde_json::json!({ "key": key, "title": key, "body": body }),
+        )
+        .await;
+        assert!(!added.is_error.unwrap_or(false), "{}", text(&added));
+    }
+    settle(dir.path());
+
+    let default_page = call(
+        &client,
+        "memory_search",
+        serde_json::json!({ "query": "alpha beta gamma" }),
+    )
+    .await;
+    let default_page: serde_json::Value =
+        serde_json::from_str(&text(&default_page)).expect("search json");
+    assert_eq!(
+        default_page["search"]["max_distance"],
+        serde_json::json!(0.20)
+    );
+    let keys: Vec<&str> = default_page["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row[0].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        keys,
+        ["alpha-note"],
+        "unrelated row is past the default ceiling"
+    );
+
+    let wide = call(
+        &client,
+        "memory_search",
+        serde_json::json!({ "query": "alpha beta gamma", "max_distance": 1.2 }),
+    )
+    .await;
+    let wide: serde_json::Value = serde_json::from_str(&text(&wide)).expect("search json");
+    assert_eq!(wide["search"]["max_distance"], serde_json::json!(1.2));
+    let keys: Vec<&str> = wide["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row[0].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["alpha-note", "other-note"]);
+
+    client.cancel().await.expect("cancel");
+    handle.await.expect("join");
+}
+
+#[tokio::test]
 async fn upsert_patches_one_field_over_the_transport() {
     let dir = tempfile::tempdir().unwrap();
     let server = MemoryServer::new(session(dir.path())).with_identity("tester");

@@ -162,7 +162,7 @@ config:
     precision = "bf16"
     device = "cpu"
     default_k = 5
-    default_max_distance = 0.52
+    default_max_distance = 0.20
     instruction = "Given a question, retrieve relevant memories"
     # Price an automatic rebuild (projection or embedder change) BEFORE it purges, against this
     # ceiling. A refusal keeps the old index and reports STALE (soma/ellmephant#76).

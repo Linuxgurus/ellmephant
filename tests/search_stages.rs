@@ -184,8 +184,8 @@ fn the_fixture_matrix_keeps_its_structural_contract() {
         &q(Some("alpha shared marker"), None, false),
         &[
             ("both-row", "both"),
-            ("semantic-row", "semantic"),
             ("lexical-row", "lexical"),
+            ("semantic-row", "semantic"),
         ],
         Some(&["both-row", "semantic-row"]),
         Some(&["both-row", "lexical-row"]),

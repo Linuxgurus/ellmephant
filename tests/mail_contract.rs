@@ -154,14 +154,14 @@ async fn mcp_call(
 
 async fn seed_letter(app: &axum::Router, secret: &str) -> i64 {
     let body = serde_json::json!({
-        "sender": OTHER, "recipient": OTHER, "subject": "s", "body": "private words",
+        "sender": PEN, "recipient": OTHER, "subject": "s", "body": "private words",
     })
     .to_string();
     let (status, out) = request(
         app,
         Method::POST,
         "/mail?format=json",
-        Some((OTHER, secret)),
+        Some((PEN, secret)),
         Some("application/json"),
         &body,
     )
@@ -174,9 +174,9 @@ async fn seed_letter(app: &axum::Router, secret: &str) -> i64 {
 #[tokio::test]
 async fn another_pens_letter_is_not_found_by_seq_on_either_door() {
     let dir = tempfile::tempdir().unwrap();
-    let (secret, other_secret) = provision(dir.path());
+    let (secret, _other_secret) = provision(dir.path());
     let (app, mcp) = doors(dir.path());
-    let seq = seed_letter(&app, &other_secret).await;
+    let seq = seed_letter(&app, &secret).await;
 
     let (status, body) = request(
         &app,
@@ -407,9 +407,9 @@ async fn a_garbage_deadline_is_refused_on_both_doors() {
 #[tokio::test]
 async fn an_unproven_reader_is_refused_on_both_doors() {
     let dir = tempfile::tempdir().unwrap();
-    let (_secret, other_secret) = provision(dir.path());
+    let (secret, _other_secret) = provision(dir.path());
     let (app, mcp) = doors(dir.path());
-    seed_letter(&app, &other_secret).await;
+    seed_letter(&app, &secret).await;
 
     let (status, body) = request(&app, Method::GET, "/mail", None, None, "").await;
     assert!(
@@ -433,7 +433,7 @@ async fn an_unproven_http_caller_cannot_send_as_any_pen() {
     let (app, mcp) = doors(dir.path());
 
     let spoof = serde_json::json!({
-        "sender": PEN, "recipient": OTHER, "subject": "spoof", "body": "as someone else",
+        "sender": PEN, "recipient": PEN, "subject": "spoof", "body": "as someone else",
     })
     .to_string();
 
@@ -473,7 +473,7 @@ async fn an_unproven_http_caller_cannot_send_as_any_pen() {
         Some(OTHER),
         "mail_send",
         serde_json::json!({
-            "sender": PEN, "recipient": OTHER, "subject": "spoof", "body": "as someone else",
+            "sender": PEN, "recipient": PEN, "subject": "spoof", "body": "as someone else",
         }),
     )
     .await
@@ -482,6 +482,87 @@ async fn an_unproven_http_caller_cannot_send_as_any_pen() {
         mcp_err.contains("may not send as"),
         "MCP refused with a different sentence: {mcp_err}"
     );
+}
+
+#[tokio::test]
+async fn a_letter_to_your_own_box_is_refused_on_both_doors_and_never_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    let (secret, _other_secret) = provision(dir.path());
+    let (app, mcp) = doors(dir.path());
+
+    let self_mail = serde_json::json!({
+        "sender": PEN, "recipient": PEN, "subject": "self", "body": "to my own box",
+    })
+    .to_string();
+    let (status, http_body) = request(
+        &app,
+        Method::POST,
+        "/mail",
+        Some((PEN, &secret)),
+        Some("application/json"),
+        &self_mail,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "HTTP accepted self-mail: {http_body}"
+    );
+    assert!(
+        http_body.contains("a letter to your own box is never delivery"),
+        "{http_body}"
+    );
+
+    let mcp_body = mcp_call(
+        mcp.clone(),
+        Some(PEN),
+        "mail_send",
+        serde_json::json!({
+            "sender": PEN, "recipient": PEN, "subject": "self", "body": "to my own box",
+        }),
+    )
+    .await
+    .expect_err("MCP accepted self-mail");
+    assert_eq!(
+        http_body.trim(),
+        mcp_body.trim(),
+        "both doors give the same refusal"
+    );
+
+    let conn = ellmephant::db::open(&Paths::from_root(dir.path())).expect("open");
+    let count: i64 = conn
+        .query_row("SELECT count(*) FROM mail", [], |r| r.get(0))
+        .expect("count");
+    assert_eq!(count, 0, "the refused letter left no mail row");
+
+    let to_other = serde_json::json!({
+        "sender": PEN, "recipient": OTHER, "subject": "hello", "body": "not to myself",
+    });
+    let (status, out) = request(
+        &app,
+        Method::POST,
+        "/mail?format=json",
+        Some((PEN, &secret)),
+        Some("application/json"),
+        &to_other.to_string(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a letter to another pen still writes: {out}"
+    );
+    let sent = mcp_call(
+        mcp,
+        Some(PEN),
+        "mail_send",
+        serde_json::json!({
+            "sender": PEN, "recipient": OTHER, "subject": "hello", "body": "not to myself",
+        }),
+    )
+    .await
+    .expect("MCP still writes a letter to another pen");
+    assert!(sent.contains("\"seq\""), "{sent}");
 }
 
 #[tokio::test]
@@ -540,7 +621,7 @@ async fn http_mail_send_stamps_the_proven_pen_and_a_granted_surrogate_says_who_t
         .to_string();
 
     let delegated = serde_json::json!({
-        "sender": PEN, "recipient": OTHER, "subject": "delegated", "body": "typed by other",
+        "sender": PEN, "recipient": PEN, "subject": "delegated", "body": "typed by other",
     })
     .to_string();
     let (status, out) = request(

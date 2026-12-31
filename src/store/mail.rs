@@ -44,6 +44,11 @@ pub fn send(
 ) -> Result<Envelope> {
     let sender = sender.clone();
     let recipient = Pen::new(&recipient.to_ascii_lowercase())?;
+    if recipient.is(proven.as_str()) {
+        return Err(Error::Invalid(
+            "mail_send: a letter to your own box is never delivery".into(),
+        ));
+    }
     let encoding = encoding.trim();
     let encoding = if encoding.is_empty() {
         "text"

@@ -361,9 +361,24 @@ fn rank(filtered: &Filtered, q: &Query) -> Vec<Candidate> {
             .map(|(c, _)| c)
             .collect();
             let mut seen: HashSet<i64> = out.iter().map(|c| c.id).collect();
-            for c in semantic.iter().skip(n).chain(lexical.iter().skip(n)) {
-                if seen.insert(c.id) {
-                    out.push(*c);
+            let mut semantic_rest = semantic.iter().skip(n);
+            let mut lexical_rest = lexical.iter().skip(n);
+            loop {
+                let mut progressed = false;
+                if let Some(c) = lexical_rest.next() {
+                    progressed = true;
+                    if seen.insert(c.id) {
+                        out.push(*c);
+                    }
+                }
+                if let Some(c) = semantic_rest.next() {
+                    progressed = true;
+                    if seen.insert(c.id) {
+                        out.push(*c);
+                    }
+                }
+                if !progressed {
+                    break;
                 }
             }
             out
@@ -1105,8 +1120,8 @@ mod pool_tests {
     }
 
     #[test]
-    fn rank_fuses_only_the_capped_pools_and_appends_the_remainder() {
-        let total = 35i64;
+    fn rank_fuses_only_the_capped_pools_and_interleaves_the_remainder() {
+        let total = 60i64;
         let mut map = HashMap::new();
         for id in 0..total {
             map.insert(
@@ -1131,8 +1146,11 @@ mod pool_tests {
         };
         let out = rank(&filtered, &q);
         assert_eq!(
-            out.iter().take(10).map(|c| c.id).collect::<Vec<_>>(),
-            vec![0, 25, 1, 26, 2, 27, 3, 28, 4, 29]
+            out.iter().take(24).map(|c| c.id).collect::<Vec<_>>(),
+            vec![
+                0, 25, 1, 26, 2, 27, 3, 28, 4, 29, 5, 30, 6, 31, 7, 32, 8, 33, 9, 34, 35, 10, 36,
+                11
+            ]
         );
         assert_eq!(out.len() as i64, total);
     }

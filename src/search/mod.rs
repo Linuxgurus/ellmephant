@@ -333,11 +333,49 @@ fn ordered_candidates(map: &HashMap<i64, Candidate>, order: &[i64]) -> Vec<Candi
 
 const FUSION_POOL_MIN: usize = 10;
 const FUSION_POOL_MAX: usize = 20;
+const LEXICAL_KNEE_MIN_KEEP: usize = 3;
+const LEXICAL_KNEE_INSPECT: usize = 20;
+const RRF_LEXICAL_WEIGHT: f32 = 1.0;
 
 fn fusion_pool(k: usize) -> usize {
     k.max(1)
         .saturating_mul(2)
         .clamp(FUSION_POOL_MIN, FUSION_POOL_MAX)
+}
+
+fn lexical_keep(lexical: &[Candidate], cap: usize) -> usize {
+    if lexical.is_empty() {
+        return 0;
+    }
+    let inspect = lexical.len().min(LEXICAL_KNEE_INSPECT);
+    if inspect < LEXICAL_KNEE_MIN_KEEP {
+        return inspect;
+    }
+    let strengths: Option<Vec<f32>> = lexical[..inspect]
+        .iter()
+        .map(|c| c.lexical.map(|b| -b).filter(|s| *s > 0.0))
+        .collect();
+    let Some(strengths) = strengths else {
+        return cap.min(lexical.len());
+    };
+    let mut best_idx = 0usize;
+    let mut best_ratio = 0.0f32;
+    for i in 0..inspect - 1 {
+        let next = strengths[i + 1];
+        let ratio = if next > 0.0 {
+            strengths[i] / next
+        } else {
+            f32::INFINITY
+        };
+        if ratio > best_ratio {
+            best_ratio = ratio;
+            best_idx = i;
+        }
+    }
+    (best_idx + 1)
+        .max(LEXICAL_KNEE_MIN_KEEP)
+        .min(cap)
+        .min(inspect)
 }
 
 fn rank(filtered: &Filtered, q: &Query) -> Vec<Candidate> {
@@ -353,16 +391,18 @@ fn rank(filtered: &Filtered, q: &Query) -> Vec<Candidate> {
             let semantic = ordered_candidates(&filtered.map, semantic_ids);
             let lexical = ordered_candidates(&filtered.map, lexical_ids);
             let n = fusion_pool(q.k);
+            let lexical_n = lexical_keep(&lexical, n);
             let mut out: Vec<Candidate> = fuse(
                 &semantic[..semantic.len().min(n)],
-                &lexical[..lexical.len().min(n)],
+                &lexical[..lexical.len().min(lexical_n)],
+                RRF_LEXICAL_WEIGHT,
             )
             .into_iter()
             .map(|(c, _)| c)
             .collect();
             let mut seen: HashSet<i64> = out.iter().map(|c| c.id).collect();
             let mut semantic_rest = semantic.iter().skip(n);
-            let mut lexical_rest = lexical.iter().skip(n);
+            let mut lexical_rest = lexical.iter().skip(lexical_n);
             loop {
                 let mut progressed = false;
                 if let Some(c) = lexical_rest.next() {
@@ -814,14 +854,14 @@ impl RrfRow for Candidate {
     }
 }
 
-fn fuse<T: RrfRow>(vector: &[T], lexical: &[T]) -> Vec<T::Fused> {
+fn fuse<T: RrfRow>(vector: &[T], lexical: &[T], lexical_weight: f32) -> Vec<T::Fused> {
     const K: f32 = 60.0;
     let mut score: HashMap<i64, (T, f32, Option<f32>)> = HashMap::new();
     for (rank, row) in vector.iter().enumerate() {
         score.insert(row.id(), (*row, 1.0 / (K + rank as f32), row.distance()));
     }
     for (rank, row) in lexical.iter().enumerate() {
-        let add = 1.0 / (K + rank as f32);
+        let add = lexical_weight / (K + rank as f32);
         score
             .entry(row.id())
             .and_modify(|(_, s, _)| *s += add)
@@ -1077,7 +1117,7 @@ mod fusion_tests {
     fn rrf_rewards_a_row_both_legs_found() {
         let vector: Vec<Candidate> = vec![(1, Some(0.10)), (2, Some(0.20))];
         let lexical: Vec<Candidate> = vec![(2, None), (3, None)];
-        let out = fuse(&vector, &lexical);
+        let out = fuse(&vector, &lexical, 1.0);
         assert_eq!(out[0].0, 2, "the row both legs found wins: {out:?}");
         let a = out.iter().find(|(id, _)| *id == 1).expect("A present");
         assert_eq!(a.1, Some(0.10), "the vector distance is preserved");
@@ -1089,15 +1129,26 @@ mod fusion_tests {
     fn rrf_keeps_a_row_only_one_leg_found() {
         let vector: Vec<Candidate> = vec![(1, Some(0.1))];
         let lexical: Vec<Candidate> = vec![(2, None)];
-        let out = fuse(&vector, &lexical);
+        let out = fuse(&vector, &lexical, 1.0);
         let ids: Vec<i64> = out.iter().map(|(id, _)| *id).collect();
         assert!(ids.contains(&1) && ids.contains(&2), "{ids:?}");
     }
 
     #[test]
+    fn lexical_weight_can_move_the_fused_order() {
+        let vector: Vec<Candidate> = vec![(1, Some(0.1)), (2, Some(0.2))];
+        let lexical: Vec<Candidate> = vec![(3, None), (4, None)];
+        let equal = fuse(&vector, &lexical, 1.0);
+        let weighted = fuse(&vector, &lexical, 2.0);
+        let order = |out: &[(i64, Option<f32>)]| out.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        assert_eq!(order(&equal), vec![1, 3, 2, 4]);
+        assert_eq!(order(&weighted), vec![3, 4, 1, 2]);
+    }
+
+    #[test]
     fn fuse_keeps_the_whole_union_and_leaves_the_cut_to_run() {
         let vector: Vec<Candidate> = (0..20).map(|i| (i, Some(i as f32))).collect();
-        let out = fuse(&vector, &[]);
+        let out = fuse(&vector, &[], 1.0);
         assert_eq!(
             out.len(),
             20,
@@ -1153,5 +1204,60 @@ mod pool_tests {
             ]
         );
         assert_eq!(out.len() as i64, total);
+    }
+
+    fn lexical_candidate(id: i64, strength: f32) -> Candidate {
+        Candidate {
+            id,
+            semantic: None,
+            lexical: Some(-strength),
+            score: Some(-strength as f64),
+        }
+    }
+
+    #[test]
+    fn lexical_keep_cuts_after_the_largest_drop() {
+        let scores = [28.86, 18.17, 17.52, 16.60, 12.0, 11.0, 10.0];
+        let rows: Vec<Candidate> = scores
+            .iter()
+            .enumerate()
+            .map(|(i, s)| lexical_candidate(i as i64, *s))
+            .collect();
+        assert_eq!(lexical_keep(&rows, 20), 3);
+        let slow = [20.85, 17.68, 13.85, 13.24, 11.97, 11.62, 11.0, 10.5];
+        let rows: Vec<Candidate> = slow
+            .iter()
+            .enumerate()
+            .map(|(i, s)| lexical_candidate(i as i64, *s))
+            .collect();
+        assert_eq!(lexical_keep(&rows, 20), 3);
+        let gap_late = [21.0, 20.5, 20.0, 19.5, 18.0, 10.0, 9.5, 9.0];
+        let rows: Vec<Candidate> = gap_late
+            .iter()
+            .enumerate()
+            .map(|(i, s)| lexical_candidate(i as i64, *s))
+            .collect();
+        assert_eq!(lexical_keep(&rows, 20), 5);
+        assert_eq!(lexical_keep(&rows, 4), 4);
+    }
+
+    #[test]
+    fn lexical_keep_respects_minimum_cap_and_short_lists() {
+        let short: Vec<Candidate> = (0..2)
+            .map(|i| lexical_candidate(i, 10.0 - i as f32))
+            .collect();
+        assert_eq!(lexical_keep(&short, 10), 2);
+        let flat: Vec<Candidate> = (0..8).map(|i| lexical_candidate(i, 10.0)).collect();
+        assert_eq!(lexical_keep(&flat, 20), 3);
+        let missing: Vec<Candidate> = (0..8)
+            .map(|i| Candidate {
+                id: i,
+                semantic: Some(0.1),
+                lexical: None,
+                score: None,
+            })
+            .collect();
+        assert_eq!(lexical_keep(&missing, 10), 8);
+        assert_eq!(lexical_keep(&missing, 4), 4);
     }
 }

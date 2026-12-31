@@ -335,7 +335,7 @@ const FUSION_POOL_MIN: usize = 10;
 const FUSION_POOL_MAX: usize = 20;
 const LEXICAL_KNEE_MIN_KEEP: usize = 3;
 const LEXICAL_KNEE_INSPECT: usize = 20;
-const RRF_LEXICAL_WEIGHT: f32 = 1.0;
+const RRF_LEXICAL_WEIGHT: f32 = 2.0;
 
 fn fusion_pool(k: usize) -> usize {
     k.max(1)
@@ -1199,7 +1199,7 @@ mod pool_tests {
         assert_eq!(
             out.iter().take(24).map(|c| c.id).collect::<Vec<_>>(),
             vec![
-                0, 25, 1, 26, 2, 27, 3, 28, 4, 29, 5, 30, 6, 31, 7, 32, 8, 33, 9, 34, 35, 10, 36,
+                25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 35, 10, 36,
                 11
             ]
         );

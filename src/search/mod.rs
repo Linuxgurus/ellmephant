@@ -331,6 +331,15 @@ fn ordered_candidates(map: &HashMap<i64, Candidate>, order: &[i64]) -> Vec<Candi
     order.iter().filter_map(|id| map.get(id).copied()).collect()
 }
 
+const FUSION_POOL_MIN: usize = 10;
+const FUSION_POOL_MAX: usize = 20;
+
+fn fusion_pool(k: usize) -> usize {
+    k.max(1)
+        .saturating_mul(2)
+        .clamp(FUSION_POOL_MIN, FUSION_POOL_MAX)
+}
+
 fn rank(filtered: &Filtered, q: &Query) -> Vec<Candidate> {
     if q.semantic_only {
         return filtered
@@ -340,13 +349,39 @@ fn rank(filtered: &Filtered, q: &Query) -> Vec<Candidate> {
             .unwrap_or_default();
     }
     match (&filtered.semantic, &filtered.lexical, &filtered.listing) {
-        (Some(_), Some(_), _) => {
-            let semantic = ordered_candidates(&filtered.map, filtered.semantic.as_deref().unwrap());
-            let lexical = ordered_candidates(&filtered.map, filtered.lexical.as_deref().unwrap());
-            fuse(&semantic, &lexical)
-                .into_iter()
-                .map(|(c, _)| c)
-                .collect()
+        (Some(semantic_ids), Some(lexical_ids), _) => {
+            let semantic = ordered_candidates(&filtered.map, semantic_ids);
+            let lexical = ordered_candidates(&filtered.map, lexical_ids);
+            let n = fusion_pool(q.k);
+            let mut out: Vec<Candidate> = fuse(
+                &semantic[..semantic.len().min(n)],
+                &lexical[..lexical.len().min(n)],
+            )
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+            let mut seen: HashSet<i64> = out.iter().map(|c| c.id).collect();
+            let mut semantic_rest = semantic.iter().skip(n);
+            let mut lexical_rest = lexical.iter().skip(n);
+            loop {
+                let mut progressed = false;
+                if let Some(c) = lexical_rest.next() {
+                    progressed = true;
+                    if seen.insert(c.id) {
+                        out.push(*c);
+                    }
+                }
+                if let Some(c) = semantic_rest.next() {
+                    progressed = true;
+                    if seen.insert(c.id) {
+                        out.push(*c);
+                    }
+                }
+                if !progressed {
+                    break;
+                }
+            }
+            out
         }
         (Some(_), None, _) => ordered_candidates(
             &filtered.map,
@@ -1068,5 +1103,55 @@ mod fusion_tests {
             20,
             "fuse returns the whole union; the cut to k belongs to run()"
         );
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::*;
+
+    #[test]
+    fn fusion_pool_scales_with_k_and_caps_at_twenty() {
+        assert_eq!(fusion_pool(1), 10);
+        assert_eq!(fusion_pool(5), 10);
+        assert_eq!(fusion_pool(8), 16);
+        assert_eq!(fusion_pool(10), 20);
+        assert_eq!(fusion_pool(100), 20);
+    }
+
+    #[test]
+    fn rank_fuses_only_the_capped_pools_and_interleaves_the_remainder() {
+        let total = 60i64;
+        let mut map = HashMap::new();
+        for id in 0..total {
+            map.insert(
+                id,
+                Candidate {
+                    id,
+                    semantic: Some(0.1),
+                    lexical: None,
+                    score: None,
+                },
+            );
+        }
+        let filtered = Filtered {
+            map,
+            semantic: Some((0..total).collect()),
+            lexical: Some((25..total).collect()),
+            listing: None,
+        };
+        let q = Query {
+            k: 5,
+            ..Query::default()
+        };
+        let out = rank(&filtered, &q);
+        assert_eq!(
+            out.iter().take(24).map(|c| c.id).collect::<Vec<_>>(),
+            vec![
+                0, 25, 1, 26, 2, 27, 3, 28, 4, 29, 5, 30, 6, 31, 7, 32, 8, 33, 9, 34, 35, 10, 36,
+                11
+            ]
+        );
+        assert_eq!(out.len() as i64, total);
     }
 }

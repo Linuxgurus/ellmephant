@@ -35,6 +35,7 @@ wrappers over the same `Session`. This adds a door; it does not move one.
 | route | semantics | state |
 | --- | --- | --- |
 | `GET /health` | read-only readiness + the writer witness | **implemented** |
+| `GET /metrics` | Prometheus text exposition of the same probe (build info, readiness, store counts, encode queues, snapshot age) | **implemented** |
 | `GET /bootstrap` | the boot payload in one read | **implemented** |
 | `GET /stats`, `GET /dupes` | the read surfaces | **implemented** |
 | `GET /memory/{key}` | one memory, body included, plus its undirected `links` | **implemented** |

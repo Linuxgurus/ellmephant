@@ -223,6 +223,131 @@ impl HealthReport {
         out
     }
 
+    fn to_prometheus(&self) -> String {
+        let mut out = String::new();
+        out.push_str(
+            "# HELP ellmephant_build_info Build information.\n# TYPE ellmephant_build_info gauge\n",
+        );
+        out.push_str(&format!(
+            "ellmephant_build_info{{version=\"{}\"}} 1\n",
+            prom_escape(self.version)
+        ));
+        push_gauge(
+            &mut out,
+            "ellmephant_ready",
+            "1 when the store is ready to serve, else 0.",
+            if self.ready { 1 } else { 0 },
+        );
+        push_gauge(
+            &mut out,
+            "ellmephant_uptime_seconds",
+            "Process uptime in seconds.",
+            self.uptime_s,
+        );
+        push_gauge(
+            &mut out,
+            "ellmephant_schema_version",
+            "Store schema version.",
+            self.schema,
+        );
+        push_gauge(
+            &mut out,
+            "ellmephant_schema_latest",
+            "Latest schema version this binary knows.",
+            self.latest,
+        );
+        push_gauge(
+            &mut out,
+            "ellmephant_memories",
+            "Number of stored memories.",
+            self.memories,
+        );
+        push_gauge(
+            &mut out,
+            "ellmephant_vectors",
+            "Number of stored embedding vectors.",
+            self.vectors,
+        );
+        out.push_str("# HELP ellmephant_projection_info Projection verdict (one series is 1).\n# TYPE ellmephant_projection_info gauge\n");
+        out.push_str(&format!(
+            "ellmephant_projection_info{{verdict=\"{}\"}} 1\n",
+            prom_escape(&self.projection)
+        ));
+        push_gauge(
+            &mut out,
+            "ellmephant_links",
+            "Number of memory links.",
+            self.links,
+        );
+        push_gauge(
+            &mut out,
+            "ellmephant_tags",
+            "Number of distinct tags.",
+            self.tags,
+        );
+        push_gauge(
+            &mut out,
+            "ellmephant_versions",
+            "Number of retained memory versions.",
+            self.versions,
+        );
+        push_gauge(
+            &mut out,
+            "ellmephant_version_bytes",
+            "Bytes used by retained memory versions.",
+            self.version_bytes,
+        );
+        push_gauge(
+            &mut out,
+            "ellmephant_writer_busy",
+            "1 when the writer lock is held, else 0.",
+            if self.writer == "free" { 0 } else { 1 },
+        );
+        push_gauge(
+            &mut out,
+            "ellmephant_encode_pending",
+            "Documents waiting for a vector.",
+            self.encode_pending,
+        );
+        push_gauge(
+            &mut out,
+            "ellmephant_encode_failed",
+            "Documents the encoder gave up on.",
+            self.encode_failed,
+        );
+        if let Some(age) = self.encode_oldest_s {
+            push_gauge(
+                &mut out,
+                "ellmephant_encode_oldest_seconds",
+                "Age of the oldest pending encode in seconds.",
+                age.max(0),
+            );
+        }
+        push_gauge(
+            &mut out,
+            "ellmephant_short_term_pending",
+            "Short-term rows waiting for a vector.",
+            self.short_term_pending,
+        );
+        if let Some(age) = self.short_term_oldest_unencoded_age_s {
+            push_gauge(
+                &mut out,
+                "ellmephant_short_term_oldest_unencoded_seconds",
+                "Age of the oldest unencoded short-term row in seconds.",
+                age.max(0),
+            );
+        }
+        if let Some(age) = self.snapshot_age_s {
+            push_gauge(
+                &mut out,
+                "ellmephant_snapshot_age_seconds",
+                "Age of the consistent snapshot in seconds.",
+                age.max(0),
+            );
+        }
+        out
+    }
+
     fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
             "version": self.version,
@@ -332,6 +457,20 @@ fn read_store(paths: &Paths, report: &mut HealthReport) -> crate::error::Result<
     Ok(stale)
 }
 
+/// Escape a Prometheus label value: backslash, quote and newline are the only characters that need it.
+fn prom_escape(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+}
+
+fn push_gauge(out: &mut String, name: &str, help: &str, value: impl std::fmt::Display) {
+    out.push_str(&format!(
+        "# HELP {name} {help}\n# TYPE {name} gauge\n{name} {value}\n"
+    ));
+}
+
 pub async fn health(
     State(state): State<HttpState>,
     Query(params): Query<HashMap<String, String>>,
@@ -358,4 +497,23 @@ pub async fn health(
         .header(header::CONTENT_TYPE, content_type)
         .body(Body::from(body))
         .expect("health response")
+}
+
+/// Prometheus text exposition of the same read-only probe `/health` uses. Always 200 when the
+/// process answers: readiness is a metric (`ellmephant_ready`), not a failed scrape.
+pub async fn metrics(State(state): State<HttpState>) -> Response {
+    let probe_state = state.clone();
+    let report = tokio::task::spawn_blocking(move || {
+        probe(&probe_state.paths, &probe_state.watch, probe_state.started)
+    })
+    .await
+    .unwrap_or_else(|_| HealthReport::failed("metrics probe task failed"));
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )
+        .body(Body::from(report.to_prometheus()))
+        .expect("metrics response")
 }

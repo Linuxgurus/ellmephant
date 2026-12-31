@@ -19,6 +19,15 @@ ARG BUILDER=rust:1-bookworm
 FROM ${BUILDER}
 
 WORKDIR /src
+
+# ★ NO DEBUG INFO, NO INCREMENTAL (2026-12-31): the gate only needs pass/fail, but the default dev
+# profile builds ~470MB of DWARF per integration test binary — 79 tests, ~28GB of target, snapshotted
+# by buildah per layer. The gate profiles must match Dockerfile.gate-builder or cargo invalidates the
+# prebuilt dependency image and recompiles everything.
+ENV CARGO_PROFILE_DEV_DEBUG=0
+ENV CARGO_PROFILE_TEST_DEBUG=0
+ENV CARGO_INCREMENTAL=0
+
 # `.dockerignore` keeps target/, .git/ and the scratch dir out of the context.
 COPY . .
 

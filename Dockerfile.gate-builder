@@ -22,6 +22,11 @@
 FROM rust:1-bookworm
 
 WORKDIR /src
+# Must match Dockerfile.test: the gate builds with no debug info and no incremental compilation,
+# so the prebuilt dependency artifacts have to carry the same profile fingerprint.
+ENV CARGO_PROFILE_DEV_DEBUG=0
+ENV CARGO_PROFILE_TEST_DEBUG=0
+ENV CARGO_INCREMENTAL=0
 COPY Cargo.toml Cargo.lock ./
 
 # rust:1-bookworm carries rustup but not the components the gates need. Installed here so the

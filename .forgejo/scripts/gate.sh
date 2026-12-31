@@ -26,7 +26,7 @@ spec:
       restartPolicy: Never
       containers:
         - name: build
-          image: harbor.vn.linuxguru.net/library/ci-base:0.4.0
+          image: harbor.vn.linuxguru.net/library/ci-base:0.4.1
           command: ["/harness/build.sh"]
           securityContext:
             privileged: true

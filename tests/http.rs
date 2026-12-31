@@ -161,6 +161,68 @@ async fn health_cannot_create_a_store() {
 }
 
 #[tokio::test]
+async fn metrics_renders_prometheus_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let watch = Arc::new(LockWatch::new());
+    let state = HttpState::new(
+        Paths::from_root(dir.path()),
+        Config::default(),
+        Arc::clone(&watch),
+        Instant::now(),
+    );
+    let server = MemoryServer::with_watch(Arc::new(Mutex::new(session(dir.path()))), watch);
+
+    let (status, body, content_type) = get(&router(server, state), "/metrics").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        content_type.as_deref(),
+        Some("text/plain; version=0.0.4; charset=utf-8")
+    );
+    for line in [
+        "# TYPE ellmephant_build_info gauge",
+        "ellmephant_build_info{version=\"",
+        "ellmephant_ready 1",
+        "ellmephant_uptime_seconds ",
+        "ellmephant_schema_version ",
+        "ellmephant_memories ",
+        "ellmephant_vectors ",
+        "ellmephant_encode_pending ",
+        "ellmephant_short_term_pending ",
+        "ellmephant_writer_busy ",
+    ] {
+        assert!(body.contains(line), "missing {line:?}: {body}");
+    }
+    assert!(
+        !body.contains("ellmephant_snapshot_age_seconds"),
+        "no snapshot yet means no age series: {body}"
+    );
+}
+
+#[tokio::test]
+async fn metrics_is_200_and_says_not_ready_without_a_store() {
+    let server_dir = tempfile::tempdir().unwrap();
+    let missing_dir = tempfile::tempdir().unwrap();
+    let paths = Paths::from_root(missing_dir.path());
+    assert!(!paths.db().exists(), "precondition: no store");
+    let state = HttpState::new(
+        paths.clone(),
+        Config::default(),
+        Arc::new(LockWatch::new()),
+        Instant::now(),
+    );
+    let server = MemoryServer::new(session(server_dir.path()));
+
+    let (status, body, _) = get(&router(server, state), "/metrics").await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "readiness is a metric, not a failed scrape: {body}"
+    );
+    assert!(body.contains("ellmephant_ready 0"), "{body}");
+    assert!(!paths.db().exists(), "the probe must not create the store");
+}
+
+#[tokio::test]
 async fn a_queued_document_is_load_and_not_a_fault() {
     let dir = tempfile::tempdir().unwrap();
     let app = app_with_token(dir.path(), "tok");

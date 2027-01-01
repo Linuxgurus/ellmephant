@@ -186,6 +186,7 @@ async fn metrics_renders_prometheus_text() {
         "ellmephant_schema_version ",
         "ellmephant_memories ",
         "ellmephant_vectors ",
+        "ellmephant_chunk_vectors ",
         "ellmephant_encode_pending ",
         "ellmephant_short_term_pending ",
         "ellmephant_writer_busy ",

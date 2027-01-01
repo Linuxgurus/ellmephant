@@ -125,6 +125,7 @@ pub(crate) struct HealthReport {
     pub(crate) latest: i32,
     pub(crate) memories: i64,
     pub(crate) vectors: i64,
+    pub(crate) chunk_vectors: i64,
     pub(crate) projection: String,
     pub(crate) links: i64,
     pub(crate) tags: usize,
@@ -152,6 +153,7 @@ impl HealthReport {
             latest: db::migrate::latest(),
             memories: 0,
             vectors: 0,
+            chunk_vectors: 0,
             projection: "unknown".to_string(),
             links: 0,
             tags: 0,
@@ -181,6 +183,10 @@ impl HealthReport {
         out.push_str(&format!(
             "  {:<12}{}/{}\n",
             "vectors", self.vectors, self.memories
+        ));
+        out.push_str(&format!(
+            "  {:<12}{}\n",
+            "chunk-vectors", self.chunk_vectors
         ));
         out.push_str(&format!("  {:<12}{}\n", "projection", self.projection));
         out.push_str(&format!("  {:<12}{} edge(s)\n", "links", self.links));
@@ -265,8 +271,14 @@ impl HealthReport {
         push_gauge(
             &mut out,
             "ellmephant_vectors",
-            "Number of stored embedding vectors.",
+            "Number of stored document-level (averaged) embedding vectors.",
             self.vectors,
+        );
+        push_gauge(
+            &mut out,
+            "ellmephant_chunk_vectors",
+            "Number of stored per-chunk embedding vectors.",
+            self.chunk_vectors,
         );
         out.push_str("# HELP ellmephant_projection_info Projection verdict (one series is 1).\n# TYPE ellmephant_projection_info gauge\n");
         out.push_str(&format!(
@@ -358,6 +370,7 @@ impl HealthReport {
             "latest": self.latest,
             "memories": self.memories,
             "vectors": self.vectors,
+            "chunk_vectors": self.chunk_vectors,
             "projection": self.projection,
             "links": self.links,
             "tags": self.tags,
@@ -383,6 +396,7 @@ pub(crate) fn probe(paths: &Paths, watch: &LockWatch, started: Instant) -> Healt
         latest,
         memories: 0,
         vectors: 0,
+        chunk_vectors: 0,
         projection: "unrecorded".to_string(),
         links: 0,
         tags: 0,
@@ -436,6 +450,7 @@ fn read_store(paths: &Paths, report: &mut HealthReport) -> crate::error::Result<
         Some(_) => index::vec::count(&conn)?,
         None => 0,
     };
+    report.chunk_vectors = index::vec::chunk_count(&conn)?;
     let stale = index::vec::projection_stale(&conn)?;
     report.links = conn.query_row("SELECT count(*) FROM memory_link", [], |r| r.get(0))?;
     report.tags = tags::list(&conn)?.len();

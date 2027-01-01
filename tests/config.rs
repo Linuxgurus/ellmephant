@@ -8,11 +8,11 @@ fn missing_config_file_yields_the_documented_defaults() {
     let (_dir, paths) = temp_store();
     let cfg = Config::load(&paths).expect("load defaults");
 
-    assert_eq!(cfg.model, "intfloat/multilingual-e5-base");
+    assert_eq!(cfg.model, "Qwen/Qwen3-Embedding-0.6B");
     assert_eq!(cfg.revision, "main");
     assert_eq!(cfg.cache_dir, "");
     assert!(!cfg.offline);
-    assert_eq!(cfg.dim, 768);
+    assert_eq!(cfg.dim, 1024);
     assert_eq!(cfg.precision, "bf16");
     assert_eq!(cfg.device, "cpu");
     assert_eq!(cfg.default_k, 5);
@@ -24,16 +24,17 @@ fn missing_config_file_yields_the_documented_defaults() {
     assert_eq!(cfg.port, 8888);
     assert_eq!(cfg.port, ellmephant::config::DEFAULT_PORT);
     assert_eq!(cfg.history_keep, 3);
+    assert_eq!(cfg.gguf_file, "");
 }
 
 #[test]
-fn default_max_distance_is_fitted_to_the_e5_scale() {
-    assert_eq!(ellmephant::config::DEFAULT_MAX_DISTANCE, 0.20);
-    assert_eq!(Config::default().default_max_distance, Some(0.20));
+fn default_max_distance_is_fitted_to_the_qwen_scale() {
+    assert_eq!(ellmephant::config::DEFAULT_MAX_DISTANCE, 0.52);
+    assert_eq!(Config::default().default_max_distance, Some(0.52));
 
     let (_dir, paths) = temp_store();
     let cfg = Config::load(&paths).expect("load defaults");
-    assert_eq!(cfg.default_max_distance, Some(0.20));
+    assert_eq!(cfg.default_max_distance, Some(0.52));
 }
 
 #[test]

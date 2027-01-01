@@ -18,9 +18,18 @@ pub const OPTIONAL_FILES: &[&str] = &[
     "merges.txt",
 ];
 
-fn all_names() -> Vec<&'static str> {
-    let mut names: Vec<&'static str> = REQUIRED_FILES.to_vec();
-    names.extend_from_slice(OPTIONAL_FILES);
+fn required_files(spec: &Spec) -> Vec<String> {
+    match &spec.gguf_file {
+        Some(file) => vec![file.clone()],
+        None => REQUIRED_FILES.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+fn all_names(spec: &Spec) -> Vec<String> {
+    let mut names = required_files(spec);
+    if spec.gguf_file.is_none() {
+        names.extend(OPTIONAL_FILES.iter().map(|s| s.to_string()));
+    }
     names
 }
 
@@ -33,6 +42,7 @@ pub struct Spec {
     pub endpoint: String,
     pub offline: bool,
     pub force: bool,
+    pub gguf_file: Option<String>,
 }
 
 impl Spec {
@@ -50,6 +60,14 @@ impl Spec {
             endpoint: std::env::var("HF_ENDPOINT").unwrap_or_else(|_| DEFAULT_ENDPOINT.to_string()),
             offline: cfg.offline,
             force: false,
+            gguf_file: {
+                let file = cfg.gguf_file.trim();
+                if file.is_empty() {
+                    None
+                } else {
+                    Some(file.to_string())
+                }
+            },
         }
     }
 
@@ -132,8 +150,9 @@ fn resolve_sha(spec: &Spec, fetcher: Option<&dyn Fetcher>) -> Result<String> {
 }
 
 pub fn ensure(spec: &Spec, fetcher: &dyn Fetcher) -> Result<PathBuf> {
+    let required = required_files(spec);
     if let Some(dir) = &spec.model_dir {
-        let missing = missing_required(dir);
+        let missing = missing_required(dir, &required);
         if missing.is_empty() {
             return Ok(dir.clone());
         }
@@ -147,9 +166,10 @@ pub fn ensure(spec: &Spec, fetcher: &dyn Fetcher) -> Result<PathBuf> {
     let sha = resolve_sha(spec, Some(fetcher))?;
     let dir = cache::revision_dir(&spec.cache_root, &spec.repo, &sha);
 
+    let required_refs: Vec<&str> = required.iter().map(String::as_str).collect();
     if !spec.force
         && let Some(m) = Manifest::load(&dir)?
-        && m.is_complete(&dir, REQUIRED_FILES)
+        && m.is_complete(&dir, &required_refs)
     {
         return Ok(dir);
     }
@@ -160,7 +180,7 @@ pub fn ensure(spec: &Spec, fetcher: &dyn Fetcher) -> Result<PathBuf> {
              Run `ellmephant model fetch` once with network.",
             spec.repo,
             sha,
-            missing_required(&dir).join(", ")
+            missing_required(&dir, &required).join(", ")
         )));
     }
 
@@ -173,32 +193,33 @@ pub fn download_all(spec: &Spec, fetcher: &dyn Fetcher, dir: &Path, sha: &str) -
     let _lock = cache::Lock::acquire(&dir.join(".lock"))?;
 
     let mut files = Manifest::load(dir)?.map(|m| m.files).unwrap_or_default();
+    let required = required_files(spec);
 
-    for name in all_names() {
-        let dest = dir.join(name);
-        let mandatory = REQUIRED_FILES.contains(&name);
+    for name in all_names(spec) {
+        let dest = dir.join(&name);
+        let mandatory = required.contains(&name);
 
         if !spec.force
-            && let Some(entry) = files.get(name)
+            && let Some(entry) = files.get(&name)
             && manifest::size_of(&dest) == Some(entry.size)
         {
             continue;
         }
 
-        let url = fetch::file_url(&spec.endpoint, &spec.repo, sha, name);
+        let url = fetch::file_url(&spec.endpoint, &spec.repo, sha, &name);
         match download_one(fetcher, &url, &dest) {
             Ok(entry) => {
-                files.insert(name.to_string(), entry);
+                files.insert(name.clone(), entry);
             }
             Err(err) if !mandatory => tracing::debug!("skipping optional {name}: {err}"),
             Err(err) => return Err(err),
         }
     }
 
-    let missing: Vec<&str> = REQUIRED_FILES
+    let missing: Vec<String> = required
         .iter()
-        .copied()
         .filter(|n| !files.contains_key(*n))
+        .cloned()
         .collect();
     if !missing.is_empty() {
         return Err(Error::Model(format!(
@@ -234,21 +255,21 @@ fn download_one(fetcher: &dyn Fetcher, url: &str, dest: &Path) -> Result<FileEnt
     Ok(FileEntry { sha256, size })
 }
 
-fn missing_required(dir: &Path) -> Vec<String> {
-    REQUIRED_FILES
+fn missing_required(dir: &Path, required: &[String]) -> Vec<String> {
+    required
         .iter()
         .filter(|name| !dir.join(name).is_file())
-        .map(|name| (*name).to_string())
+        .cloned()
         .collect()
 }
 
-fn file_states(dir: &Path, names: &[&str]) -> Vec<FileState> {
+fn file_states(dir: &Path, names: &[String]) -> Vec<FileState> {
     names
         .iter()
         .map(|name| {
             let path = dir.join(name);
             FileState {
-                name: (*name).to_string(),
+                name: name.clone(),
                 present: path.is_file(),
                 size: manifest::size_of(&path),
             }
@@ -263,7 +284,7 @@ pub fn status(spec: &Spec) -> Result<Status> {
             revision: spec.revision.clone(),
             resolved: None,
             dir: dir.clone(),
-            files: file_states(dir, &all_names()),
+            files: file_states(dir, &all_names(spec)),
             manifest: false,
             offline: true,
         });
@@ -286,7 +307,7 @@ pub fn status(spec: &Spec) -> Result<Status> {
         repo: spec.repo.clone(),
         revision: spec.revision.clone(),
         resolved,
-        files: file_states(&dir, &all_names()),
+        files: file_states(&dir, &all_names(spec)),
         dir,
         manifest,
         offline: spec.offline,

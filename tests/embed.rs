@@ -91,3 +91,34 @@ fn e5_is_deterministic_normalised_and_prefixed() {
         ) > 0.9999
     );
 }
+
+#[test]
+#[ignore = "needs a local Qwen3 GGUF file (ELLMEPHANT_TEST_GGUF)"]
+fn qwen3_gguf_is_deterministic_normalised_and_chunks() {
+    use ellmephant::embed::qwen3_gguf::{Options as GgufOptions, Qwen3GgufEmbedder};
+    let path = std::env::var("ELLMEPHANT_TEST_GGUF").expect("set ELLMEPHANT_TEST_GGUF");
+    let opts = GgufOptions::new("test-gguf", 1024, "cpu", "");
+    let embedder =
+        Qwen3GgufEmbedder::load(std::path::Path::new(&path), &opts).expect("load gguf embedder");
+    let a = embedder.embed_one("the quick brown fox").expect("embed a");
+    let b = embedder.embed_one("the quick brown fox").expect("embed b");
+    assert_eq!(a.len(), 1024);
+    assert_eq!(a, b);
+    let norm = a.iter().map(|x| x * x).sum::<f32>().sqrt();
+    assert!((norm - 1.0).abs() < 1e-3, "expected unit norm, got {norm}");
+    let c = embedder
+        .embed_one("a completely unrelated sentence")
+        .unwrap();
+    assert!(cosine(&a, &c) < 0.999);
+
+    let long = "word ".repeat(1200);
+    let chunks = embedder
+        .chunk_document("some-key", "Some title", &long)
+        .expect("chunk");
+    assert!(chunks.len() > 1, "long body must split: {}", chunks.len());
+    assert!(
+        chunks
+            .iter()
+            .all(|c| c.starts_with("some-key\nSome title\n"))
+    );
+}

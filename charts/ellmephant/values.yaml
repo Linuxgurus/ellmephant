@@ -156,14 +156,15 @@ config:
   existingConfigMap: ""
   toml: |
     # Defaults mirror src/config.rs; uncomment to override.
-    model = "intfloat/multilingual-e5-base"
+    model = "smallsonline/qwen3-embedding-0.6B"
     revision = "main"
-    dim = 768
+    dim = 1024
     precision = "bf16"
     device = "cpu"
     default_k = 5
-    default_max_distance = 0.20
+    default_max_distance = 0.52
     instruction = "Given a question, retrieve relevant memories"
+    gguf_file = "Qwen3-Embedding-0.6B.Q4_K_M.gguf"
     # Price an automatic rebuild (projection or embedder change) BEFORE it purges, against this
     # ceiling. A refusal keeps the old index and reports STALE (soma/ellmephant#76).
     rebuild_max_documents = 10000

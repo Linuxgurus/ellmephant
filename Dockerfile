@@ -15,7 +15,7 @@ FROM ${BUILDER} AS builder
 # above, whose base is a plain `rust:` image carrying no lld of its own.
 ENV CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
     CARGO_PROFILE_RELEASE_LTO=false
-ENV RUSTFLAGS="-C link-arg=-fuse-ld=lld"
+ENV RUSTFLAGS="-C link-arg=-fuse-ld=lld -C target-cpu=x86-64-v3"
 RUN command -v ld.lld > /dev/null || (apt-get update \
  && apt-get install -y --no-install-recommends lld \
  && rm -rf /var/lib/apt/lists/*)

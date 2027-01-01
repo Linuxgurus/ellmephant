@@ -34,7 +34,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends lld \
  && rm -rf /var/lib/apt/lists/*
 
-ENV RUSTFLAGS="-C link-arg=-fuse-ld=lld"
+ENV RUSTFLAGS="-C link-arg=-fuse-ld=lld -C target-cpu=x86-64-v3"
 
 WORKDIR /src
 

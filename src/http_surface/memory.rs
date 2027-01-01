@@ -219,16 +219,8 @@ pub async fn semantic_search(
             }
         }
     }
-    let deleted = match params.maybe("deleted") {
-        Some(v) => match bool_param(v, "deleted") {
-            Ok(b) => Some(b),
-            Err(e) => return Err(ApiError::bad(json, e)),
-        },
-        None => None,
-    };
     let p = SemanticSearchParams {
         query: params.maybe("q").map(ToString::to_string),
-        deleted,
         k: params.maybe("k").and_then(|v| v.parse().ok()),
         max_distance: params.maybe("max_distance").and_then(|v| v.parse().ok()),
         fields,

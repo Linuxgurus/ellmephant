@@ -1,20 +1,13 @@
-//! The vector index: a `vec0` table per live and tombstoned document.
+//! The chunk vector index (`memory_chunk_vec`).
 //!
-//! Reads (`get`, `count`, `count_of`, `keys_of`, `ids`, `knn`, `knn_deleted`,
-//! `stored_dim`, `projection_stale`) take a plain `&Connection`, because a read
-//! needs no transaction to be correct.
+//! One `vec0` row per chunk of a memory, plus `memory_chunk` mapping chunk vector ids back to
+//! memories. There is no document-level vector table: search and dupes work on chunks directly,
+//! and old versions / deleted memories are lexical-only (history_fts).
 //!
-//! Writes (`upsert`, `delete`, `purge`, `clear`, `clear_all`) take a
-//! `&rusqlite::Transaction`. This is deliberate: the tombstone ordering in
-//! `delete` (copy into `document_vec_deleted`, then remove from `document_vec`)
-//! and the delete-then-insert in `upsert` are only atomic if the caller owns a
-//! transaction that also covers the SQLite rows those vectors describe. Taking
-//! `&Transaction` makes "called outside a transaction" a compile error instead
-//! of a silent partial write.
-//!
-//! `ensure` and `recreate` are the exception. They run DDL (`CREATE VIRTUAL
-//! TABLE`, `DROP TABLE`) and are deliberately called *outside* the caller's
-//! transaction: see the doc comment on `ensure`.
+//! Reads (`stored_dim`, `chunk_count`, `chunk_vectors`, `knn_chunks`, `projection_stale`) take a
+//! plain `&Connection`. Writes (`upsert_chunks`, `delete_chunks`, `clear`, `clear_all`) take a
+//! `&rusqlite::Transaction` so they land atomically with the SQLite rows they describe.
+//! `ensure` / `recreate` are DDL and run on the bare connection.
 
 use std::sync::Once;
 
@@ -23,10 +16,6 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use crate::db::meta;
 use crate::embed::projection;
 use crate::error::{Error, Result};
-
-pub const TABLE: &str = "document_vec";
-
-pub const DELETED_TABLE: &str = "document_vec_deleted";
 
 pub const CHUNK_TABLE: &str = "memory_chunk_vec";
 
@@ -71,32 +60,30 @@ pub fn stored_dim(conn: &Connection) -> Result<Option<usize>> {
     Ok(meta::get(conn, meta::DIM)?.and_then(|v| v.parse().ok()))
 }
 
-fn create_sql(dim: usize, table: &str) -> String {
-    let extra = if table == DELETED_TABLE {
-        ", +deleted_at TEXT"
-    } else {
-        ""
-    };
+fn create_sql(dim: usize) -> String {
     format!(
-        "CREATE VIRTUAL TABLE IF NOT EXISTS {table} USING vec0(\
+        "CREATE VIRTUAL TABLE IF NOT EXISTS {CHUNK_TABLE} USING vec0(\
          vector_id INTEGER PRIMARY KEY, \
          embedding float[{dim}] distance_metric=cosine, \
          type text PARTITION KEY, \
-         +key TEXT{extra})",
+         +key TEXT)",
     )
 }
 
-/// Create the vector tables and record the embedding dimension.
+fn chunk_map_sql() -> &'static str {
+    "CREATE TABLE IF NOT EXISTS memory_chunk (
+       vector_id INTEGER PRIMARY KEY,
+       memory_id INTEGER NOT NULL,
+       chunk_index INTEGER NOT NULL,
+       UNIQUE(memory_id, chunk_index)
+     );
+     CREATE INDEX IF NOT EXISTS idx_memory_chunk_memory ON memory_chunk(memory_id);"
+}
+
+/// Create the chunk vector table and record the embedding dimension.
 ///
-/// # DDL exception: this is deliberately NOT a `&Transaction` function
-///
-/// `vec0` virtual tables cannot be created or dropped inside a caller's
-/// transaction without poisoning that transaction on some SQLite builds, so
-/// DDL runs on the bare connection, outside the caller's atomic unit
-/// (`store::encode::settle_encoded` opens its transaction only *after* this
-/// returns). That is why this one write-shaped function keeps `&Connection`.
-/// It must stay idempotent (`IF NOT EXISTS`) because it may be called on every
-/// settle. `recreate` shares the same exception.
+/// DDL exception: `vec0` virtual tables cannot be created or dropped inside a caller's transaction
+/// on some SQLite builds, so this runs on the bare connection. Idempotent (`IF NOT EXISTS`).
 pub fn ensure(conn: &Connection, dim: usize) -> Result<()> {
     if dim == 0 {
         return Err(Error::Config("embedder dim must be > 0".into()));
@@ -110,44 +97,36 @@ pub fn ensure(conn: &Connection, dim: usize) -> Result<()> {
         Some(_) => {}
         None => meta::set(conn, meta::DIM, &dim.to_string())?,
     }
-    if meta::get(conn, meta::PROJECTION)?.is_none() && count(conn)? == 0 {
+    if meta::get(conn, meta::PROJECTION)?.is_none() && chunk_count(conn)? == 0 {
         meta::set(conn, meta::PROJECTION, &projection::fingerprint())?;
     }
-    conn.execute_batch(&create_sql(dim, TABLE))?;
-    conn.execute_batch(&create_sql(dim, DELETED_TABLE))?;
-    conn.execute_batch(&create_sql(dim, CHUNK_TABLE))?;
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS memory_chunk (
-           vector_id INTEGER PRIMARY KEY,
-           memory_id INTEGER NOT NULL,
-           chunk_index INTEGER NOT NULL
-         );
-         CREATE INDEX IF NOT EXISTS idx_memory_chunk_memory ON memory_chunk(memory_id);",
-    )?;
+    conn.execute_batch(&create_sql(dim))?;
+    conn.execute_batch(chunk_map_sql())?;
     migrate_legacy(conn)?;
     Ok(())
 }
 
 fn migrate_legacy(conn: &Connection) -> Result<()> {
-    let legacy: i64 = conn.query_row(
-        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
-        params![LEGACY_TABLE],
-        |r| r.get(0),
-    )?;
-    if legacy == 0 {
+    if !named_table_exists(conn, LEGACY_TABLE)? {
         return Ok(());
     }
     let tx = conn.unchecked_transaction()?;
     tx.execute_batch(&format!(
-        "INSERT INTO {TABLE}(vector_id, embedding, type, key)
-           SELECT v.memory_id, v.embedding, 'memory', m.key
+        "INSERT INTO {CHUNK_TABLE}(vector_id, embedding, type, key)
+           SELECT m.id * {CHUNK_STRIDE}, v.embedding, 'memory', m.key
              FROM {LEGACY_TABLE} v JOIN memory m ON m.id = v.memory_id
-            WHERE NOT EXISTS (SELECT 1 FROM {TABLE} d WHERE d.vector_id = v.memory_id);"
+            WHERE NOT EXISTS (SELECT 1 FROM memory_chunk c WHERE c.memory_id = m.id);"
+    ))?;
+    tx.execute_batch(&format!(
+        "INSERT INTO memory_chunk(vector_id, memory_id, chunk_index)
+           SELECT m.id * {CHUNK_STRIDE}, m.id, 0
+             FROM {LEGACY_TABLE} v JOIN memory m ON m.id = v.memory_id
+            WHERE NOT EXISTS (SELECT 1 FROM memory_chunk c WHERE c.memory_id = m.id);"
     ))?;
     tx.execute_batch(&format!("DROP TABLE {LEGACY_TABLE};"))?;
     tx.commit()?;
     tracing::info!(
-        "index: copied every vector out of {LEGACY_TABLE} into {TABLE}, partitioned by type"
+        "index: copied every vector out of {LEGACY_TABLE} into {CHUNK_TABLE} as one chunk"
     );
     Ok(())
 }
@@ -155,279 +134,8 @@ fn migrate_legacy(conn: &Connection) -> Result<()> {
 pub fn projection_stale(conn: &Connection) -> Result<bool> {
     match meta::get(conn, meta::PROJECTION)? {
         Some(stored) => Ok(stored != projection::fingerprint()),
-        None => Ok(vec_table_exists(conn)? && count(conn)? > 0),
+        None => Ok(named_table_exists(conn, CHUNK_TABLE)? && chunk_count(conn)? > 0),
     }
-}
-
-fn vec_table_exists(conn: &Connection) -> Result<bool> {
-    let n: i64 = conn.query_row(
-        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
-        params![TABLE],
-        |r| r.get(0),
-    )?;
-    Ok(n > 0)
-}
-
-/// Drop and rebuild both vector tables at a new dimension.
-///
-/// # DDL exception
-///
-/// Like [`ensure`], this runs DDL and is called outside the caller's
-/// transaction (the rebuild in `store::maintain::reindex` commits its rows
-/// separately). It takes `&Connection` by design, not by oversight.
-pub fn recreate(conn: &Connection, dim: usize) -> Result<()> {
-    if dim == 0 {
-        return Err(Error::Config("embedder dim must be > 0".into()));
-    }
-    conn.execute_batch(&format!(
-        "DROP TABLE IF EXISTS {TABLE}; DROP TABLE IF EXISTS {DELETED_TABLE}; DROP TABLE IF EXISTS {CHUNK_TABLE};"
-    ))?;
-    meta::set(conn, meta::DIM, &dim.to_string())?;
-    conn.execute_batch(&create_sql(dim, TABLE))?;
-    conn.execute_batch(&create_sql(dim, DELETED_TABLE))?;
-    conn.execute_batch(&create_sql(dim, CHUNK_TABLE))?;
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS memory_chunk (
-           vector_id INTEGER PRIMARY KEY,
-           memory_id INTEGER NOT NULL,
-           chunk_index INTEGER NOT NULL
-         );
-         DELETE FROM memory_chunk;",
-    )?;
-    Ok(())
-}
-
-/// Replace this document's vector. Requires the caller's transaction: the
-/// delete-then-insert pair must land with the SQLite row it describes.
-///
-/// ```no_run
-/// # use ellmephant::index::vec;
-/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// let conn = rusqlite::Connection::open_in_memory()?;
-/// vec::ensure(&conn, 2)?;
-/// let tx = conn.unchecked_transaction()?;
-/// vec::upsert(&tx, 1, "memory", "key", &[1.0, 0.0])?;
-/// tx.commit()?;
-/// # Ok(())
-/// # }
-/// ```
-///
-/// A bare `&Connection` does not compile, which is the point:
-///
-/// ```compile_fail
-/// # use ellmephant::index::vec;
-/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// let conn = rusqlite::Connection::open_in_memory()?;
-/// vec::ensure(&conn, 2)?;
-/// // ERROR[E0308]: expected `&Transaction<'_>`, found `&Connection`
-/// vec::upsert(&conn, 1, "memory", "key", &[1.0, 0.0])?;
-/// # Ok(())
-/// # }
-/// ```
-pub fn upsert(tx: &Transaction, id: i64, kind: &str, key: &str, vector: &[f32]) -> Result<()> {
-    if vector.is_empty() {
-        return Err(Error::Config("refusing to store an empty vector".into()));
-    }
-    tx.execute_batch("SAVEPOINT vec_upsert")?;
-    let written = tx
-        .execute(
-            &format!("DELETE FROM {TABLE} WHERE vector_id = ?1"),
-            params![id],
-        )
-        .and_then(|_| {
-            tx.execute(
-                &format!(
-                    "INSERT INTO {TABLE}(vector_id, embedding, type, key) VALUES (?1, ?2, ?3, ?4)"
-                ),
-                params![id, to_blob(vector), kind, key],
-            )
-        });
-    match written {
-        Ok(_) => tx.execute_batch("RELEASE vec_upsert")?,
-        Err(err) => {
-            tx.execute_batch("ROLLBACK TO vec_upsert; RELEASE vec_upsert")?;
-            return Err(err.into());
-        }
-    }
-    Ok(())
-}
-
-/// Tombstone this document's vector: copy it into `document_vec_deleted`, then
-/// remove it from `document_vec`. Requires the caller's transaction, because
-/// the ordering (tombstone before removal) is the guarantee — a crash between
-/// the two steps outside a transaction would lose the vector's history.
-pub fn delete(tx: &Transaction, id: i64) -> Result<()> {
-    delete_chunks(tx, id)?;
-    if !table_exists(tx)? {
-        return Ok(());
-    }
-    tx.execute(
-        &format!("DELETE FROM {DELETED_TABLE} WHERE vector_id = ?1"),
-        params![id],
-    )?;
-    tx.execute(
-        &format!(
-            "INSERT INTO {DELETED_TABLE}(vector_id, embedding, type, key, deleted_at)
-               SELECT vector_id, embedding, type, key, datetime('now') FROM {TABLE} WHERE vector_id = ?1;"
-        ),
-        params![id],
-    )?;
-    tx.execute(
-        &format!("DELETE FROM {TABLE} WHERE vector_id = ?1"),
-        params![id],
-    )?;
-    Ok(())
-}
-
-/// Remove a document's vector from both tables, leaving no tombstone. Requires
-/// the caller's transaction.
-pub fn purge(tx: &Transaction, id: i64) -> Result<()> {
-    delete_chunks(tx, id)?;
-    if !table_exists(tx)? {
-        return Ok(());
-    }
-    tx.execute(
-        &format!("DELETE FROM {TABLE} WHERE vector_id = ?1"),
-        params![id],
-    )?;
-    tx.execute(
-        &format!("DELETE FROM {DELETED_TABLE} WHERE vector_id = ?1"),
-        params![id],
-    )?;
-    Ok(())
-}
-
-pub fn get(conn: &Connection, id: i64) -> Result<Option<Vec<f32>>> {
-    if !table_exists(conn)? {
-        return Ok(None);
-    }
-    let blob: Option<Vec<u8>> = conn
-        .query_row(
-            &format!("SELECT embedding FROM {TABLE} WHERE vector_id = ?1"),
-            params![id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(blob.map(|b| from_blob(&b)))
-}
-
-pub fn count(conn: &Connection) -> Result<i64> {
-    if !table_exists(conn)? {
-        return Ok(0);
-    }
-    Ok(conn.query_row(&format!("SELECT count(*) FROM {TABLE}"), [], |r| r.get(0))?)
-}
-
-pub fn ids(conn: &Connection) -> Result<Vec<i64>> {
-    if !table_exists(conn)? {
-        return Ok(Vec::new());
-    }
-    let mut stmt = conn.prepare(&format!("SELECT vector_id FROM {TABLE}"))?;
-    let rows = stmt.query_map([], |r| r.get(0))?;
-    Ok(rows.collect::<rusqlite::Result<Vec<i64>>>()?)
-}
-
-pub fn keys_of(conn: &Connection, kind: &str) -> Result<Vec<String>> {
-    if !table_exists(conn)? {
-        return Ok(Vec::new());
-    }
-    let mut stmt = conn.prepare(&format!("SELECT key FROM {TABLE} WHERE type = ?1"))?;
-    let rows = stmt.query_map(params![kind], |r| r.get(0))?;
-    Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
-}
-
-pub fn count_of(conn: &Connection, kind: &str) -> Result<i64> {
-    if !table_exists(conn)? {
-        return Ok(0);
-    }
-    Ok(conn.query_row(
-        &format!("SELECT count(*) FROM {TABLE} WHERE type = ?1"),
-        params![kind],
-        |r| r.get(0),
-    )?)
-}
-
-pub fn count_deleted(conn: &Connection) -> Result<i64> {
-    let exists: i64 = conn.query_row(
-        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
-        params![DELETED_TABLE],
-        |r| r.get(0),
-    )?;
-    if exists == 0 {
-        return Ok(0);
-    }
-    Ok(
-        conn.query_row(&format!("SELECT count(*) FROM {DELETED_TABLE}"), [], |r| {
-            r.get(0)
-        })?,
-    )
-}
-
-fn table_exists(conn: &Connection) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = ?1)",
-        params![TABLE],
-        |r| r.get(0),
-    )?)
-}
-
-pub fn knn(
-    conn: &Connection,
-    query: &[f32],
-    hint: &Knn,
-    kind: Option<&str>,
-) -> Result<Vec<(i64, f32)>> {
-    if query.is_empty() {
-        return Err(Error::Config("empty query vector".into()));
-    }
-    if !table_exists(conn)? {
-        return Ok(Vec::new());
-    }
-    let k = i64::try_from(hint.k).map_err(|_| Error::Config("k too large".into()))?;
-    let sql = match kind {
-        Some(_) => format!(
-            "SELECT vector_id, distance FROM {TABLE} \
-             WHERE embedding MATCH ?1 AND k = ?2 AND type = ?3 ORDER BY distance"
-        ),
-        None => format!(
-            "SELECT vector_id, distance FROM {TABLE} \
-             WHERE embedding MATCH ?1 AND k = ?2 ORDER BY distance"
-        ),
-    };
-    let mut stmt = conn.prepare(&sql)?;
-    let mut rows = match kind {
-        Some(kind) => stmt.query(params![to_blob(query), k, kind])?,
-        None => stmt.query(params![to_blob(query), k])?,
-    };
-    let mut out: Vec<(i64, f32)> = Vec::new();
-    while let Some(row) = rows.next()? {
-        out.push((row.get(0)?, row.get(1)?));
-    }
-    drop(rows);
-    if let Some(max) = hint.max_distance {
-        out.retain(|(_, d)| *d <= max);
-    }
-    Ok(out)
-}
-
-/// Empty the live table, leaving tombstones alone. Requires the caller's
-/// transaction: it is used by the transactional rebuild in
-/// `store::maintain::reindex`.
-pub fn clear(tx: &Transaction) -> Result<()> {
-    tx.execute(&format!("DELETE FROM {TABLE}"), [])?;
-    tx.execute(&format!("DELETE FROM {CHUNK_TABLE}"), [])?;
-    tx.execute("DELETE FROM memory_chunk", [])?;
-    Ok(())
-}
-
-/// Empty both the live and tombstoned tables. Requires the caller's
-/// transaction (a rebuild that is half applied must not be readable).
-pub fn clear_all(tx: &Transaction) -> Result<()> {
-    tx.execute(&format!("DELETE FROM {TABLE}"), [])?;
-    tx.execute(&format!("DELETE FROM {DELETED_TABLE}"), [])?;
-    tx.execute(&format!("DELETE FROM {CHUNK_TABLE}"), [])?;
-    tx.execute("DELETE FROM memory_chunk", [])?;
-    Ok(())
 }
 
 fn named_table_exists(conn: &Connection, name: &str) -> Result<bool> {
@@ -439,6 +147,38 @@ fn named_table_exists(conn: &Connection, name: &str) -> Result<bool> {
     Ok(n > 0)
 }
 
+/// Drop and rebuild the chunk vector table at a new dimension. DDL exception like [`ensure`].
+pub fn recreate(conn: &Connection, dim: usize) -> Result<()> {
+    if dim == 0 {
+        return Err(Error::Config("embedder dim must be > 0".into()));
+    }
+    conn.execute_batch(&format!(
+        "DROP TABLE IF EXISTS {CHUNK_TABLE}; CREATE TABLE IF NOT EXISTS memory_chunk (
+           vector_id INTEGER PRIMARY KEY,
+           memory_id INTEGER NOT NULL,
+           chunk_index INTEGER NOT NULL,
+           UNIQUE(memory_id, chunk_index)
+         );
+         CREATE INDEX IF NOT EXISTS idx_memory_chunk_memory ON memory_chunk(memory_id);
+         DELETE FROM memory_chunk;"
+    ))?;
+    meta::set(conn, meta::DIM, &dim.to_string())?;
+    conn.execute_batch(&create_sql(dim))?;
+    Ok(())
+}
+
+/// Empty the chunk index. Requires the caller's transaction (used by transactional rebuild).
+pub fn clear(tx: &Transaction) -> Result<()> {
+    tx.execute(&format!("DELETE FROM {CHUNK_TABLE}"), [])?;
+    tx.execute("DELETE FROM memory_chunk", [])?;
+    Ok(())
+}
+
+/// Empty the chunk index including any tombstones (none since #549, kept name for callers).
+pub fn clear_all(tx: &Transaction) -> Result<()> {
+    clear(tx)
+}
+
 pub fn chunk_count(conn: &Connection) -> Result<i64> {
     if !named_table_exists(conn, CHUNK_TABLE)? {
         return Ok(0);
@@ -448,6 +188,26 @@ pub fn chunk_count(conn: &Connection) -> Result<i64> {
             r.get(0)
         })?,
     )
+}
+
+pub fn chunk_memories(conn: &Connection) -> Result<i64> {
+    if !named_table_exists(conn, "memory_chunk")? {
+        return Ok(0);
+    }
+    Ok(conn.query_row(
+        "SELECT count(DISTINCT memory_id) FROM memory_chunk",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+pub fn chunk_memory_ids(conn: &Connection) -> Result<Vec<i64>> {
+    if !named_table_exists(conn, "memory_chunk")? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare("SELECT DISTINCT memory_id FROM memory_chunk")?;
+    let rows = stmt.query_map([], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<i64>>>()?)
 }
 
 pub fn delete_chunks(tx: &Transaction, memory_id: i64) -> Result<()> {
@@ -507,7 +267,42 @@ pub fn upsert_chunks(
     Ok(())
 }
 
-pub fn knn_chunks(
+pub fn chunk_vector(conn: &Connection, vector_id: i64) -> Result<Option<Vec<f32>>> {
+    if !named_table_exists(conn, CHUNK_TABLE)? {
+        return Ok(None);
+    }
+    let blob: Option<Vec<u8>> = conn
+        .query_row(
+            &format!("SELECT embedding FROM {CHUNK_TABLE} WHERE vector_id = ?1"),
+            params![vector_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(blob.map(|b| from_blob(&b)))
+}
+
+/// All chunks as `(memory_id, vector)` ordered by memory and chunk index.
+pub fn chunk_vectors(conn: &Connection) -> Result<Vec<(i64, Vec<f32>)>> {
+    if !named_table_exists(conn, CHUNK_TABLE)? || !named_table_exists(conn, "memory_chunk")? {
+        return Ok(Vec::new());
+    }
+    let pairs: Vec<(i64, i64)> = {
+        let mut stmt = conn.prepare(
+            "SELECT memory_id, vector_id FROM memory_chunk ORDER BY memory_id, chunk_index",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut out = Vec::with_capacity(pairs.len());
+    for (memory_id, vector_id) in pairs {
+        if let Some(v) = chunk_vector(conn, vector_id)? {
+            out.push((memory_id, v));
+        }
+    }
+    Ok(out)
+}
+
+fn knn_chunks_raw(
     conn: &Connection,
     query: &[f32],
     hint: &Knn,
@@ -535,7 +330,6 @@ pub fn knn_chunks(
         Some(kind) => stmt.query(params![to_blob(query), k, kind])?,
         None => stmt.query(params![to_blob(query), k])?,
     };
-    let mut best: std::collections::HashMap<i64, f32> = std::collections::HashMap::new();
     let mut out: Vec<(i64, f32)> = Vec::new();
     while let Some(row) = rows.next()? {
         let chunk_id: i64 = row.get(0)?;
@@ -543,6 +337,22 @@ pub fn knn_chunks(
         if hint.max_distance.is_some_and(|max| distance > max) {
             continue;
         }
+        out.push((chunk_id, distance));
+    }
+    Ok(out)
+}
+
+/// Collapse chunk hits to memories by best (minimum) chunk distance, preserving first-seen order.
+pub fn knn_chunks(
+    conn: &Connection,
+    query: &[f32],
+    hint: &Knn,
+    kind: Option<&str>,
+) -> Result<Vec<(i64, f32)>> {
+    let raw = knn_chunks_raw(conn, query, hint, kind)?;
+    let mut best: std::collections::HashMap<i64, f32> = std::collections::HashMap::new();
+    let mut out: Vec<(i64, f32)> = Vec::new();
+    for (chunk_id, distance) in raw {
         let memory_id = chunk_id / CHUNK_STRIDE;
         if let Some(existing) = best.get_mut(&memory_id) {
             if distance < *existing {
@@ -556,51 +366,20 @@ pub fn knn_chunks(
         best.insert(memory_id, distance);
         out.push((memory_id, distance));
     }
-    drop(rows);
     Ok(out)
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Tombstone {
-    pub kind: String,
-    pub key: String,
-    pub distance: f32,
-    pub deleted_at: String,
-}
-
-pub fn knn_deleted(conn: &Connection, query: &[f32], hint: &Knn) -> Result<Vec<Tombstone>> {
-    if query.is_empty() {
-        return Err(Error::Config("empty query vector".into()));
-    }
-    let exists: i64 = conn.query_row(
-        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
-        params![DELETED_TABLE],
-        |r| r.get(0),
-    )?;
-    if exists == 0 {
-        return Ok(Vec::new());
-    }
-    let k = i64::try_from(hint.k).map_err(|_| Error::Config("k too large".into()))?;
-    let sql = format!(
-        "SELECT type, key, distance, deleted_at FROM {DELETED_TABLE} \
-         WHERE embedding MATCH ?1 AND k = ?2 ORDER BY distance"
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let mut rows = stmt.query(params![to_blob(query), k])?;
-    let mut out: Vec<Tombstone> = Vec::new();
-    while let Some(row) = rows.next()? {
-        out.push(Tombstone {
-            kind: row.get(0)?,
-            key: row.get(1)?,
-            distance: row.get(2)?,
-            deleted_at: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
-        });
-    }
-    drop(rows);
-    if let Some(max) = hint.max_distance {
-        out.retain(|t| t.distance <= max);
-    }
-    Ok(out)
+/// Every raw chunk hit as `(memory_id, distance)`, without collapsing chunks of one memory.
+pub fn knn_chunks_each(
+    conn: &Connection,
+    query: &[f32],
+    hint: &Knn,
+    kind: Option<&str>,
+) -> Result<Vec<(i64, f32)>> {
+    Ok(knn_chunks_raw(conn, query, hint, kind)?
+        .into_iter()
+        .map(|(chunk_id, distance)| (chunk_id / CHUNK_STRIDE, distance))
+        .collect())
 }
 
 #[cfg(test)]
@@ -615,7 +394,6 @@ mod tests {
         conn
     }
 
-    /// Writes take a `&Transaction`; tests own and commit one explicitly.
     fn tx(conn: &Connection) -> Transaction<'_> {
         conn.unchecked_transaction().expect("tx")
     }
@@ -637,24 +415,35 @@ mod tests {
     }
 
     #[test]
-    fn ensure_round_trips_a_vector() {
+    fn ensure_round_trips_chunks() {
         let conn = conn();
         ensure(&conn, 3).unwrap();
         let wt = tx(&conn);
-        upsert(&wt, 1, "memory", "k", &[1.0, 2.0, 3.0]).unwrap();
+        upsert_chunks(
+            &wt,
+            1,
+            "memory",
+            "k",
+            &[vec![1.0, 2.0, 3.0], vec![0.0, 1.0, 0.0]],
+        )
+        .unwrap();
         wt.commit().unwrap();
-        assert_eq!(get(&conn, 1).unwrap(), Some(vec![1.0, 2.0, 3.0]));
+        assert_eq!(chunk_count(&conn).unwrap(), 2);
+        assert_eq!(chunk_memories(&conn).unwrap(), 1);
+        assert_eq!(
+            chunk_vector(&conn, CHUNK_STRIDE).unwrap(),
+            Some(vec![1.0, 2.0, 3.0])
+        );
 
         let wt = tx(&conn);
-        upsert(&wt, 1, "memory", "k", &[4.0, 5.0, 6.0]).unwrap();
+        upsert_chunks(&wt, 1, "memory", "k", &[vec![4.0, 5.0, 6.0]]).unwrap();
         wt.commit().unwrap();
-        assert_eq!(get(&conn, 1).unwrap(), Some(vec![4.0, 5.0, 6.0]));
-        assert_eq!(count(&conn).unwrap(), 1);
+        assert_eq!(chunk_count(&conn).unwrap(), 1);
 
         let wt = tx(&conn);
-        delete(&wt, 1).unwrap();
+        delete_chunks(&wt, 1).unwrap();
         wt.commit().unwrap();
-        assert_eq!(count(&conn).unwrap(), 0);
+        assert_eq!(chunk_count(&conn).unwrap(), 0);
     }
 
     #[test]
@@ -671,21 +460,21 @@ mod tests {
         let conn = conn();
         ensure(&conn, 2).unwrap();
         let wt = tx(&conn);
-        upsert(&wt, 1, "memory", "k", &[1.0, 0.0]).unwrap();
+        upsert_chunks(&wt, 1, "memory", "k", &[vec![1.0, 0.0]]).unwrap();
         wt.commit().unwrap();
 
         recreate(&conn, 4).unwrap();
         assert_eq!(stored_dim(&conn).unwrap(), Some(4));
-        assert_eq!(count(&conn).unwrap(), 0, "rebuild starts empty");
+        assert_eq!(chunk_count(&conn).unwrap(), 0, "rebuild starts empty");
         let wt = tx(&conn);
-        upsert(&wt, 1, "memory", "k", &[1.0, 0.0, 0.0, 0.0]).unwrap();
+        upsert_chunks(&wt, 1, "memory", "k", &[vec![1.0, 0.0, 0.0, 0.0]]).unwrap();
         wt.commit().unwrap();
-        assert_eq!(get(&conn, 1).unwrap().unwrap().len(), 4);
+        assert_eq!(chunk_count(&conn).unwrap(), 1);
 
         let wt = tx(&conn);
         clear(&wt).unwrap();
         wt.commit().unwrap();
-        assert_eq!(count(&conn).unwrap(), 0);
+        assert_eq!(chunk_count(&conn).unwrap(), 0);
     }
 
     #[test]
@@ -707,7 +496,8 @@ mod tests {
         let conn = conn();
         ensure(&conn, 2).unwrap();
         let wt = tx(&conn);
-        assert!(upsert(&wt, 1, "memory", "k", &[]).is_err());
+        assert!(upsert_chunks(&wt, 1, "memory", "k", &[]).is_err());
+        assert!(upsert_chunks(&wt, 1, "memory", "k", &[vec![]]).is_err());
     }
 
     #[test]
@@ -718,30 +508,26 @@ mod tests {
             k: 1,
             max_distance: None,
         };
-        assert!(knn(&conn, &[], &hint, Some("memory")).is_err());
+        assert!(knn_chunks(&conn, &[], &hint, Some("memory")).is_err());
     }
 
     #[test]
-    fn knn_returns_nearest_first() {
+    fn knn_returns_nearest_first_and_collapses_chunks() {
         let conn = conn();
         ensure(&conn, 2).unwrap();
         let wt = tx(&conn);
-        upsert(&wt, 1, "memory", "k", &[1.0, 0.0]).unwrap();
-        upsert(&wt, 2, "memory", "k", &[0.0, 1.0]).unwrap();
+        upsert_chunks(&wt, 1, "memory", "k1", &[vec![1.0, 0.0], vec![0.0, 1.0]]).unwrap();
+        upsert_chunks(&wt, 2, "memory", "k2", &[vec![0.0, 1.0]]).unwrap();
         wt.commit().unwrap();
 
-        let hits = knn(
-            &conn,
-            &[1.0, 0.0],
-            &Knn {
-                k: 3,
-                max_distance: None,
-            },
-            Some("memory"),
-        )
-        .unwrap();
+        let hint = Knn {
+            k: 4,
+            max_distance: None,
+        };
+        let hits = knn_chunks(&conn, &[1.0, 0.0], &hint, Some("memory")).unwrap();
         assert_eq!(hits[0].0, 1, "exact match should rank first");
         assert!(hits[0].1 <= hits[1].1);
+        assert_eq!(hits.len(), 2, "chunks collapse to memories");
     }
 
     #[test]
@@ -756,7 +542,7 @@ mod tests {
         let conn = conn();
         ensure(&conn, 2).unwrap();
         let wt = tx(&conn);
-        upsert(&wt, 1, "memory", "k", &[1.0, 0.0]).unwrap();
+        upsert_chunks(&wt, 1, "memory", "k", &[vec![1.0, 0.0]]).unwrap();
         wt.commit().unwrap();
         conn.execute("DELETE FROM meta WHERE k = ?1", params![meta::PROJECTION])
             .unwrap();

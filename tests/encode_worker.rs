@@ -122,7 +122,7 @@ fn a_write_returns_while_the_model_is_mid_embed() {
 
     let idle = db::open_read_only(&paths).expect("read the store");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while ellmephant::index::vec::count(&idle).expect("vector count") < 2 {
+    while ellmephant::index::vec::chunk_count(&idle).expect("vector count") < 2 {
         assert!(
             Instant::now() < deadline,
             "the worker did not index both documents in time"
@@ -181,7 +181,7 @@ fn a_write_landing_mid_embed_is_kept_not_swallowed() {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let pending = ellmephant::store::encode::pending(&idle).expect("queue");
-        if pending == 0 && ellmephant::index::vec::count(&idle).expect("vectors") == 1 {
+        if pending == 0 && ellmephant::index::vec::chunk_count(&idle).expect("vectors") == 1 {
             break;
         }
         assert!(
@@ -204,7 +204,7 @@ fn a_write_landing_mid_embed_is_kept_not_swallowed() {
         ))
         .expect("expected vector");
     assert_eq!(
-        ellmephant::index::vec::get(&idle, id)
+        ellmephant::index::vec::chunk_vector(&idle, id * ellmephant::index::vec::CHUNK_STRIDE)
             .expect("get")
             .expect("vector"),
         want,
@@ -222,7 +222,7 @@ fn a_queued_document_is_durable_before_it_is_ever_embedded() {
     ellmephant::store::add(&conn, &memory("a", "alpha")).expect("write");
     assert_eq!(ellmephant::store::encode::pending(&conn).unwrap(), 1);
     assert_eq!(
-        ellmephant::index::vec::count(&conn).unwrap(),
+        ellmephant::index::vec::chunk_count(&conn).unwrap(),
         0,
         "a write does not embed"
     );
@@ -244,7 +244,7 @@ fn a_queued_document_is_durable_before_it_is_ever_embedded() {
         1
     );
     assert_eq!(ellmephant::store::encode::pending(&conn).unwrap(), 0);
-    assert_eq!(ellmephant::index::vec::count(&conn).unwrap(), 1);
+    assert_eq!(ellmephant::index::vec::chunk_count(&conn).unwrap(), 1);
 }
 
 #[test]
@@ -308,7 +308,7 @@ fn many_writers_and_one_worker_converge_without_drift() {
     let expected = WRITERS * PER_WRITER + 1;
     assert_eq!(rows.len(), expected, "every distinct key is one row");
     assert_eq!(
-        ellmephant::index::vec::count(&idle).expect("vectors") as usize,
+        ellmephant::index::vec::chunk_count(&idle).expect("vectors") as usize,
         expected,
         "every row has a vector: a missing one is a dropped enqueue"
     );
@@ -320,7 +320,7 @@ fn many_writers_and_one_worker_converge_without_drift() {
             ))
             .expect("expected vector");
         assert_eq!(
-            ellmephant::index::vec::get(&idle, id)
+            ellmephant::index::vec::chunk_vector(&idle, id * ellmephant::index::vec::CHUNK_STRIDE)
                 .expect("get")
                 .expect("vector"),
             want,
@@ -370,7 +370,7 @@ fn the_worker_embeds_pending_memories_in_batches() {
     let idle = db::open_read_only(&paths).expect("read the store");
     let deadline = Instant::now() + Duration::from_secs(5);
     while ellmephant::store::encode::pending(&idle).expect("queue") > 0
-        || ellmephant::index::vec::count(&idle).expect("vectors") < 12
+        || ellmephant::index::vec::chunk_count(&idle).expect("vectors") < 12
     {
         assert!(Instant::now() < deadline, "the worker did not drain");
         std::thread::sleep(Duration::from_millis(20));
@@ -473,7 +473,7 @@ fn the_worker_drives_the_real_encoder() {
 
     let idle = db::open_read_only(&paths).expect("read the store");
     let deadline = Instant::now() + Duration::from_secs(900);
-    while ellmephant::index::vec::count(&idle).expect("vectors") < 2 {
+    while ellmephant::index::vec::chunk_count(&idle).expect("vectors") < 2 {
         assert!(
             Instant::now() < deadline,
             "the worker never indexed both rows"
@@ -493,9 +493,12 @@ fn the_worker_drives_the_real_encoder() {
             .expect("query");
         for row in rows {
             let (key, id) = row.expect("row");
-            let vector = ellmephant::index::vec::get(&idle, id)
-                .expect("read the vector")
-                .expect("a vector, since the worker indexed this row");
+            let vector = ellmephant::index::vec::chunk_vector(
+                &idle,
+                id * ellmephant::index::vec::CHUNK_STRIDE,
+            )
+            .expect("read the vector")
+            .expect("a vector, since the worker indexed this row");
             assert_eq!(vector.len(), cfg.dim, "{key} is indexed at the width");
             vectors.insert(key, vector);
         }
@@ -556,7 +559,7 @@ fn the_worker_drains_pending_short_term_items_beside_memory() {
     let idle = db::open_read_only(&paths).expect("read the store");
     let deadline = Instant::now() + Duration::from_secs(5);
     while ellmephant::store::short_term_vec::count(&idle).expect("short vectors") < 1
-        || ellmephant::index::vec::count(&idle).expect("memory vectors") < 1
+        || ellmephant::index::vec::chunk_count(&idle).expect("memory vectors") < 1
     {
         assert!(
             Instant::now() < deadline,
@@ -585,7 +588,7 @@ fn the_worker_drains_pending_short_term_items_beside_memory() {
     assert!(expired_encoded.is_none(), "expired rows are not encoded");
     assert_eq!(ellmephant::store::encode::pending(&idle).unwrap(), 0);
     assert_eq!(ellmephant::store::short_term_vec::count(&idle).unwrap(), 1);
-    assert_eq!(ellmephant::index::vec::count(&idle).unwrap(), 1);
+    assert_eq!(ellmephant::index::vec::chunk_count(&idle).unwrap(), 1);
 }
 
 #[test]
@@ -611,7 +614,7 @@ fn stop_joins_the_worker_and_no_further_work_is_picked_up() {
         .expect("write");
     let idle = db::open_read_only(&paths).expect("read the store");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while ellmephant::index::vec::count(&idle).expect("vectors") == 0 {
+    while ellmephant::index::vec::chunk_count(&idle).expect("vectors") == 0 {
         assert!(Instant::now() < deadline, "the worker never ran");
         std::thread::sleep(Duration::from_millis(10));
     }

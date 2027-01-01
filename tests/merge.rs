@@ -37,7 +37,7 @@ fn a_source_write_keeps_everything_and_touches_no_vector() {
     let (id, key) = seed(&conn, &embedder, "probe", "the facts");
 
     let before = store::get(&conn, &key).unwrap().unwrap();
-    let vector_before = vec::get(&conn, id).unwrap();
+    let vector_before = vec::chunk_vector(&conn, id * vec::CHUNK_STRIDE).unwrap();
 
     let out = common::merge_now(
         &conn,
@@ -60,7 +60,7 @@ fn a_source_write_keeps_everything_and_touches_no_vector() {
         "the document did not move"
     );
     assert_eq!(
-        vec::get(&conn, id).unwrap(),
+        vec::chunk_vector(&conn, id * vec::CHUNK_STRIDE).unwrap(),
         vector_before,
         "vector untouched"
     );
@@ -126,7 +126,11 @@ fn a_tags_write_re_embeds_nothing() {
         vec!["prj:seaweedfs".to_string(), "storage".to_string()],
         "membership, normalised and sorted like any tag write"
     );
-    assert!(vec::get(&conn, id).unwrap().is_some());
+    assert!(
+        vec::chunk_vector(&conn, id * vec::CHUNK_STRIDE)
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]
@@ -370,7 +374,7 @@ fn a_patch_that_changes_nothing_re_embeds_nothing() {
     let embedder = HashEmbedder::new(DIM);
     let (id, key) = seed(&conn, &embedder, "probe", "the facts");
     let before = store::get(&conn, &key).unwrap().unwrap();
-    let vector_before = vec::get(&conn, id).unwrap();
+    let vector_before = vec::chunk_vector(&conn, id * vec::CHUNK_STRIDE).unwrap();
 
     let out = common::merge_now(
         &conn,
@@ -393,7 +397,10 @@ fn a_patch_that_changes_nothing_re_embeds_nothing() {
         (before.title.as_str(), before.body.as_str()),
         "the document did not move"
     );
-    assert_eq!(vec::get(&conn, id).unwrap(), vector_before);
+    assert_eq!(
+        vec::chunk_vector(&conn, id * vec::CHUNK_STRIDE).unwrap(),
+        vector_before
+    );
 }
 
 #[test]

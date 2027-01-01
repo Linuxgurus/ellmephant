@@ -106,7 +106,7 @@ fn projects_migrate_to_tagged_memories_and_their_links_follow() {
     .unwrap();
     vec::ensure(&conn, 2).unwrap();
     let tx = conn.unchecked_transaction().unwrap();
-    vec::upsert(&tx, (1i64 << 40) + 1, "project", "alpha", &[1.0, 0.0]).unwrap();
+    vec::upsert_chunks(&tx, (1i64 << 40) + 1, "project", "alpha", &[vec![1.0, 0.0]]).unwrap();
     tx.commit().unwrap();
     drop(conn);
 
@@ -205,7 +205,7 @@ fn projects_migrate_to_tagged_memories_and_their_links_follow() {
         ),
         1
     );
-    assert_eq!(vec::count_of(&conn, "project").unwrap(), 0);
+    assert_eq!(vec::chunk_count(&conn).unwrap(), 0);
     assert_eq!(
         count(
             &conn,

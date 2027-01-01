@@ -93,24 +93,15 @@ fn print_weights(spec: &model::Spec) -> Result<()> {
 fn print_index_health(conn: &Connection) -> Result<()> {
     let memories: i64 = conn.query_row("SELECT count(*) FROM memory", [], |r| r.get(0))?;
     let dim = index::vec::stored_dim(conn)?;
-    let vectors = match dim {
-        Some(_) => index::vec::count(conn)?,
-        None => 0,
-    };
-    let per_type = if dim.is_some() {
-        let mut parts: Vec<String> = Vec::new();
-        let mem = index::vec::count_of(conn, "memory")?;
-        parts.push(format!("memory {mem}/{memories}"));
-        let deleted = index::vec::count_deleted(conn)?;
-        if deleted > 0 {
-            parts.push(format!("tombstoned {deleted}"));
-        }
-        parts.join(", ")
+    let vectors = if dim.is_some() {
+        index::vec::chunk_memories(conn)?
     } else {
-        format!("memory 0/{memories}")
+        0
     };
+    let chunks = index::vec::chunk_count(conn)?;
+    let per_type = format!("memory {vectors}/{memories}");
     let vec_status = match dim {
-        Some(dim) => format!("vec0 dim={dim}, {vectors} vector(s) — {per_type}"),
+        Some(dim) => format!("vec0 dim={dim}, {chunks} chunk vector(s) — {per_type}"),
         None => format!("vec0 dim=? (no index yet) — {per_type}"),
     };
     println!("  vec0           {vec_status}");

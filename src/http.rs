@@ -271,7 +271,7 @@ impl HealthReport {
         push_gauge(
             &mut out,
             "ellmephant_vectors",
-            "Number of stored document-level (averaged) embedding vectors.",
+            "Number of memories with at least one chunk vector.",
             self.vectors,
         );
         push_gauge(
@@ -447,7 +447,7 @@ fn read_store(paths: &Paths, report: &mut HealthReport) -> crate::error::Result<
     report.schema = db::migrate::version(&conn)?;
     report.memories = conn.query_row("SELECT count(*) FROM memory", [], |r| r.get(0))?;
     report.vectors = match index::vec::stored_dim(&conn)? {
-        Some(_) => index::vec::count(&conn)?,
+        Some(_) => index::vec::chunk_memories(&conn)?,
         None => 0,
     };
     report.chunk_vectors = index::vec::chunk_count(&conn)?;

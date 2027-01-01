@@ -433,6 +433,11 @@ const MIGRATIONS: &[(i32, &str, &str)] = &[
         include_str!("../../migrations/0086_memory_chunk.sql"),
         "memory_chunk map of per-chunk vector ids to memory ids (#535)",
     ),
+    (
+        87,
+        include_str!("../../migrations/0087_drop_document_vec.sql"),
+        "drop document_vec/document_vec_deleted: chunk vectors are the only memory index; old/deleted are lexical-only (#549)",
+    ),
 ];
 
 pub const COMMONS_REPORT: &str = "migration.0065.commons_state";

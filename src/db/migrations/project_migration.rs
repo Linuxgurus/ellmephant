@@ -330,10 +330,14 @@ fn cleanup_old_project_data(tx: &Connection) -> Result<()> {
         "DELETE FROM encode_queue WHERE keyslug LIKE 'project:%'",
         [],
     )?;
-    for table in ["document_vec", "document_vec_deleted"] {
-        if table_exists(tx, table)? {
-            tx.execute(&format!("DELETE FROM {table} WHERE type = 'project'"), [])?;
+    if table_exists(tx, "memory_chunk_vec")? {
+        if table_exists(tx, "memory_chunk")? {
+            tx.execute(
+                "DELETE FROM memory_chunk WHERE vector_id IN (SELECT vector_id FROM memory_chunk_vec WHERE type = 'project')",
+                [],
+            )?;
         }
+        tx.execute("DELETE FROM memory_chunk_vec WHERE type = 'project'", [])?;
     }
     Ok(())
 }

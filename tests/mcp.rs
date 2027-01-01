@@ -1065,7 +1065,7 @@ async fn dupes_and_reembed_round_trip_over_the_transport() {
             })
             .expect("row id");
         let tx = conn.unchecked_transaction().expect("tx");
-        ellmephant::index::vec::delete(&tx, id).expect("tear the index");
+        ellmephant::index::vec::delete_chunks(&tx, id).expect("tear the index");
         tx.commit().expect("commit");
     }
 

@@ -102,7 +102,7 @@ fn add_in_tx(
     if let Some(id) = expired {
         version::erase(tx, Kind::Memory, &key)?;
         tx.execute("DELETE FROM memory WHERE id = ?1", params![id])?;
-        index::vec::purge(tx, id)?;
+        index::vec::delete_chunks(tx, id)?;
         encode::forget(tx, &crate::store::links::Kind::Memory.keyslug(&key))?;
     }
     let prepared = prepare(conn, mem, note)?;

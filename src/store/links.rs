@@ -508,7 +508,7 @@ pub fn merge_into(
         Some(&format!("merge into {into}")),
     )?;
     tx.execute("DELETE FROM memory WHERE id = ?1", params![from_id])?;
-    crate::index::vec::delete(&tx, from_id)?;
+    crate::index::vec::delete_chunks(&tx, from_id)?;
     crate::store::encode::forget(&tx, &Kind::Memory.keyslug(&from))?;
     let detail = serde_json::json!({
         "action": "merge",

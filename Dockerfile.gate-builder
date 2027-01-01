@@ -3,10 +3,11 @@
 # The gate's DEPENDENCIES as an image: ~250 crates compiled from Cargo.lock, in the same profile
 # and with the same feature set the gate uses, so a gate run does not compile them again.
 #
-# Why this exists: `Dockerfile.test` is standalone on purpose (no registry, no secrets) and that
-# costs a full dependency compile on every run. Measured 2026-10-26 on this repo: a cold gate
-# built 336 crates, of which dependency compilation was ~136 s of a 612 s run. Prebuilding the
-# dependencies removes 83% of the compiles (336 -> 57) and 22% of the wall clock (612 s -> 476 s).
+# Why this exists: both gate jobs run their commands directly in this image (see
+# .forgejo/scripts/gate.sh), so the dependency compile is paid once here instead of on every run.
+# Measured 2026-10-26 on this repo: a cold gate built 336 crates, of which dependency compilation
+# was ~136 s of a 612 s run. Prebuilding the dependencies removes 83% of the compiles
+# (336 -> 57) and 22% of the wall clock (612 s -> 476 s).
 #
 # ★ TWO THINGS MUST MATCH or cargo silently recompiles everything, which looks like "the image
 # did not help" rather than an error:
@@ -17,13 +18,14 @@
 # `cargo test --no-run`, not `cargo build`: clippy's check-mode artifacts are not what the test
 # step consumes, so a `cargo build` image would leave the 260-crate test compile in place.
 #
-# Rebuilt when Cargo.toml, Cargo.lock, Dockerfile.test or this file changes — see
-# .forgejo/workflows/gate-builder.yml. The tag is a fingerprint of exactly those inputs.
+# Rebuilt when Cargo.toml, Cargo.lock, this file, .forgejo/scripts/gate.sh or the
+# gate-builder workflow changes — see .forgejo/workflows/gate-builder.yml. The tag is a
+# fingerprint of exactly those inputs.
 FROM rust:1-bookworm
 
 WORKDIR /src
-# Must match Dockerfile.test: the gate builds with no debug info and no incremental compilation,
-# so the prebuilt dependency artifacts have to carry the same profile fingerprint.
+# The gate jobs set the same profile env vars, so the prebuilt dependency artifacts carry the
+# same profile fingerprint.
 ENV CARGO_PROFILE_DEV_DEBUG=0
 ENV CARGO_PROFILE_TEST_DEBUG=0
 ENV CARGO_INCREMENTAL=0

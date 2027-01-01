@@ -2,10 +2,16 @@
 set -eu
 cd "$(dirname "$0")/../.."
 
+mode=${1:-test}
+case "$mode" in
+  lint|test) ;;
+  *) echo "usage: $0 lint|test" >&2; exit 2 ;;
+esac
+
 builder_image() {
   base=$(docker buildx imagetools inspect rust:1-bookworm --format '{{.Manifest.Digest}}' 2>/dev/null || true)
   if [ -z "$base" ]; then return 0; fi
-  tag=$({ cat Cargo.toml Cargo.lock Dockerfile.test Dockerfile.gate-builder .forgejo/workflows/gate-builder.yml; printf '%s' "$base"; } | sha256sum | cut -c1-8)
+  tag=$({ cat Cargo.toml Cargo.lock Dockerfile.gate-builder .forgejo/scripts/gate.sh .forgejo/workflows/gate-builder.yml; printf '%s' "$base"; } | sha256sum | cut -c1-8)
   ref="harbor.vn.linuxguru.net/library/ellmephant-gate-builder:gate-$tag"
   if docker buildx imagetools inspect "$ref" >/dev/null 2>&1; then printf '%s' "$ref"; fi
 }
@@ -15,7 +21,7 @@ create_job() {
 apiVersion: batch/v1
 kind: Job
 metadata:
-  generateName: gate-
+  generateName: gate-${mode}-
   namespace: ci-builds
 spec:
   backoffLimit: 0
@@ -25,18 +31,35 @@ spec:
     spec:
       restartPolicy: Never
       containers:
-        - name: build
-          image: harbor.vn.linuxguru.net/library/ci-base:0.4.1
-          command: ["/harness/build.sh"]
-          securityContext:
-            privileged: true
+        - name: gate
+          image: "${image}"
+          command: ["/bin/sh", "-c", "\$GATE_SCRIPT"]
           env:
+            - { name: MODE,       value: "${mode}" }
             - { name: REPO_URL,   value: "https://git.vn.linuxguru.net/${REPO}.git" }
             - { name: GIT_REF,    value: "${SHA}" }
-            - { name: DOCKERFILE, value: "Dockerfile.test" }
-            - { name: IMAGE,      value: "localhost/gate:${SHA}" }
-            - { name: BUILDER,    value: "${builder}" }
-            - { name: PUSH,       value: "0" }
+            - { name: CARGO_PROFILE_DEV_DEBUG,  value: "0" }
+            - { name: CARGO_PROFILE_TEST_DEBUG, value: "0" }
+            - { name: CARGO_INCREMENTAL,        value: "0" }
+            - name: GATE_SCRIPT
+              value: |
+                set -eu
+                mkdir -p /src
+                git clone --quiet "\$REPO_URL" /tmp/repo
+                git -C /tmp/repo fetch --quiet --depth 1 origin "\$GIT_REF"
+                git -C /tmp/repo checkout --quiet FETCH_HEAD
+                cp -a /tmp/repo/. /src/
+                cd /src
+                if [ "\$MODE" = lint ]; then rustup component add rustfmt clippy; fi
+                if [ -d benches ]; then find src tests benches -type f -exec touch {} +; else find src tests -type f -exec touch {} +; fi
+                cargo fetch --locked
+                if [ "\$MODE" = lint ]; then
+                  cargo fmt --all --check
+                  cargo clippy --all-targets --all-features -- -D warnings
+                else
+                  cargo test --locked
+                  cargo test --locked --no-default-features
+                fi
           resources:
             requests: { cpu: "2", memory: 2Gi }
             limits:   { cpu: "4", memory: 8Gi }
@@ -69,8 +92,8 @@ relay() {
 }
 
 builder=$(builder_image)
-echo "gate dependencies: ${builder:-none}"
-builder=${builder:-rust:1-bookworm}
+echo "gate image: ${builder:-rust:1-bookworm (no dependency image)}"
+image=${builder:-rust:1-bookworm}
 
 job=$(create_job)
 echo "build job: $job"

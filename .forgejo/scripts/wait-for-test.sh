@@ -9,20 +9,28 @@ sha=$3
 deadline=$(( $(date +%s) + 2400 ))
 missing=0
 
-test_state() {
+# Both halves of the gate must be green: `test / lint` and `test / test`.
+# Requiring only one would let a lint failure publish, which is what the
+# single gate job used to prevent.
+context_state() {
   curl -fsS -H "Authorization: token $TOKEN" \
     "$api/api/v1/repos/$repo/commits/$sha/status" |
     tr '}' '\n' |
-    grep -E '"context":"test / test( \(|")' |
+    grep -F "\"context\":\"$1\"" |
     sed -n 's/.*"status":"\([a-z]*\)".*/\1/p' |
     head -1
 }
 
 while [ "$(date +%s)" -lt "$deadline" ]; do
-  case "$(test_state)" in
-    success) exit 0 ;;
-    failure|error) echo "the test gate failed"; exit 1 ;;
-    "") missing=$((missing + 1)); [ "$missing" -lt 8 ] || { echo "no test status for $sha"; exit 1; } ;;
+  lint=$(context_state "test / lint" || true)
+  tst=$(context_state "test / test" || true)
+  case "$lint:$tst" in
+    success:success) exit 0 ;;
+    failure:*|error:*|*:failure|*:error) echo "the test gate failed (lint=$lint test=$tst)"; exit 1 ;;
+    :*|*:)
+      missing=$((missing + 1))
+      [ "$missing" -lt 8 ] || { echo "no test status for $sha (lint=${lint:-absent} test=${tst:-absent})"; exit 1; }
+      ;;
     *) missing=0 ;;
   esac
   sleep 15

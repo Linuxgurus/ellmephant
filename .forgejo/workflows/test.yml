@@ -1,13 +1,38 @@
 name: test
 
-# The gate: build Dockerfile.test in a build pod and fail on a red build. Every branch that can
-# publish runs it; the publishing workflows wait for this status (issue #309).
+# The gate: run lint and test in separate ci-builds Jobs (the shared dependency image, or
+# rust:1-bookworm on a miss) and fail on a red run. Every branch that can publish runs it; the
+# publishing workflows wait for both statuses (issue #309).
 on:
   push:
     branches: [dev, main]
   pull_request:
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install kubectl
+        run: |
+          set -eu
+          curl -sSLo kubectl "https://dl.k8s.io/release/v1.36.5/bin/linux/amd64/kubectl"
+          chmod +x kubectl
+          sudo mv kubectl /usr/local/bin/kubectl
+          kubectl version --client
+
+      - name: run the lint gate in a build pod
+        env:
+          CI_KUBECONFIG: ${{ secrets.CI_KUBECONFIG }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          echo "$CI_KUBECONFIG" | base64 -d > "$RUNNER_TEMP/kubeconfig"
+          export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
+          .forgejo/scripts/gate.sh lint
+
   test:
     runs-on: ubuntu-latest
     steps:
@@ -21,7 +46,7 @@ jobs:
           sudo mv kubectl /usr/local/bin/kubectl
           kubectl version --client
 
-      - name: build the gate image in a build pod
+      - name: run the test gate in a build pod
         env:
           CI_KUBECONFIG: ${{ secrets.CI_KUBECONFIG }}
           SHA: ${{ github.sha }}
@@ -30,4 +55,4 @@ jobs:
           set -eu
           echo "$CI_KUBECONFIG" | base64 -d > "$RUNNER_TEMP/kubeconfig"
           export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
-          .forgejo/scripts/gate.sh
+          .forgejo/scripts/gate.sh test

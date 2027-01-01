@@ -33,7 +33,7 @@ spec:
       containers:
         - name: gate
           image: "${image}"
-          command: ["/bin/sh", "-c", "\$GATE_SCRIPT"]
+          command: ["/bin/sh", "-c", 'eval "$GATE_SCRIPT"']
           env:
             - { name: MODE,       value: "${mode}" }
             - { name: REPO_URL,   value: "https://git.vn.linuxguru.net/${REPO}.git" }

@@ -21,7 +21,7 @@
 # Rebuilt when Cargo.toml, Cargo.lock, Dockerfile.gate-builder, Dockerfile.gate or the
 # gate-builder workflow changes — see .forgejo/workflows/gate-builder.yml. The tag is a
 # fingerprint of exactly those inputs.
-FROM mirror.gcr.io/library/rust:1-bookworm
+FROM harbor.vn.linuxguru.net/dockerhub/library/rust:1-bookworm
 
 WORKDIR /src
 # The gate jobs set the same profile env vars, so the prebuilt dependency artifacts carry the

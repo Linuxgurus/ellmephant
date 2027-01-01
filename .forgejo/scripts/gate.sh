@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 registry=harbor.vn.linuxguru.net
 
 builder_image() {
-  base=$(docker buildx imagetools inspect mirror.gcr.io/library/rust:1-bookworm --format '{{.Manifest.Digest}}' 2>/dev/null || true)
+  base=$(docker buildx imagetools inspect harbor.vn.linuxguru.net/dockerhub/library/rust:1-bookworm --format '{{.Manifest.Digest}}' 2>/dev/null || true)
   if [ -z "$base" ]; then return 0; fi
   tag=$({ cat Cargo.toml Cargo.lock Dockerfile.gate-builder Dockerfile.gate .forgejo/workflows/gate-builder.yml; printf '%s' "$base"; } | sha256sum | cut -c1-8)
   ref="$registry/library/ellmephant-gate-builder:gate-$tag"
@@ -87,7 +87,7 @@ relay() {
 
 builder=$(builder_image)
 echo "gate base image: ${builder:-Harbor toolchain image (no dependency image)}"
-builder=${builder:-mirror.gcr.io/library/rust:1-bookworm}
+builder=${builder:-harbor.vn.linuxguru.net/dockerhub/library/rust:1-bookworm}
 
 job=$(create_job)
 echo "build job: $job"

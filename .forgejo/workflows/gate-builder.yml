@@ -14,7 +14,7 @@ on:
       - Cargo.toml
       - Cargo.lock
       - Dockerfile.gate-builder
-      - .forgejo/scripts/gate.sh
+      - Dockerfile.gate
       - .forgejo/workflows/gate-builder.yml
   workflow_dispatch:
 
@@ -45,7 +45,7 @@ jobs:
           # MUST stay identical to the computation in .forgejo/scripts/gate.sh, or the gate never
           # finds the image.
           base=$(docker buildx imagetools inspect rust:1-bookworm --format '{{.Manifest.Digest}}')
-          image="harbor.vn.linuxguru.net/library/ellmephant-gate-builder:gate-$({ cat Cargo.toml Cargo.lock Dockerfile.gate-builder .forgejo/scripts/gate.sh .forgejo/workflows/gate-builder.yml; printf '%s' "$base"; } | sha256sum | cut -c1-8)"
+          image="harbor.vn.linuxguru.net/library/ellmephant-gate-builder:gate-$({ cat Cargo.toml Cargo.lock Dockerfile.gate-builder Dockerfile.gate .forgejo/workflows/gate-builder.yml; printf '%s' "$base"; } | sha256sum | cut -c1-8)"
 
           # Idempotent: a push that changes nothing about the dependency set rebuilds nothing.
           if docker buildx imagetools inspect "$image" > /dev/null 2>&1; then

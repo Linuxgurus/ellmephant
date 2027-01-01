@@ -18,7 +18,7 @@
 # `cargo test --no-run`, not `cargo build`: clippy's check-mode artifacts are not what the test
 # step consumes, so a `cargo build` image would leave the 260-crate test compile in place.
 #
-# Rebuilt when Cargo.toml, Cargo.lock, this file, .forgejo/scripts/gate.sh or the
+# Rebuilt when Cargo.toml, Cargo.lock, Dockerfile.gate-builder, Dockerfile.gate or the
 # gate-builder workflow changes — see .forgejo/workflows/gate-builder.yml. The tag is a
 # fingerprint of exactly those inputs.
 FROM rust:1-bookworm

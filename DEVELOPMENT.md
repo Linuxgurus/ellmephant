@@ -49,11 +49,11 @@ every path and claim that mentioned them was stale.
 
 - **`.forgejo/workflows/publish-dev.yml`** - fires on a push to `dev`, a **pull request**, and manual
   dispatch. It has two jobs: **`test`** (the gate) and **`publish`**.
-  - **`lint`** runs `cargo fmt --all --check` and `cargo clippy --all-targets --all-features --
-    -D warnings`; **`test`** runs `cargo test --locked` and `cargo test --locked --no-default-features`.
-    Both jobs run directly in the shared dependency image (`Dockerfile.gate-builder`, or
-    `rust:1-bookworm` on a miss) as separate `ci-builds` Jobs - two named statuses, one image, one
-    cargo step at a time. It is a docker **build**, not a run: the
+  - **`image`** builds one temp gate image (`Dockerfile.gate`, FROM the shared dependency image
+    `Dockerfile.gate-builder`, or `rust:1-bookworm` on a miss) and pushes it as
+    `ellmephant-gate:gate-<sha>`. **`lint`** and **`test`** then run in that same image as two
+    separate `ci-builds` Jobs/statuses: `cargo fmt --check` + `cargo clippy -D warnings`, and
+    `cargo test --locked` + `cargo test --locked --no-default-features`. It is a docker **build**, not a run: the
     runner image (`catthehacker/ubuntu:act-22.04`) carries the docker CLI and **no cargo**, so a
     container is the only way to get a toolchain, and `docker build` is the path this repository
     already depends on. It is standalone (`FROM rust:1-bookworm`, no Harbor, no secrets), so it

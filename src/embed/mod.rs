@@ -1,6 +1,7 @@
 pub mod e5;
 pub mod projection;
 pub mod qwen3;
+#[cfg(feature = "encoder")]
 pub mod qwen3_gguf;
 pub mod tokenize;
 
@@ -29,10 +30,14 @@ pub trait Embedder: Send + Sync {
     }
 }
 
+#[cfg(feature = "encoder")]
 pub(crate) const DOC_CHUNK_WINDOW: usize = 384;
+#[cfg(feature = "encoder")]
 pub(crate) const DOC_CHUNK_OVERLAP: usize = 48;
+#[cfg(feature = "encoder")]
 pub(crate) const DOC_MIN_TAIL: usize = 24;
 
+#[cfg(feature = "encoder")]
 pub(crate) fn chunk_document_with<E, D>(
     key: &str,
     title: &str,
@@ -161,16 +166,23 @@ pub(crate) fn load_embedder(
     }
     if qwen3::matches(&cfg.model) {
         if !cfg.gguf_file.trim().is_empty() {
-            let path = dir.join(cfg.gguf_file.trim());
-            if !path.is_file() {
-                return Err(Error::Model(format!(
-                    "quantized weights missing: {}",
-                    path.display()
-                )));
+            #[cfg(feature = "encoder")]
+            {
+                let path = dir.join(cfg.gguf_file.trim());
+                if !path.is_file() {
+                    return Err(Error::Model(format!(
+                        "quantized weights missing: {}",
+                        path.display()
+                    )));
+                }
+                let id = cfg.vec_model_id();
+                let opts = qwen3_gguf::Options::new(&id, cfg.dim, &cfg.device, &cfg.instruction);
+                return Ok(Box::new(qwen3_gguf::Qwen3GgufEmbedder::load(&path, &opts)?));
             }
-            let id = cfg.vec_model_id();
-            let opts = qwen3_gguf::Options::new(&id, cfg.dim, &cfg.device, &cfg.instruction);
-            return Ok(Box::new(qwen3_gguf::Qwen3GgufEmbedder::load(&path, &opts)?));
+            #[cfg(not(feature = "encoder"))]
+            return Err(Error::Unsupported(
+                "GGUF weights need the `encoder` feature".into(),
+            ));
         }
         let mut opts = qwen3::Options::new(cfg.dim, &cfg.device, &cfg.precision, &cfg.instruction);
         opts.model_id = &cfg.model;

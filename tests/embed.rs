@@ -93,6 +93,7 @@ fn e5_is_deterministic_normalised_and_prefixed() {
 }
 
 #[test]
+#[cfg(feature = "encoder")]
 #[ignore = "needs a local Qwen3 GGUF file (ELLMEPHANT_TEST_GGUF)"]
 fn qwen3_gguf_is_deterministic_normalised_and_chunks() {
     use ellmephant::embed::qwen3_gguf::{Options as GgufOptions, Qwen3GgufEmbedder};

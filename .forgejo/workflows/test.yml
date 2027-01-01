@@ -1,65 +1,13 @@
 name: test
 
-# The gate: build ONE temp gate image (repo + toolchain + deps), then run lint and test in it as two
-# separate ci-builds Jobs and statuses. Every branch that can publish runs it; the publishing
-# workflows wait for both `test / lint` and `test / test` (issue #309).
+# Pull-request gate: one build pod builds the temp gate image, lints it, then tests it (sequential
+# steps, fail closed). Dev/main pushes run the same gate inside publish-dev / publish before tagging.
 on:
-  push:
-    branches: [dev, main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
-  image:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: install kubectl
-        run: |
-          set -eu
-          curl -sSLo kubectl "https://dl.k8s.io/release/v1.36.5/bin/linux/amd64/kubectl"
-          chmod +x kubectl
-          sudo mv kubectl /usr/local/bin/kubectl
-          kubectl version --client
-
-      - name: build the temp gate image in a build pod
-        env:
-          CI_KUBECONFIG: ${{ secrets.CI_KUBECONFIG }}
-          SHA: ${{ github.sha }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -eu
-          echo "$CI_KUBECONFIG" | base64 -d > "$RUNNER_TEMP/kubeconfig"
-          export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
-          .forgejo/scripts/gate.sh image
-
-  lint:
-    needs: image
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: install kubectl
-        run: |
-          set -eu
-          curl -sSLo kubectl "https://dl.k8s.io/release/v1.36.5/bin/linux/amd64/kubectl"
-          chmod +x kubectl
-          sudo mv kubectl /usr/local/bin/kubectl
-          kubectl version --client
-
-      - name: run the lint gate in the temp image
-        env:
-          CI_KUBECONFIG: ${{ secrets.CI_KUBECONFIG }}
-          SHA: ${{ github.sha }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -eu
-          echo "$CI_KUBECONFIG" | base64 -d > "$RUNNER_TEMP/kubeconfig"
-          export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
-          .forgejo/scripts/gate.sh lint
-
   test:
-    needs: image
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -72,7 +20,7 @@ jobs:
           sudo mv kubectl /usr/local/bin/kubectl
           kubectl version --client
 
-      - name: run the test gate in the temp image
+      - name: build, lint and test in a gate pod
         env:
           CI_KUBECONFIG: ${{ secrets.CI_KUBECONFIG }}
           SHA: ${{ github.sha }}
@@ -81,29 +29,5 @@ jobs:
           set -eu
           echo "$CI_KUBECONFIG" | base64 -d > "$RUNNER_TEMP/kubeconfig"
           export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
-          .forgejo/scripts/gate.sh test
+          .forgejo/scripts/gate.sh
 
-  # Best-effort: drop the per-commit temp image so ellmephant-gate does not grow. If the token has
-  # no delete permission the artifact stays for Harbor's retention policy; it does not fail the gate.
-  cleanup:
-    needs: [lint, test]
-    runs-on: ubuntu-latest
-    steps:
-      - name: delete the temp gate image tag
-        env:
-          HARBOR_USER: ${{ secrets.HARBOR_USER }}
-          HARBOR_TOKEN: ${{ secrets.HARBOR_TOKEN }}
-          SHA: ${{ github.sha }}
-        run: |
-          set -eu
-          tag="gate-${SHA}"
-          api="https://harbor.vn.linuxguru.net/api/v2.0/projects/library/repositories/ellmephant-gate/artifacts"
-          digest=$(curl -fsS "$api/$tag" | sed -n 's/.*"digest":"\([^"]*\)".*/\1/p' | head -1 || true)
-          if [ -z "$digest" ]; then echo "no temp image artifact for $tag"; exit 0; fi
-          code=$(curl -s -o /dev/null -w '%{http_code}' -u "$HARBOR_USER:$HARBOR_TOKEN" \
-            -X DELETE "$api/$digest")
-          if [ "$code" = 200 ]; then
-            echo "deleted $tag ($digest)"
-          else
-            echo "warning: Harbor delete of $tag returned $code; leaving it to retention"
-          fi

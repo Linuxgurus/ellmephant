@@ -2,14 +2,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 
-mode=${1:-test}
-case "$mode" in
-  image|lint|test) ;;
-  *) echo "usage: $0 image|lint|test" >&2; exit 2 ;;
-esac
-
 registry=harbor.vn.linuxguru.net
-temp_image="$registry/library/ellmephant-gate:gate-${SHA}"
 
 builder_image() {
   base=$(docker buildx imagetools inspect rust:1-bookworm --format '{{.Manifest.Digest}}' 2>/dev/null || true)
@@ -20,53 +13,11 @@ builder_image() {
 }
 
 create_job() {
-  if [ "$mode" = image ]; then
-    kubectl create -f - -o jsonpath='{.metadata.name}' <<YAML
-apiVersion: batch/v1
-kind: Job
-metadata:
-  generateName: gate-image-
-  namespace: ci-builds
-spec:
-  backoffLimit: 0
-  activeDeadlineSeconds: 1800
-  ttlSecondsAfterFinished: 600
-  template:
-    spec:
-      restartPolicy: Never
-      containers:
-        - name: build
-          image: "$registry/library/ci-base:0.4.1"
-          command: ["/harness/build.sh"]
-          securityContext:
-            privileged: true
-          env:
-            - { name: REPO_URL,   value: "https://git.vn.linuxguru.net/${REPO}.git" }
-            - { name: GIT_REF,    value: "${SHA}" }
-            - { name: DOCKERFILE, value: "Dockerfile.gate" }
-            - { name: IMAGE,      value: "${temp_image}" }
-            - { name: BUILDER,    value: "${builder}" }
-            - { name: PUSH,       value: "1" }
-            - { name: REG_USER, valueFrom: { secretKeyRef: { name: ci-registry, key: username } } }
-            - { name: REG_PASS, valueFrom: { secretKeyRef: { name: ci-registry, key: password } } }
-          resources:
-            requests: { cpu: "2", memory: 2Gi }
-            limits:   { cpu: "4", memory: 8Gi }
-YAML
-    return
-  fi
-
-  if [ "$mode" = lint ]; then
-    cmd="cd /src && cargo fmt --all --check && cargo clippy --all-targets --all-features -- -D warnings"
-  else
-    cmd="cd /src && cargo test --locked && cargo test --locked --no-default-features"
-  fi
-
   kubectl create -f - -o jsonpath='{.metadata.name}' <<YAML
 apiVersion: batch/v1
 kind: Job
 metadata:
-  generateName: gate-${mode}-
+  generateName: gate-
   namespace: ci-builds
 spec:
   backoffLimit: 0
@@ -77,8 +28,30 @@ spec:
       restartPolicy: Never
       containers:
         - name: gate
-          image: "${temp_image}"
-          command: ["/bin/sh", "-c", "${cmd}"]
+          image: "$registry/library/ci-base:0.4.1"
+          command: ["/bin/sh", "-c", 'eval "\$GATE_SCRIPT"']
+          securityContext:
+            privileged: true
+          env:
+            - { name: REPO_URL, value: "https://git.vn.linuxguru.net/${REPO}.git" }
+            - { name: GIT_REF,  value: "${SHA}" }
+            - { name: BUILDER,  value: "${builder}" }
+            - name: GATE_SCRIPT
+              value: |
+                set -eu
+                git clone --quiet "\$REPO_URL" /tmp/repo
+                git -C /tmp/repo fetch --quiet --depth 1 origin "\$GIT_REF"
+                git -C /tmp/repo checkout --quiet FETCH_HEAD
+                cd /tmp/repo
+                echo "== build gate image"
+                buildah build --build-arg "BUILDER=\$BUILDER" -f Dockerfile.gate -t "localhost/gate:\$GIT_REF" .
+                ctr=\$(buildah from "localhost/gate:\$GIT_REF")
+                trap 'buildah rm "\$ctr" >/dev/null 2>&1 || true' EXIT
+                echo "== lint"
+                buildah run "\$ctr" -- sh -c 'cd /src && cargo fmt --all --check && cargo clippy --all-targets --all-features -- -D warnings'
+                echo "== test"
+                buildah run "\$ctr" -- sh -c 'cd /src && cargo test --locked && cargo test --locked --no-default-features'
+                echo "== gate passed"
           resources:
             requests: { cpu: "2", memory: 2Gi }
             limits:   { cpu: "4", memory: 8Gi }
@@ -112,11 +85,9 @@ relay() {
   kubectl -n ci-builds delete "job/$2" --ignore-not-found || true
 }
 
-if [ "$mode" = image ]; then
-  builder=$(builder_image)
-  echo "gate base image: ${builder:-rust:1-bookworm (no dependency image)}"
-  builder=${builder:-rust:1-bookworm}
-fi
+builder=$(builder_image)
+echo "gate base image: ${builder:-rust:1-bookworm (no dependency image)}"
+builder=${builder:-rust:1-bookworm}
 
 job=$(create_job)
 echo "build job: $job"

@@ -13,7 +13,7 @@
 # invalidated by a source change. Keep the two in step -- if this stub and the main one differ,
 # cargo recompiles here for nothing.
 
-FROM rust:1-bookworm
+FROM mirror.gcr.io/library/rust:1-bookworm
 
 # The lean release profile -- and this MUST match the main Dockerfile exactly. Profile settings are
 # part of cargo's dependency fingerprint, so if this image's dependencies were built with a

@@ -6,7 +6,7 @@
 # FROM the dependency image when one exists for this lockfile (Dockerfile.gate-builder); on a miss
 # it starts from rust:1-bookworm and pays the dependency compile once here, still shared by lint and
 # test. The image is pushed to Harbor as ellmephant-gate:gate-<sha> and deleted by the cleanup job.
-ARG BUILDER=rust:1-bookworm
+ARG BUILDER=mirror.gcr.io/library/rust:1-bookworm
 FROM ${BUILDER}
 
 WORKDIR /src

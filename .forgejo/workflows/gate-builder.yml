@@ -5,7 +5,7 @@ name: gate-builder
 #
 # Built only when something that decides the gate's dependency set changes, and tagged with a
 # fingerprint of exactly those inputs — the same tag `.forgejo/workflows/test.yml` looks for. A miss
-# there is not an error: the gate falls back to `rust:1-bookworm` and pays the compile it always
+# there is not an error: the gate falls back to `mirror.gcr.io/library/rust:1-bookworm` and pays the compile it always
 # used to. That is why this can be added without a coordinated release.
 on:
   push:
@@ -44,7 +44,7 @@ jobs:
 
           # MUST stay identical to the computation in .forgejo/scripts/gate.sh, or the gate never
           # finds the image.
-          base=$(docker buildx imagetools inspect rust:1-bookworm --format '{{.Manifest.Digest}}')
+          base=$(docker buildx imagetools inspect mirror.gcr.io/library/rust:1-bookworm --format '{{.Manifest.Digest}}')
           image="harbor.vn.linuxguru.net/library/ellmephant-gate-builder:gate-$({ cat Cargo.toml Cargo.lock Dockerfile.gate-builder Dockerfile.gate .forgejo/workflows/gate-builder.yml; printf '%s' "$base"; } | sha256sum | cut -c1-8)"
 
           # Idempotent: a push that changes nothing about the dependency set rebuilds nothing.

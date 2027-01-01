@@ -6,7 +6,7 @@
 # plus the build profile) via --build-arg. The default here is deliberately the plain image: a
 # build with no arguments is then self-contained and correct, merely slower. For the fast path
 # locally, run `make builder-image` once and then `make docker-build`.
-ARG BUILDER=rust:1-bookworm
+ARG BUILDER=mirror.gcr.io/library/rust:1-bookworm
 FROM ${BUILDER} AS builder
 
 # These MUST match Dockerfile.builder: BOTH the profile and `RUSTFLAGS` are part of cargo's

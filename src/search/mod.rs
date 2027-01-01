@@ -988,34 +988,20 @@ fn semantic_ids(
 ) -> Result<Vec<(i64, f32)>> {
     let query_vector = embedder.embed_query(text)?;
     let chunks = index::vec::chunk_count(conn)?;
-    if chunks > 0 {
-        let pool = if q.semantic_only {
-            q.k.max(1)
-        } else {
-            fusion_pool(q.k)
-        };
-        let want = (pool.saturating_mul(8)).max(500).min(chunks as usize);
-        let hint = index::vec::Knn {
-            k: want,
-            max_distance: q.max_distance,
-        };
-        return index::vec::knn_chunks(conn, &query_vector, &hint, Some("memory"));
-    }
-    let indexed = index::vec::count(conn)?;
-    if indexed == 0 {
-        let rows: i64 = conn.query_row("SELECT count(*) FROM memory", [], |r| r.get(0))?;
-        if rows > 0 {
-            return Err(Error::Unavailable(format!(
-                "{rows} memory row(s) carry no vector — run `reembed`"
-            )));
-        }
+    if chunks == 0 {
         return Ok(Vec::new());
     }
+    let pool = if q.semantic_only {
+        q.k.max(1)
+    } else {
+        fusion_pool(q.k)
+    };
+    let want = (pool.saturating_mul(8)).max(500).min(chunks as usize);
     let hint = index::vec::Knn {
-        k: indexed.max(1) as usize,
+        k: want,
         max_distance: q.max_distance,
     };
-    index::vec::knn(conn, &query_vector, &hint, Some("memory"))
+    index::vec::knn_chunks(conn, &query_vector, &hint, Some("memory"))
 }
 
 pub fn expand(conn: &Connection, seeds: &[Hit], hops: u8) -> Result<Vec<Neighbor>> {

@@ -2,10 +2,9 @@
 //!
 //! The promise is the filter in `store::scope` (`LIVE`). This module only reclaims
 //! space, on a timer and from `ellmephant expire`. One transaction per row:
-//! erase every version, delete the row (the FTS trigger follows), purge the
-//! vector — never `index::vec::delete`, which writes the tombstone a forgotten
-//! memory must not have — and forget the queue row. There is no audit row: a
-//! row naming the key would be the tombstone by another name.
+//! erase every version, delete the row (the FTS trigger follows), delete the
+//! chunk vectors, and forget the queue row. There is no audit row: a row naming
+//! the key would be a tombstone by another name.
 
 use rusqlite::{Connection, params};
 
@@ -39,7 +38,7 @@ pub fn sweep(conn: &Connection) -> Result<usize> {
         let tx = conn.unchecked_transaction()?;
         crate::store::version::erase(&tx, Kind::Memory, &key)?;
         tx.execute("DELETE FROM memory WHERE id = ?1", params![id])?;
-        crate::index::vec::purge(&tx, id)?;
+        crate::index::vec::delete_chunks(&tx, id)?;
         crate::store::encode::forget(&tx, &Kind::Memory.keyslug(&key))?;
         tx.commit()?;
         removed += 1;

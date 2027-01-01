@@ -25,7 +25,7 @@ fn seed(paths: &ellmephant::config::Paths, embedder: &dyn Embedder, keys: &[&str
     for key in keys {
         common::add_now(&conn, embedder, &memory(key, &format!("body of {key}"))).expect("add");
     }
-    assert_eq!(vec::count(&conn).expect("count"), keys.len() as i64);
+    assert_eq!(vec::chunk_count(&conn).expect("count"), keys.len() as i64);
     assert_eq!(
         encode::pending(&conn).expect("pending"),
         0,
@@ -47,11 +47,10 @@ fn a_changed_projection_purges_and_requeues_every_document() {
     let conn = open(&paths);
 
     assert_eq!(
-        vec::count(&conn).expect("count"),
+        vec::chunk_count(&conn).expect("count"),
         0,
         "purged, tombstones included"
     );
-    assert_eq!(vec::count_deleted(&conn).expect("deleted"), 0);
     assert_eq!(
         encode::pending(&conn).expect("pending"),
         3,
@@ -67,14 +66,14 @@ fn a_changed_projection_purges_and_requeues_every_document() {
         k: 10,
         max_distance: None,
     };
-    let hits = vec::knn(&conn, &[0.5; 8], &hint, None).expect("knn");
+    let hits = vec::knn_chunks(&conn, &[0.5; 8], &hint, None).expect("knn");
     assert!(
         hits.is_empty(),
         "an unfinished rebuild returns no hits, not wrong ones"
     );
 
     common::settle(&conn, &embedder);
-    assert_eq!(vec::count(&conn).expect("count"), 3);
+    assert_eq!(vec::chunk_count(&conn).expect("count"), 3);
     assert_eq!(encode::pending(&conn).expect("pending"), 0);
 }
 
@@ -92,14 +91,14 @@ fn an_unrecorded_projection_with_vectors_is_rebuilt_not_assumed_current() {
 
     let conn = open(&paths);
     assert_eq!(
-        vec::count(&conn).expect("count"),
+        vec::chunk_count(&conn).expect("count"),
         0,
         "unprovable vectors are purged"
     );
     assert_eq!(encode::pending(&conn).expect("pending"), 2);
 
     common::settle(&conn, &embedder);
-    assert_eq!(vec::count(&conn).expect("count"), 2);
+    assert_eq!(vec::chunk_count(&conn).expect("count"), 2);
     assert!(meta::get(&conn, meta::PROJECTION).expect("get").is_some());
 }
 
@@ -110,7 +109,7 @@ fn a_healthy_store_is_left_alone_by_the_open_path() {
     seed(&paths, &embedder, &["alpha", "beta"]);
 
     let conn = open(&paths);
-    assert_eq!(vec::count(&conn).expect("count"), 2);
+    assert_eq!(vec::chunk_count(&conn).expect("count"), 2);
     assert_eq!(encode::pending(&conn).expect("pending"), 0);
     assert!(!vec::projection_stale(&conn).expect("stale"));
 }
@@ -134,7 +133,7 @@ fn a_rebuild_that_exceeds_the_budget_is_refused_and_nothing_is_purged() {
     let conn = db::open_with(&paths, &cfg).expect("open");
 
     assert_eq!(
-        vec::count(&conn).expect("count"),
+        vec::chunk_count(&conn).expect("count"),
         3,
         "NOTHING was purged — the old index keeps answering"
     );
@@ -177,7 +176,7 @@ fn a_rebuild_that_exceeds_the_budget_is_refused_and_nothing_is_purged() {
 
     cfg.rebuild_allow_over_budget = true;
     let conn = db::open_with(&paths, &cfg).expect("open");
-    assert_eq!(vec::count(&conn).expect("count"), 0, "purged");
+    assert_eq!(vec::chunk_count(&conn).expect("count"), 0, "purged");
     assert!(encode::pending(&conn).expect("pending") >= 3, "and queued");
     assert!(
         !vec::projection_stale(&conn).expect("stale"),

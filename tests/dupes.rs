@@ -26,9 +26,9 @@ fn finds_only_the_pair_inside_the_ceiling() {
     let (c, _) = common::add_now(&conn, &embedder, &memory("gamma", "C", "body c")).unwrap();
 
     common::in_tx(&conn, |tx| {
-        vec::upsert(tx, a, "memory", "ka", &[1.0, 0.0, 0.0, 0.0]).unwrap();
-        vec::upsert(tx, b, "memory", "kb", &[0.9998, 0.02, 0.0, 0.0]).unwrap();
-        vec::upsert(tx, c, "memory", "kc", &[0.0, 1.0, 0.0, 0.0]).unwrap();
+        vec::upsert_chunks(tx, a, "memory", "ka", &[vec![1.0, 0.0, 0.0, 0.0]]).unwrap();
+        vec::upsert_chunks(tx, b, "memory", "kb", &[vec![0.9998, 0.02, 0.0, 0.0]]).unwrap();
+        vec::upsert_chunks(tx, c, "memory", "kc", &[vec![0.0, 1.0, 0.0, 0.0]]).unwrap();
     });
 
     let pairs = dupes::find(&conn, 0.05, 50).unwrap();
@@ -50,8 +50,8 @@ fn a_pair_is_emitted_once_not_twice() {
     let (a, _) = common::add_now(&conn, &embedder, &memory("one", "One", "x")).unwrap();
     let (b, _) = common::add_now(&conn, &embedder, &memory("two", "Two", "y")).unwrap();
     common::in_tx(&conn, |tx| {
-        vec::upsert(tx, a, "memory", "ka", &[1.0, 0.0, 0.0, 0.0]).unwrap();
-        vec::upsert(tx, b, "memory", "kb", &[1.0, 0.0, 0.0, 0.0]).unwrap();
+        vec::upsert_chunks(tx, a, "memory", "ka", &[vec![1.0, 0.0, 0.0, 0.0]]).unwrap();
+        vec::upsert_chunks(tx, b, "memory", "kb", &[vec![1.0, 0.0, 0.0, 0.0]]).unwrap();
     });
 
     let pairs = dupes::find(&conn, 0.05, 50).unwrap();
@@ -89,8 +89,8 @@ fn pair(
     let (a, _) = add(key_a, body_a).unwrap();
     let (b, _) = add(key_b, body_b).unwrap();
     common::in_tx(conn, |tx| {
-        vec::upsert(tx, a, "memory", key_a, &[1.0, 0.0, 0.0, 0.0]).unwrap();
-        vec::upsert(tx, b, "memory", key_b, &[1.0, 0.0, 0.0, 0.0]).unwrap();
+        vec::upsert_chunks(tx, a, "memory", key_a, &[vec![1.0, 0.0, 0.0, 0.0]]).unwrap();
+        vec::upsert_chunks(tx, b, "memory", key_b, &[vec![1.0, 0.0, 0.0, 0.0]]).unwrap();
     });
 }
 
@@ -191,7 +191,7 @@ fn a_cluster_of_three_gets_one_keeper_and_executable_steps() {
     for key in ["aaa-cluster", "bbb-cluster", "ccc-cluster"] {
         let (id, _) = common::add_now(&conn, &embedder, &memory(key, key, body)).unwrap();
         common::in_tx(&conn, |tx| {
-            vec::upsert(tx, id, "memory", key, &[1.0, 0.0, 0.0, 0.0]).unwrap()
+            vec::upsert_chunks(tx, id, "memory", key, &[vec![1.0, 0.0, 0.0, 0.0]]).unwrap()
         });
     }
 
@@ -278,7 +278,10 @@ fn a_three_row_cluster_plan_is_executable() {
     ];
     for (key, vector) in rows_in {
         let (id, _) = common::add_now(&conn, &embedder, &memory(key, key, body)).unwrap();
-        common::in_tx(&conn, |tx| vec::upsert(tx, id, "memory", key, &vector)).unwrap();
+        common::in_tx(&conn, |tx| {
+            vec::upsert_chunks(tx, id, "memory", key, &[vector.to_vec()])
+        })
+        .unwrap();
     }
 
     let pairs = dupes::find(&conn, 0.05, 50).unwrap();
@@ -749,8 +752,8 @@ fn pair_titled(
     let (a, _) = common::add_now(conn, embedder, &memory(key_a, title_a, body_a)).unwrap();
     let (b, _) = common::add_now(conn, embedder, &memory(key_b, title_b, body_b)).unwrap();
     common::in_tx(conn, |tx| {
-        vec::upsert(tx, a, "memory", key_a, &[1.0, 0.0, 0.0, 0.0]).unwrap();
-        vec::upsert(tx, b, "memory", key_b, &[1.0, 0.0, 0.0, 0.0]).unwrap();
+        vec::upsert_chunks(tx, a, "memory", key_a, &[vec![1.0, 0.0, 0.0, 0.0]]).unwrap();
+        vec::upsert_chunks(tx, b, "memory", key_b, &[vec![1.0, 0.0, 0.0, 0.0]]).unwrap();
     });
 }
 
@@ -1021,3 +1024,48 @@ fn a_later_date_without_an_incompatible_claim_is_not_a_contradiction() {
 }
 
 // ── §3: a plan never proposes a merge the caller cannot write ──────────────────────────────────
+
+#[test]
+fn a_fact_copied_into_a_different_context_is_found_at_chunk_level() {
+    let (_dir, paths) = temp_store();
+    let conn = db::open(&paths).expect("open");
+    let embedder = HashEmbedder::new(4);
+    let (a, _) = common::add_now(
+        &conn,
+        &embedder,
+        &memory("alpha", "A", "the copied fact lives in chunk one"),
+    )
+    .unwrap();
+    let (b, _) = common::add_now(
+        &conn,
+        &embedder,
+        &memory("beta", "B", "different context around the same fact"),
+    )
+    .unwrap();
+    common::in_tx(&conn, |tx| {
+        vec::upsert_chunks(
+            tx,
+            a,
+            "memory",
+            "alpha",
+            &[vec![1.0, 0.0, 0.0, 0.0], vec![0.0, 1.0, 0.0, 0.0]],
+        )
+        .unwrap();
+        vec::upsert_chunks(
+            tx,
+            b,
+            "memory",
+            "beta",
+            &[vec![0.0, 0.0, 1.0, 0.0], vec![1.0, 0.0, 0.0, 0.0]],
+        )
+        .unwrap();
+    });
+
+    let pairs = dupes::find(&conn, 0.05, 50).unwrap();
+    assert_eq!(pairs.len(), 1, "{pairs:?}");
+    assert_eq!(
+        (pairs[0].key_a.as_str(), pairs[0].key_b.as_str()),
+        ("alpha", "beta")
+    );
+    assert_eq!(pairs[0].distance, 0.0, "the shared chunk is identical");
+}

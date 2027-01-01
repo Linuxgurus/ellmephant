@@ -46,11 +46,7 @@ pub(in crate::store) fn delete_rows(
             version::erase(tx, Kind::Memory, key)?;
         }
         tx.execute("DELETE FROM memory WHERE id = ?1", params![id])?;
-        if !live {
-            index::vec::purge(tx, id)?;
-        } else {
-            index::vec::delete(tx, id)?;
-        }
+        index::vec::delete_chunks(tx, id)?;
     }
     Ok(existed)
 }

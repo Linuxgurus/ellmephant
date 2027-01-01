@@ -118,17 +118,17 @@ fn the_five_numbers_match_the_fixture() {
         for (i, id) in ids.iter().enumerate() {
             let mut v = vec![0.0; DIM];
             v[i + 1] = 1.0;
-            vec::upsert(tx, *id, "memory", "k", &v).unwrap();
+            vec::upsert_chunks(tx, *id, "memory", "k", &[v.clone()]).unwrap();
         }
         for (id, axis) in [(src_id, 9), (dst_id, 10)] {
             let mut v = vec![0.0; DIM];
             v[axis] = 1.0;
-            vec::upsert(tx, id, "memory", "k", &v).unwrap();
+            vec::upsert_chunks(tx, id, "memory", "k", &[v.clone()]).unwrap();
         }
         let mut dup_vector = vec![0.0; DIM];
         dup_vector[0] = 1.0;
-        vec::upsert(tx, dup_a, "memory", "k", &dup_vector).unwrap();
-        vec::upsert(tx, dup_b, "memory", "k", &dup_vector).unwrap();
+        vec::upsert_chunks(tx, dup_a, "memory", "k", &[dup_vector.clone()]).unwrap();
+        vec::upsert_chunks(tx, dup_b, "memory", "k", &[dup_vector.clone()]).unwrap();
     });
 
     let h = health::compute(&conn).expect("health");

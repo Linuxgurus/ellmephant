@@ -409,7 +409,7 @@ fn knn_memory(
     id_to_index: &HashMap<i64, usize>,
     _memories: &[MemRow],
 ) -> Vec<(usize, f32)> {
-    match vec::knn(
+    match vec::knn_chunks(
         conn,
         embedding,
         &vec::Knn {
@@ -613,7 +613,7 @@ fn main() {
                 continue;
             };
             let k = memories.len().min(4000);
-            let hits = vec::knn(
+            let hits = vec::knn_chunks(
                 &conn,
                 emb,
                 &vec::Knn {
@@ -645,7 +645,7 @@ fn main() {
                 continue;
             };
             let k = memories.len().min(4000);
-            let hits = vec::knn(
+            let hits = vec::knn_chunks(
                 &conn,
                 emb,
                 &vec::Knn {

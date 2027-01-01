@@ -83,8 +83,14 @@ fn add_writes_row_one_vector_tags_and_no_prose_links() {
     assert_eq!(got.tags, vec!["infra".to_string(), "k8s".to_string()]);
     assert!(got.title == "Anchor");
 
-    assert_eq!(vec::count(&conn).unwrap(), 1);
-    assert_eq!(vec::get(&conn, id).unwrap().unwrap().len(), DIM);
+    assert_eq!(vec::chunk_count(&conn).unwrap(), 1);
+    assert_eq!(
+        vec::chunk_vector(&conn, id * vec::CHUNK_STRIDE)
+            .unwrap()
+            .unwrap()
+            .len(),
+        DIM
+    );
 
     let tags: String = conn
         .query_row("SELECT tags FROM memory WHERE id = ?1", params![id], |r| {
@@ -110,12 +116,15 @@ fn identical_readd_does_not_re_embed() {
     let m = memory("note", "Note", "same words here", &["k8s"]);
     let (first, _) = common::add_now(&conn, &embedder, &m).expect("add");
     assert_eq!(embedder.calls(), 1, "first add embeds the document");
-    let vector_before = vec::get(&conn, first).unwrap();
+    let vector_before = vec::chunk_vector(&conn, first * vec::CHUNK_STRIDE).unwrap();
 
     let (again, _) = common::add_now(&conn, &embedder, &m).expect("re-add");
     assert_eq!(again, first, "same key => same row");
     assert_eq!(embedder.calls(), 1, "unchanged row must not re-embed");
-    assert_eq!(vec::get(&conn, first).unwrap(), vector_before);
+    assert_eq!(
+        vec::chunk_vector(&conn, first * vec::CHUNK_STRIDE).unwrap(),
+        vector_before
+    );
     assert_eq!(count(&conn, "SELECT count(*) FROM memory"), 1);
 }
 
@@ -127,14 +136,21 @@ fn changed_body_reembeds_the_document() {
 
     let (first, _) =
         common::add_now(&conn, &embedder, &memory("note", "Note", "alpha", &[])).expect("add");
-    let vector_before = vec::get(&conn, first).unwrap().unwrap();
+    let vector_before = vec::chunk_vector(&conn, first * vec::CHUNK_STRIDE)
+        .unwrap()
+        .unwrap();
     assert_eq!(embedder.calls(), 1);
 
     let (second, _) = common::add_now(&conn, &embedder, &memory("note", "Note", "beta gamma", &[]))
         .expect("update");
     assert_eq!(second, first, "upsert keeps the row id");
     assert_eq!(embedder.calls(), 2, "a changed document re-embeds");
-    assert_ne!(vec::get(&conn, first).unwrap().unwrap(), vector_before);
+    assert_ne!(
+        vec::chunk_vector(&conn, first * vec::CHUNK_STRIDE)
+            .unwrap()
+            .unwrap(),
+        vector_before
+    );
     assert_eq!(count(&conn, "SELECT count(*) FROM memory"), 1);
 }
 
@@ -156,7 +172,7 @@ fn delete_removes_row_and_every_derived_index() {
         "row existed"
     );
     assert_eq!(count(&conn, "SELECT count(*) FROM memory"), 0);
-    assert_eq!(vec::count(&conn).unwrap(), 0, "vector gone");
+    assert_eq!(vec::chunk_count(&conn).unwrap(), 0, "vector gone");
     assert_eq!(count(&conn, "SELECT count(*) FROM memory_link"), 0);
 
     assert!(

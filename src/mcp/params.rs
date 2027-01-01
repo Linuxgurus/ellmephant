@@ -307,10 +307,8 @@ impl UpsertParams {
 }
 
 pub(super) const SEMANTIC_SEARCH_DESCRIPTION: &str = "\
-Search the store's memories by meaning, or the GRAVEYARD of deleted documents when `deleted` is \
-true. Live and deleted results are never merged — a tombstone hit gives `type`/`key`/`distance`/\
-`deleted_at` and no body, because a deleted document is a name to look up rather than text to read \
-(`memory_history KEY` holds what it said). `memory_search` is the filterable alias.";
+Search the store's memories by meaning (chunk embeddings). Deleted memories and old versions are \
+lexical-only: use `memory_history_search` for past/deleted text. `memory_search` is the filterable alias.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -319,20 +317,13 @@ pub struct SemanticSearchParams {
     #[schemars(description = "Phrase to hunt with, matched against each document's embedding.")]
     pub query: Option<String>,
     #[serde(default)]
-    #[schemars(
-        description = "Search the GRAVEYARD: documents that were deleted. Never merged with live hits — it is a different index. Returns keys and `deleted_at`, never bodies."
-    )]
-    pub deleted: Option<bool>,
-    #[serde(default)]
     #[schemars(description = "Most hits to bring back (default = configured k).")]
     pub k: Option<usize>,
     #[serde(default)]
     #[schemars(description = "Cosine-distance ceiling (0-2). Smaller = closer.")]
     pub max_distance: Option<f32>,
     #[serde(default)]
-    #[schemars(
-        description = "Extra hit fields for live hits (tombstones always return `type`, `key`, `distance`, `deleted_at`)."
-    )]
+    #[schemars(description = "Extra hit fields for hits.")]
     pub fields: Vec<Field>,
 }
 

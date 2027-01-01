@@ -209,7 +209,7 @@ pub fn timings(
     queries: &[String],
     k: usize,
 ) -> Result<Timings> {
-    let rows = crate::index::vec::count(conn)?;
+    let rows = crate::index::vec::chunk_count(conn)?;
     if let Some(first) = samples.first() {
         embedder.embed_one(first)?;
     }

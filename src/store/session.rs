@@ -331,23 +331,11 @@ impl Session {
     }
 
     pub fn vectors_of(&self, kind: &str) -> Result<i64> {
-        crate::index::vec::count_of(&self.conn, kind)
-    }
-
-    pub fn search_deleted(
-        &self,
-        text: &str,
-        k: usize,
-        max_distance: Option<f32>,
-    ) -> Result<Vec<crate::index::vec::Tombstone>> {
-        self.encoder.with(|e| {
-            let vector = e.embed_query(text)?;
-            crate::index::vec::knn_deleted(
-                &self.conn,
-                &vector,
-                &crate::index::vec::Knn { k, max_distance },
-            )
-        })
+        if kind == "memory" {
+            crate::index::vec::chunk_memories(&self.conn)
+        } else {
+            Ok(0)
+        }
     }
 
     pub fn search(&self, q: &Query) -> Result<Bundle> {

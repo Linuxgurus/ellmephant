@@ -40,32 +40,6 @@ impl MemoryServer {
             ));
         }
         let k = p.k.unwrap_or(5).max(1);
-        if p.deleted.unwrap_or(false) {
-            let md = p.max_distance;
-            let hits = self
-                .with_read("semantic_search", move |s| s.search_deleted(&query, k, md))
-                .await?;
-            let hits: Vec<serde_json::Value> = hits
-                .into_iter()
-                .map(|t| {
-                    serde_json::json!({
-                        "type": t.kind,
-                        "key": t.key,
-                        "distance": t.distance,
-                        "deleted_at": t.deleted_at,
-                    })
-                })
-                .collect();
-            tracing::info!(
-                tool = "semantic_search",
-                deleted = true,
-                hits = hits.len(),
-                "graveyard searched"
-            );
-            return Ok(serde_json::to_string(
-                &serde_json::json!({ "deleted": true, "hits": hits }),
-            )?);
-        }
         let fields = Fields::selection(p.fields);
         let log_k = query.clone();
         let qtext = query.clone();

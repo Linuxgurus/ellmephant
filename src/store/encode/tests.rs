@@ -105,7 +105,9 @@ fn encode_one_writes_the_vector_and_settles_the_entry() {
     queue_owed(&conn, &embedder, "a", "alpha");
     let id = id_of(&conn, "a");
     assert!(
-        index::vec::get(&conn, id).unwrap().is_none(),
+        index::vec::chunk_vector(&conn, id * index::vec::CHUNK_STRIDE)
+            .unwrap()
+            .is_none(),
         "precondition"
     );
 
@@ -113,7 +115,9 @@ fn encode_one_writes_the_vector_and_settles_the_entry() {
 
     assert_eq!(pending(&conn).unwrap(), 0, "the entry settled");
     assert!(
-        index::vec::get(&conn, id).unwrap().is_some(),
+        index::vec::chunk_vector(&conn, id * index::vec::CHUNK_STRIDE)
+            .unwrap()
+            .is_some(),
         "the vector landed"
     );
 }
@@ -173,8 +177,12 @@ fn memory_documents_are_queued_owed_and_claimed() {
     let vector = embedder.embed_one(claim.doc()).unwrap();
     settle_encoded(&conn, &claim, &vector).unwrap();
     assert_eq!(pending(&conn).unwrap(), 0);
-    assert!(index::vec::get(&conn, claim.id).unwrap().is_some());
-    assert_eq!(index::vec::count_of(&conn, "memory").unwrap(), 1);
+    assert!(
+        index::vec::chunk_vector(&conn, claim.id * index::vec::CHUNK_STRIDE)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(index::vec::chunk_memories(&conn).unwrap(), 1);
 
     let p = Projection {
         stale: false,
@@ -213,7 +221,9 @@ fn drain_empties_the_queue_and_reports_how_much_it_did() {
     assert_eq!(pending(&conn).unwrap(), 0);
     for key in ["a", "b", "c"] {
         assert!(
-            index::vec::get(&conn, id_of(&conn, key)).unwrap().is_some(),
+            index::vec::chunk_vector(&conn, id_of(&conn, key) * index::vec::CHUNK_STRIDE)
+                .unwrap()
+                .is_some(),
             "{key} is searchable"
         );
     }
@@ -265,7 +275,9 @@ fn drain_claims_and_embeds_in_batches() {
             ))
             .unwrap();
         assert_eq!(
-            index::vec::get(&conn, id_of(&conn, key)).unwrap().unwrap(),
+            index::vec::chunk_vector(&conn, id_of(&conn, key) * index::vec::CHUNK_STRIDE)
+                .unwrap()
+                .unwrap(),
             want,
             "{key} has the vector for its current text"
         );
@@ -304,17 +316,17 @@ fn a_batch_failure_falls_back_so_one_bad_document_does_not_poison_the_rest() {
     assert_eq!(pending(&conn).unwrap(), 1);
     assert_eq!(next(&conn, &none()).unwrap().unwrap().keyslug, slug("bad"));
     assert!(
-        index::vec::get(&conn, id_of(&conn, "good"))
+        index::vec::chunk_vector(&conn, id_of(&conn, "good") * index::vec::CHUNK_STRIDE)
             .unwrap()
             .is_some()
     );
     assert!(
-        index::vec::get(&conn, id_of(&conn, "also-good"))
+        index::vec::chunk_vector(&conn, id_of(&conn, "also-good") * index::vec::CHUNK_STRIDE)
             .unwrap()
             .is_some()
     );
     assert!(
-        index::vec::get(&conn, id_of(&conn, "bad"))
+        index::vec::chunk_vector(&conn, id_of(&conn, "bad") * index::vec::CHUNK_STRIDE)
             .unwrap()
             .is_none()
     );
@@ -356,7 +368,11 @@ fn claim_and_settle_carry_a_job_across_the_embed() {
     let vector = embedder.embed_one(claimed.doc()).unwrap();
     settle_encoded(&conn, &claimed, &vector).unwrap();
     assert_eq!(pending(&conn).unwrap(), 0);
-    assert!(index::vec::get(&conn, id_of(&conn, "a")).unwrap().is_some());
+    assert!(
+        index::vec::chunk_vector(&conn, id_of(&conn, "a") * index::vec::CHUNK_STRIDE)
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]
@@ -379,14 +395,18 @@ fn a_failed_embed_keeps_its_entry_so_the_staleness_stays_visible() {
     queue_owed(&conn, &real, "a", "alpha");
     let id = id_of(&conn, "a");
     drain(&conn, &real, 10).unwrap();
-    let current = index::vec::get(&conn, id).unwrap().expect("indexed");
+    let current = index::vec::chunk_vector(&conn, id * index::vec::CHUNK_STRIDE)
+        .unwrap()
+        .expect("indexed");
     assert_eq!(missing(&conn).unwrap().len(), 0, "nothing is missing");
 
     crate::store::add(&conn, &mem("a", "alpha, revised")).unwrap();
     assert_eq!(drain(&conn, &Broken, 10).unwrap(), 1);
 
     assert_eq!(
-        index::vec::get(&conn, id).unwrap().unwrap(),
+        index::vec::chunk_vector(&conn, id * index::vec::CHUNK_STRIDE)
+            .unwrap()
+            .unwrap(),
         current,
         "the vector still describes the previous text"
     );
@@ -404,7 +424,12 @@ fn a_failed_embed_keeps_its_entry_so_the_staleness_stays_visible() {
 
     assert_eq!(drain(&conn, &real, 10).unwrap(), 1);
     assert_eq!(pending(&conn).unwrap(), 0);
-    assert_ne!(index::vec::get(&conn, id).unwrap().unwrap(), current);
+    assert_ne!(
+        index::vec::chunk_vector(&conn, id * index::vec::CHUNK_STRIDE)
+            .unwrap()
+            .unwrap(),
+        current
+    );
 }
 
 #[test]
@@ -460,10 +485,12 @@ fn missing_names_the_documents_that_have_no_vector() {
     drain(&conn, &embedder, 10).unwrap();
     assert_eq!(missing(&conn).unwrap().len(), 0, "all indexed");
 
-    conn.execute(
-        "DELETE FROM document_vec WHERE vector_id = ?1",
-        [id_of(&conn, "a")],
-    )
+    let aid = id_of(&conn, "a");
+    conn.execute_batch(&format!(
+        "DELETE FROM memory_chunk_vec WHERE vector_id = {0} * 1000;
+         DELETE FROM memory_chunk WHERE memory_id = {0};",
+        aid
+    ))
     .unwrap();
     let m = missing(&conn).unwrap();
     assert_eq!(m.len(), 1);
@@ -483,7 +510,9 @@ fn a_write_queues_the_document_and_writes_no_vector() {
 
     assert_eq!(pending(&conn).unwrap(), 1, "the write queued a document");
     assert!(
-        index::vec::get(&conn, id_of(&conn, "a")).unwrap().is_none(),
+        index::vec::chunk_vector(&conn, id_of(&conn, "a") * index::vec::CHUNK_STRIDE)
+            .unwrap()
+            .is_none(),
         "nothing has been embedded yet"
     );
     assert_eq!(

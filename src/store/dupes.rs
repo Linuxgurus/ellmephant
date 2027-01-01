@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::Connection;
 use serde::Serialize;
@@ -91,50 +91,70 @@ fn find_with_facts(
             rows.into_values().map(|f| (f.key.clone(), f)).collect(),
         ));
     }
-    let k = (NEIGHBOURS + 1).min(rows.len());
-
-    let mut seen: HashSet<(i64, i64)> = HashSet::new();
-    let mut pairs: Vec<DupePair> = Vec::new();
-    for &id in rows.keys() {
-        let Some(vector) = vec::get(conn, id)? else {
+    let chunks = vec::chunk_vectors(conn)?;
+    let total_chunks = vec::chunk_count(conn)?.max(0) as usize;
+    if chunks.is_empty() || total_chunks < 2 {
+        return Ok((
+            Vec::new(),
+            rows.into_values().map(|f| (f.key.clone(), f)).collect(),
+        ));
+    }
+    let k = (NEIGHBOURS + 1).saturating_mul(8).min(total_chunks).max(2);
+    let mut best_pairs: HashMap<(i64, i64), f32> = HashMap::new();
+    for (id, vector) in &chunks {
+        if !rows.contains_key(id) {
             continue;
-        };
-        for (other, distance) in vec::knn(
+        }
+        let hits = vec::knn_chunks_each(
             conn,
-            &vector,
+            vector,
             &Knn {
                 k,
-                max_distance: None,
+                max_distance: Some(max_distance),
             },
             Some("memory"),
-        )? {
-            if other == id || distance > max_distance {
+        )?;
+        for (other, distance) in hits {
+            if other == *id || distance > max_distance {
                 continue;
             }
-            let (lo, hi) = if id < other { (id, other) } else { (other, id) };
-            if !seen.insert((lo, hi)) {
+            let (lo, hi) = if *id < other {
+                (*id, other)
+            } else {
+                (other, *id)
+            };
+            if !rows.contains_key(&lo) || !rows.contains_key(&hi) {
                 continue;
             }
-            let (Some(fact_a), Some(fact_b)) = (rows.get(&lo), rows.get(&hi)) else {
-                continue;
-            };
-            let view = PairView {
-                a: fact_a,
-                b: fact_b,
-            };
-            let signals = pair_signals(&view);
-            pairs.push(DupePair {
-                key_a: fact_a.key.clone(),
-                title_a: fact_a.title.clone(),
-                key_b: fact_b.key.clone(),
-                title_b: fact_b.title.clone(),
-                distance,
-                class: classify_view_with_signals(&view, &signals),
-                shared_identifiers: signals.shared_identifiers,
-                title_jaccard: signals.title_jaccard,
-                same_mechanism: signals.same_mechanism,
-            });
+            let entry = best_pairs.entry((lo, hi)).or_insert(distance);
+            if distance < *entry {
+                *entry = distance;
+            }
         }
+    }
+    let mut pairs: Vec<DupePair> = Vec::new();
+    let mut ranked: Vec<((i64, i64), f32)> = best_pairs.into_iter().collect();
+    ranked.sort_by(|a, b| a.1.total_cmp(&b.1));
+    for ((lo, hi), distance) in ranked.into_iter().take(limit) {
+        let (Some(fact_a), Some(fact_b)) = (rows.get(&lo), rows.get(&hi)) else {
+            continue;
+        };
+        let view = PairView {
+            a: fact_a,
+            b: fact_b,
+        };
+        let signals = pair_signals(&view);
+        pairs.push(DupePair {
+            key_a: fact_a.key.clone(),
+            title_a: fact_a.title.clone(),
+            key_b: fact_b.key.clone(),
+            title_b: fact_b.title.clone(),
+            distance,
+            class: classify_view_with_signals(&view, &signals),
+            shared_identifiers: signals.shared_identifiers,
+            title_jaccard: signals.title_jaccard,
+            same_mechanism: signals.same_mechanism,
+        });
     }
     pairs.sort_by(|a, b| a.distance.total_cmp(&b.distance));
     pairs.truncate(limit);

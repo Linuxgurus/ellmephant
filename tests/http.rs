@@ -1497,8 +1497,11 @@ async fn search_says_so_when_the_index_is_empty() {
     }
 
     let (status, body, _) = get(&app, "/search?q=words%20worth%20finding&format=json").await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    assert!(body.contains("index unavailable"), "{body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body.contains("idx-a"),
+        "lexical search still answers: {body}"
+    );
 
     let empty = tempfile::tempdir().unwrap();
     let app = app_with_token(empty.path(), "tok");

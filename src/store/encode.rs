@@ -1,6 +1,6 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::embed::{Embedder, l2_normalize, projection};
+use crate::embed::{Embedder, projection};
 use crate::error::{Error, Result};
 use crate::index;
 use crate::store::links::Kind;
@@ -202,26 +202,6 @@ pub fn settle_chunks(
         ));
     }
     index::vec::ensure(conn, dim)?;
-    let averaged = if vectors.len() == 1 {
-        vectors[0].clone()
-    } else {
-        let mut sum = vec![0.0f32; dim];
-        let mut total = 0.0f32;
-        for (chunk, vector) in chunks.iter().zip(vectors) {
-            let weight = chunk.chars().count().max(1) as f32;
-            for (acc, value) in sum.iter_mut().zip(vector) {
-                *acc += value * weight;
-            }
-            total += weight;
-        }
-        if total > 0.0 {
-            for value in &mut sum {
-                *value /= total;
-            }
-        }
-        l2_normalize(&mut sum);
-        sum
-    };
     let tx = conn.unchecked_transaction()?;
     let (kind, key) = Kind::from_keyslug(&claim.keyslug).ok_or_else(|| {
         Error::Config(format!(
@@ -229,7 +209,6 @@ pub fn settle_chunks(
             claim.keyslug
         ))
     })?;
-    index::vec::upsert(&tx, claim.id, kind.as_str(), key, &averaged)?;
     index::vec::upsert_chunks(&tx, claim.id, kind.as_str(), key, vectors)?;
     settle(&tx, &claim.keyslug, &claim.claimed_content)?;
     tx.commit()?;
@@ -329,7 +308,8 @@ pub fn drain(conn: &Connection, embedder: &dyn Embedder, limit: usize) -> Result
 }
 
 pub fn missing(conn: &Connection) -> Result<Vec<(String, String)>> {
-    let indexed: std::collections::HashSet<i64> = index::vec::ids(conn)?.into_iter().collect();
+    let indexed: std::collections::HashSet<i64> =
+        index::vec::chunk_memory_ids(conn)?.into_iter().collect();
     let mut stmt = conn.prepare(
         "SELECT id, key, title, body FROM memory
           WHERE keep_until IS NULL OR keep_until > datetime('now')

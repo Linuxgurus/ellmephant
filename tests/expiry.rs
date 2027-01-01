@@ -112,12 +112,18 @@ fn an_expired_row_is_absent_at_the_instant_not_at_the_sweep() -> Result<()> {
         0,
         "no version survives"
     );
-    let tombstone: i64 = conn.query_row(
-        "SELECT count(*) FROM document_vec_deleted WHERE vector_id = ?1",
+    let tables: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE name IN ('document_vec', 'document_vec_deleted')",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(tables, 0, "no tombstone/document_vec tables exist");
+    let chunks: i64 = conn.query_row(
+        "SELECT count(*) FROM memory_chunk WHERE memory_id = ?1",
         [doomed],
         |r| r.get(0),
     )?;
-    assert_eq!(tombstone, 0, "no tombstone remembers the key");
+    assert_eq!(chunks, 0, "no chunk owes the expired row");
     let queued: i64 = conn.query_row(
         "SELECT count(*) FROM encode_queue WHERE keyslug = 'memory:doomed'",
         [],

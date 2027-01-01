@@ -15,6 +15,7 @@ pub fn fingerprint() -> String {
     h.update(memory.as_bytes());
     h.update(b"\0");
     h.update(extra.as_bytes());
+    h.update(b"\0chunk-vectors:v1");
     crate::hex::encode(&h.finalize())
 }
 
@@ -80,7 +81,7 @@ mod tests {
     fn the_fingerprint_is_the_sha256_of_the_probe_document() {
         assert_eq!(
             fingerprint(),
-            "af72560f7b901dcf3226588cf479cb5828b6d0924f71f14c7d3c955664b42e33"
+            "80b57b7cdb9ab32c2830ee36e5feb5de0b3e09340f92467e8b85801c5843b5d1"
         );
     }
 }

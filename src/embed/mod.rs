@@ -22,6 +22,10 @@ pub trait Embedder: Send + Sync {
     fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
         self.embed_one(text)
     }
+
+    fn chunk_document(&self, key: &str, title: &str, body: &str) -> Result<Vec<String>> {
+        Ok(vec![projection::embed_document(key, title, body)])
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

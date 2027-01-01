@@ -25,6 +25,24 @@ impl Estimate {
     }
 }
 
+const CHUNK_WINDOW: usize = 384;
+const CHUNK_OVERLAP: usize = 48;
+const CHARS_PER_TOKEN: f64 = 2.2;
+
+pub fn estimate_chunks(rows: &[(String, String, String)]) -> usize {
+    rows.iter()
+        .map(|(key, title, body)| {
+            let chars = key.chars().count() + title.chars().count() + body.chars().count() + 2;
+            let tokens = (chars as f64 / CHARS_PER_TOKEN).ceil() as usize;
+            if tokens <= CHUNK_WINDOW {
+                1
+            } else {
+                1 + (tokens - CHUNK_WINDOW).div_ceil(CHUNK_WINDOW - CHUNK_OVERLAP)
+            }
+        })
+        .sum()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rebuild {
     Current,
@@ -58,7 +76,7 @@ pub fn reindex(conn: &Connection, cfg: &crate::config::Config) -> Result<Rebuild
         let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         mapped.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    let documents = rows.len();
+    let documents = estimate_chunks(&rows);
     let estimate = Estimate::of(documents);
 
     if !cfg.rebuild_allow_over_budget && documents as u64 > cfg.rebuild_max_documents {
@@ -205,7 +223,7 @@ pub fn reembed_on_spec_change(
     }
 
     let rows = live_documents(conn)?;
-    let documents = rows.len();
+    let documents = estimate_chunks(&rows);
     let estimate = Estimate::of(documents);
     let rebuilt = index::vec::stored_dim(conn)? != Some(cfg.dim);
     if !cfg.rebuild_allow_over_budget && documents as u64 > cfg.rebuild_max_documents {

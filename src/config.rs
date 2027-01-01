@@ -105,7 +105,7 @@ impl Default for Config {
             default_max_distance: Some(DEFAULT_MAX_DISTANCE),
             port: DEFAULT_PORT,
             encode_interval_ms: 1_000,
-            rebuild_max_documents: 3_000,
+            rebuild_max_documents: 10_000,
             rebuild_allow_over_budget: false,
             history_keep: DEFAULT_HISTORY_KEEP,
         }

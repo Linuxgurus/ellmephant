@@ -20,7 +20,7 @@ pub const MAX_DIM: usize = 1024;
 
 pub const DEFAULT_HISTORY_KEEP: usize = 3;
 
-pub const DEFAULT_MAX_DISTANCE: f32 = 0.20;
+pub const DEFAULT_MAX_DISTANCE: f32 = 0.52;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
@@ -88,16 +88,17 @@ pub struct Config {
     pub rebuild_max_documents: u64,
     pub rebuild_allow_over_budget: bool,
     pub history_keep: usize,
+    pub gguf_file: String,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            model: "intfloat/multilingual-e5-base".to_string(),
+            model: "Qwen/Qwen3-Embedding-0.6B".to_string(),
             revision: "main".to_string(),
             cache_dir: String::new(),
             offline: false,
-            dim: 768,
+            dim: 1024,
             precision: "bf16".to_string(),
             device: "cpu".to_string(),
             instruction: DEFAULT_INSTRUCTION.to_string(),
@@ -108,11 +109,21 @@ impl Default for Config {
             rebuild_max_documents: 10_000,
             rebuild_allow_over_budget: false,
             history_keep: DEFAULT_HISTORY_KEEP,
+            gguf_file: String::new(),
         }
     }
 }
 
 impl Config {
+    pub fn vec_model_id(&self) -> String {
+        let file = self.gguf_file.trim();
+        if file.is_empty() {
+            self.model.clone()
+        } else {
+            format!("{}::{}", self.model, file)
+        }
+    }
+
     pub fn load(paths: &Paths) -> Result<Self> {
         let path = paths.config();
         let cfg = if path.exists() {

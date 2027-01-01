@@ -98,7 +98,7 @@ impl Session {
     pub fn open(paths: Paths, cfg: Config, spec: model::Spec) -> Result<Self> {
         let conn = db::open_with(&paths, &cfg)?;
         let encoder = Encoder::new(spec, cfg.clone());
-        let vec_spec = VecSpec::new(cfg.model.clone(), cfg.dim);
+        let vec_spec = VecSpec::new(cfg.vec_model_id(), cfg.dim);
         if maintain::spec_changed(&conn, &vec_spec, &cfg.instruction)? {
             encoder.warm()?;
         }
@@ -139,7 +139,7 @@ impl Session {
     }
 
     pub fn vec_spec(&self) -> VecSpec {
-        VecSpec::new(self.cfg.model.clone(), self.cfg.dim)
+        VecSpec::new(self.cfg.vec_model_id(), self.cfg.dim)
     }
 
     pub fn default_k(&self) -> usize {

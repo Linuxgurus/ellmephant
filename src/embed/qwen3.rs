@@ -357,6 +357,28 @@ mod real {
                 .ok_or_else(|| Error::Config("empty embed batch".into()))
         }
 
+        fn encode_raw(&self, text: &str) -> Result<Vec<u32>> {
+            let encoded = self
+                .tokenizer
+                .encode(text, false)
+                .map_err(|e| Error::Config(format!("tokenize: {e}")))?;
+            Ok(encoded.get_ids().to_vec())
+        }
+
+        fn chunk_document(&self, key: &str, title: &str, body: &str) -> Result<Vec<String>> {
+            crate::embed::chunk_document_with(
+                key,
+                title,
+                body,
+                |text| self.encode_raw(text),
+                |ids| {
+                    self.tokenizer
+                        .decode(ids, false)
+                        .map_err(|e| Error::Config(format!("decode chunk: {e}")))
+                },
+            )
+        }
+
         pub fn instruction(&self) -> &str {
             &self.instruction
         }
@@ -393,6 +415,10 @@ mod real {
                 format!("Instruct: {}\nQuery: {text}", self.instruction)
             };
             self.embed_text(&prefixed)
+        }
+
+        fn chunk_document(&self, key: &str, title: &str, body: &str) -> Result<Vec<String>> {
+            Qwen3Embedder::chunk_document(self, key, title, body)
         }
     }
 }

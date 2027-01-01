@@ -94,6 +94,7 @@ fn spec(root: &Path) -> Spec {
         endpoint: ENDPOINT.to_string(),
         offline: false,
         force: false,
+        gguf_file: None,
     }
 }
 

@@ -1,16 +1,17 @@
 # Copy to ~/.ellmephant/config.toml and edit. Flags override these; these override the
 # built-in defaults. Every field is optional.
 
-model = "intfloat/multilingual-e5-base"  # HF repo id (E5 family or Qwen3-Embedding)
+model = "Qwen/Qwen3-Embedding-0.6B"  # HF repo id (E5 family or Qwen3-Embedding)
 revision = "main"                      # branch/tag (resolved once to a sha) or a pinned sha
 cache_dir = ""                         # weights cache root; empty = ~/.ellmephant/models
 offline = false                        # true = never open a socket (SPEC §6.4)
-dim = 768                              # must match the model; frozen at CREATE, change triggers re-embed
+dim = 1024                             # must match the model; frozen at CREATE, change triggers re-embed
 precision = "bf16"                     # bf16 (default) | f16
 device = "cpu"                         # cpu | metal
 instruction = "Given a question, retrieve relevant memories"  # Qwen3 query side; E5 uses fixed prefixes
+gguf_file = ""                         # non-empty selects a GGUF weight file (tokenizer comes from its metadata); the production chart uses Qwen3-Embedding-0.6B.Q4_K_M.gguf
 default_k = 5                          # search result count
-default_max_distance = 0.20            # cosine-distance ceiling when a search omits it; null = off
+default_max_distance = 0.52            # cosine-distance ceiling when a search omits it; null = off
 port = 8888                            # MCP HTTP port (`mcp --stdio` ignores it)
 
 # How long the encode worker sleeps between jobs, in milliseconds. It is also the worker's idle poll

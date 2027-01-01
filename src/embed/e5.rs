@@ -51,9 +51,6 @@ mod real {
     const FORWARD_BATCH: usize = 8;
     const QUERY_PREFIX: &str = "query: ";
     const PASSAGE_PREFIX: &str = "passage: ";
-    const DOC_CHUNK_WINDOW: usize = 384;
-    const DOC_CHUNK_OVERLAP: usize = 48;
-    const DOC_MIN_TAIL: usize = 24;
 
     fn candle(err: candle_core::Error, what: &str) -> Error {
         Error::Model(format!("{what}: {err}"))
@@ -286,46 +283,17 @@ mod real {
         }
 
         fn chunk_document(&self, key: &str, title: &str, body: &str) -> Result<Vec<String>> {
-            let header = [key.trim(), title.trim()]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n");
-            let header = if header.is_empty() {
-                String::new()
-            } else {
-                format!("{header}\n")
-            };
-            let header_len = self.encode_raw(&header)?.len();
-            let max_body = DOC_CHUNK_WINDOW.saturating_sub(header_len).max(32);
-            let ids = self.encode_raw(body)?;
-            if ids.len() <= max_body {
-                return Ok(vec![format!("{header}{body}")]);
-            }
-            let stride = max_body.saturating_sub(DOC_CHUNK_OVERLAP).max(1);
-            let mut out: Vec<String> = Vec::new();
-            let mut start = 0usize;
-            while start < ids.len() {
-                let end = (start + max_body).min(ids.len());
-                let text = self
-                    .tokenizer
-                    .decode(&ids[start..end], false)
-                    .map_err(|e| Error::Config(format!("decode chunk: {e}")))?;
-                let text = text.trim();
-                if end - start < DOC_MIN_TAIL && !out.is_empty() {
-                    if let Some(last) = out.last_mut() {
-                        last.push(' ');
-                        last.push_str(text);
-                    }
-                    break;
-                }
-                out.push(format!("{header}{text}"));
-                if end == ids.len() {
-                    break;
-                }
-                start += stride;
-            }
-            Ok(out)
+            crate::embed::chunk_document_with(
+                key,
+                title,
+                body,
+                |text| self.encode_raw(text),
+                |ids| {
+                    self.tokenizer
+                        .decode(ids, false)
+                        .map_err(|e| Error::Config(format!("decode chunk: {e}")))
+                },
+            )
         }
     }
 

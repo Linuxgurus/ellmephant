@@ -773,7 +773,7 @@ async fn memory_search_honours_the_default_max_distance() {
         serde_json::from_str(&text(&default_page)).expect("search json");
     assert_eq!(
         default_page["search"]["max_distance"],
-        serde_json::json!(0.20)
+        serde_json::json!(0.52)
     );
     let keys: Vec<&str> = default_page["hits"]
         .as_array()

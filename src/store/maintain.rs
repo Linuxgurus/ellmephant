@@ -109,7 +109,7 @@ pub fn reindex(conn: &Connection, cfg: &crate::config::Config) -> Result<Rebuild
     index::vec::clear_all(&tx)?;
     short_term_vec::clear(&tx)?;
     short_term_vec::reset_encoded(&tx)?;
-    meta::set(&tx, meta::MODEL, &cfg.model)?;
+    meta::set(&tx, meta::MODEL, &cfg.vec_model_id())?;
     meta::set(&tx, meta::INSTRUCTION, &cfg.instruction)?;
     meta::set(&tx, meta::PROJECTION, &projection::fingerprint())?;
     meta::set(
@@ -216,7 +216,7 @@ pub fn reembed_on_spec_change(
     conn: &Connection,
     cfg: &crate::config::Config,
 ) -> Result<Option<Report>> {
-    let spec = VecSpec::new(cfg.model.clone(), cfg.dim);
+    let spec = VecSpec::new(cfg.vec_model_id(), cfg.dim);
     if !spec_changed(conn, &spec, &cfg.instruction)? {
         record_spec(conn, &spec, &cfg.instruction)?;
         return Ok(None);
@@ -273,7 +273,7 @@ pub fn reembed_on_spec_change(
     short_term_vec::clear(&tx)?;
     short_term_vec::reset_encoded(&tx)?;
     meta::set(&tx, meta::DIM, &cfg.dim.to_string())?;
-    meta::set(&tx, meta::MODEL, &cfg.model)?;
+    meta::set(&tx, meta::MODEL, &cfg.vec_model_id())?;
     meta::set(&tx, meta::INSTRUCTION, &cfg.instruction)?;
     meta::set(&tx, meta::PROJECTION, &projection::fingerprint())?;
     meta::set(

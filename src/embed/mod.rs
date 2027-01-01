@@ -1,12 +1,14 @@
 pub mod e5;
 pub mod projection;
 pub mod qwen3;
+#[cfg(feature = "encoder")]
+pub mod qwen3_gguf;
 pub mod tokenize;
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 pub trait Embedder: Send + Sync {
     fn dim(&self) -> usize;
@@ -26,6 +28,64 @@ pub trait Embedder: Send + Sync {
     fn chunk_document(&self, key: &str, title: &str, body: &str) -> Result<Vec<String>> {
         Ok(vec![projection::embed_document(key, title, body)])
     }
+}
+
+#[cfg(feature = "encoder")]
+pub(crate) const DOC_CHUNK_WINDOW: usize = 384;
+#[cfg(feature = "encoder")]
+pub(crate) const DOC_CHUNK_OVERLAP: usize = 48;
+#[cfg(feature = "encoder")]
+pub(crate) const DOC_MIN_TAIL: usize = 24;
+
+#[cfg(feature = "encoder")]
+pub(crate) fn chunk_document_with<E, D>(
+    key: &str,
+    title: &str,
+    body: &str,
+    encode: E,
+    decode: D,
+) -> Result<Vec<String>>
+where
+    E: Fn(&str) -> Result<Vec<u32>>,
+    D: Fn(&[u32]) -> Result<String>,
+{
+    let header = [key.trim(), title.trim()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let header = if header.is_empty() {
+        String::new()
+    } else {
+        format!("{header}\n")
+    };
+    let header_len = encode(&header)?.len();
+    let max_body = DOC_CHUNK_WINDOW.saturating_sub(header_len).max(32);
+    let ids = encode(body)?;
+    if ids.len() <= max_body {
+        return Ok(vec![format!("{header}{body}")]);
+    }
+    let stride = max_body.saturating_sub(DOC_CHUNK_OVERLAP).max(1);
+    let mut out: Vec<String> = Vec::new();
+    let mut start = 0usize;
+    while start < ids.len() {
+        let end = (start + max_body).min(ids.len());
+        let text = decode(&ids[start..end])?;
+        let text = text.trim();
+        if end - start < DOC_MIN_TAIL && !out.is_empty() {
+            if let Some(last) = out.last_mut() {
+                last.push(' ');
+                last.push_str(text);
+            }
+            break;
+        }
+        out.push(format!("{header}{text}"));
+        if end == ids.len() {
+            break;
+        }
+        start += stride;
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +165,25 @@ pub(crate) fn load_embedder(
         return Ok(Box::new(e5::E5Embedder::load(&dir, &opts)?));
     }
     if qwen3::matches(&cfg.model) {
+        if !cfg.gguf_file.trim().is_empty() {
+            #[cfg(feature = "encoder")]
+            {
+                let path = dir.join(cfg.gguf_file.trim());
+                if !path.is_file() {
+                    return Err(Error::Model(format!(
+                        "quantized weights missing: {}",
+                        path.display()
+                    )));
+                }
+                let id = cfg.vec_model_id();
+                let opts = qwen3_gguf::Options::new(&id, cfg.dim, &cfg.device, &cfg.instruction);
+                return Ok(Box::new(qwen3_gguf::Qwen3GgufEmbedder::load(&path, &opts)?));
+            }
+            #[cfg(not(feature = "encoder"))]
+            return Err(Error::Unsupported(
+                "GGUF weights need the `encoder` feature".into(),
+            ));
+        }
         let mut opts = qwen3::Options::new(cfg.dim, &cfg.device, &cfg.precision, &cfg.instruction);
         opts.model_id = &cfg.model;
         return Ok(Box::new(qwen3::Qwen3Embedder::load(&dir, &opts)?));

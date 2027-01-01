@@ -1,0 +1,30 @@
+# syntax=docker/dockerfile:1
+#
+# The per-run TEMP gate image: repo source + toolchain + dependencies, built ONCE by the `image` job
+# and then used by BOTH the `lint` and `test` jobs (no second clone, no second crate download).
+#
+# FROM the dependency image when one exists for this lockfile (Dockerfile.gate-builder); on a miss
+# it starts from rust:1-bookworm and pays the dependency compile once here, still shared by lint and
+# test. The image is pushed to Harbor as ellmephant-gate:gate-<sha> and deleted by the cleanup job.
+ARG BUILDER=harbor.vn.linuxguru.net/dockerhub/library/rust:1-bookworm
+FROM ${BUILDER}
+
+WORKDIR /src
+
+# Must match Dockerfile.gate-builder and the gate Jobs: no debug info, no incremental.
+ENV CARGO_PROFILE_DEV_DEBUG=0
+ENV CARGO_PROFILE_TEST_DEBUG=0
+ENV CARGO_INCREMENTAL=0
+
+# `.dockerignore` keeps target/, .git/ and the scratch dir out of the context.
+COPY . .
+
+# Cargo fingerprints by mtime; when the builder image is newer than the checkout, touch the source
+# so the stub artifacts are invalidated.
+RUN if [ -d benches ]; then find src tests benches -type f -exec touch {} +; else find src tests -type f -exec touch {} +; fi
+
+# Present in the dependency image; installed here for the rust:1-bookworm fallback.
+RUN rustup component add rustfmt clippy
+
+# One network step, in the image, so lint and test neither download crates nor fail differently.
+RUN cargo fetch --locked

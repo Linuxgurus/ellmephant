@@ -1,11 +1,10 @@
 name: test
 
-# The gate: build Dockerfile.test in a build pod and fail on a red build. Every branch that can
-# publish runs it; the publishing workflows wait for this status (issue #309).
+# Pull-request gate: one build pod builds the temp gate image, lints it, then tests it (sequential
+# steps, fail closed). Dev/main pushes run the same gate inside publish-dev / publish before tagging.
 on:
-  push:
-    branches: [dev, main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
@@ -21,7 +20,7 @@ jobs:
           sudo mv kubectl /usr/local/bin/kubectl
           kubectl version --client
 
-      - name: build the gate image in a build pod
+      - name: build, lint and test in a gate pod
         env:
           CI_KUBECONFIG: ${{ secrets.CI_KUBECONFIG }}
           SHA: ${{ github.sha }}
@@ -31,3 +30,4 @@ jobs:
           echo "$CI_KUBECONFIG" | base64 -d > "$RUNNER_TEMP/kubeconfig"
           export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
           .forgejo/scripts/gate.sh
+

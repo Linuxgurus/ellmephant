@@ -24,9 +24,6 @@ on:
   pull_request:
     types: [synchronize]
 
-permissions:
-  issues: write
-
 jobs:
   drop:
     runs-on: ubuntu-latest

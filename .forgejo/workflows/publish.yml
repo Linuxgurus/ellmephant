@@ -63,21 +63,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # test.yml is the gate; publish waits for its status on this commit.
-  guard:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: wait for the test gate
-        env:
-          TOKEN: ${{ github.token }}
-          SHA: ${{ github.sha }}
-          REPO: ${{ github.repository }}
-          API: ${{ github.server_url }}
-        run: .forgejo/scripts/wait-for-test.sh "$API" "$REPO" "$SHA"
-
   publish:
-    needs: guard
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -90,6 +76,25 @@ jobs:
       # The release's identity comes from the one source of truth: the TAG if this run is a tag push,
       # otherwise `Cargo.toml`. A tag wins because a tag is the deliberate act; the file is the
       # version a normal merge carries.
+      - name: install kubectl
+        run: |
+          set -eu
+          curl -sSLo kubectl "https://dl.k8s.io/release/v1.36.5/bin/linux/amd64/kubectl"
+          chmod +x kubectl
+          sudo mv kubectl /usr/local/bin/kubectl
+          kubectl version --client
+
+      - name: build, lint and test in a gate pod
+        env:
+          CI_KUBECONFIG: ${{ secrets.CI_KUBECONFIG }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          echo "$CI_KUBECONFIG" | base64 -d > "$RUNNER_TEMP/kubeconfig"
+          export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
+          .forgejo/scripts/gate.sh
+
       - name: Read the release version
         id: ver
         run: |

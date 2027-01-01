@@ -5,7 +5,7 @@ name: gate-builder
 #
 # Built only when something that decides the gate's dependency set changes, and tagged with a
 # fingerprint of exactly those inputs — the same tag `.forgejo/workflows/test.yml` looks for. A miss
-# there is not an error: the gate falls back to `rust:1-bookworm` and pays the compile it always
+# there is not an error: the gate falls back to `harbor.vn.linuxguru.net/dockerhub/library/rust:1-bookworm` and pays the compile it always
 # used to. That is why this can be added without a coordinated release.
 on:
   push:
@@ -13,8 +13,8 @@ on:
     paths:
       - Cargo.toml
       - Cargo.lock
-      - Dockerfile.test
       - Dockerfile.gate-builder
+      - Dockerfile.gate
       - .forgejo/workflows/gate-builder.yml
   workflow_dispatch:
 
@@ -42,9 +42,10 @@ jobs:
           echo "$CI_KUBECONFIG" | base64 -d > "$RUNNER_TEMP/kubeconfig"
           export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
 
-          # MUST stay identical to the computation in test.yml, or the gate never finds the image.
-          base=$(docker buildx imagetools inspect rust:1-bookworm --format '{{.Manifest.Digest}}')
-          image="harbor.vn.linuxguru.net/library/ellmephant-gate-builder:gate-$({ cat Cargo.toml Cargo.lock Dockerfile.test Dockerfile.gate-builder .forgejo/workflows/gate-builder.yml; printf '%s' "$base"; } | sha256sum | cut -c1-8)"
+          # MUST stay identical to the computation in .forgejo/scripts/gate.sh, or the gate never
+          # finds the image.
+          base=$(docker buildx imagetools inspect harbor.vn.linuxguru.net/dockerhub/library/rust:1-bookworm --format '{{.Manifest.Digest}}')
+          image="harbor.vn.linuxguru.net/library/ellmephant-gate-builder:gate-$({ cat Cargo.toml Cargo.lock Dockerfile.gate-builder Dockerfile.gate .forgejo/workflows/gate-builder.yml; printf '%s' "$base"; } | sha256sum | cut -c1-8)"
 
           # Idempotent: a push that changes nothing about the dependency set rebuilds nothing.
           if docker buildx imagetools inspect "$image" > /dev/null 2>&1; then

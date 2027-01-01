@@ -47,27 +47,20 @@ Everything runs on **Forgejo** (`git.vn.linuxguru.net`) from
 describe - `ci.yml`, `docker-release.yml`, `chart-release.yml` - were deleted in `6b16f5b`, so
 every path and claim that mentioned them was stale.
 
-- **`.forgejo/workflows/publish-dev.yml`** - fires on a push to `dev`, a **pull request**, and manual
-  dispatch. It has two jobs: **`test`** (the gate) and **`publish`**.
-  - **`test`** builds `Dockerfile.test`: `cargo fmt --all --check`, `cargo clippy --all-targets
-    --all-features -- -D warnings`, `cargo test --locked`, `cargo test --locked
-    --no-default-features` - one cargo step at a time. It is a docker **build**, not a run: the
-    runner image (`catthehacker/ubuntu:act-22.04`) carries the docker CLI and **no cargo**, so a
-    container is the only way to get a toolchain, and `docker build` is the path this repository
-    already depends on. It is standalone (`FROM rust:1-bookworm`, no Harbor, no secrets), so it
-    behaves identically on a `dev` push and on a pull request - including one that cannot read the
-    private registry. `target/` is a **cache mount**, not a layer, so the throwaway image stays the
-    size of the toolchain instead of ~3 GB of build artifacts.
-  - **`publish`** builds the runtime image (amd64) and pushes it to **private Harbor** as `edge` +
-    `sha-<commit>`. It **needs `test`** and is **skipped on a pull request**: a PR gets the gate as a
-    status and publishes nothing, and a push to `dev` cannot move `edge` from code that does not
-    pass. Every push to `dev` republishes `edge`. See [Publishing](#publishing).
+- **`.forgejo/workflows/test.yml`** - the **pull-request gate**. One `ci-builds` build pod runs
+  `.forgejo/scripts/gate.sh`: it builds `Dockerfile.gate` (FROM the shared `gate-builder` dependency
+  image when present, else the Rust base image), runs `cargo fmt --check` + `cargo clippy -D
+  warnings` in it, then runs `cargo test --locked` and `cargo test --locked --no-default-features` in
+  the same image. Steps are sequential; the first failure fails the gate. No image is pushed.
+- **`.forgejo/workflows/publish-dev.yml`** - fires on a push to `dev` (and manual dispatch). The
+  same sequential gate runs first as a step in the publish job; only if it passes does the job build
+  the runtime image (amd64) and push it to Harbor as `edge`, `sha-<commit>` and the dev version tag.
+  A red gate stops the job before any tag moves. See [Publishing](#publishing).
 - **`.forgejo/workflows/publish.yml`** - fires on a push to `main`, a `v*` tag, or manual dispatch.
-  The **release** path: reads the version from `Cargo.toml`, builds the image once and tags it
-  `1.1.0` / `1.1` / `1` / `latest` (a pre-release gets only its own tag), pushes all of them to
-  Harbor **and** GHCR, then packages the chart and pushes that to both. It replaced the old
-  `.githooks/post-commit` hook, which built with podman on whichever developer machine happened to be
-  awake.
+  It runs the same gate first, then the **release** path: reads the version from `Cargo.toml`,
+  promotes the dev build (or builds a hotfix), tags `<version>` / `latest`, and packages/pushes the
+  chart. It replaced the old `.githooks/post-commit` hook, which built with podman on whichever
+  developer machine happened to be awake.
   - **A workflow only runs from the branch it is pushed to** (Forgejo reads it from that branch), so
     `publish-dev.yml` runs from `dev` and `publish.yml` from `main`. A change to the release workflow
     publishes nothing until it reaches `main` - and then that push is a release. `workflow_dispatch`
@@ -75,8 +68,7 @@ every path and claim that mentioned them was stale.
 - **`.forgejo/workflows/smoke.yml`** - manual dispatch only, on `dev`. A diagnostic for the runner
   itself (does a job start, does `actions/checkout` resolve, can a job reach the Docker daemon),
   written when nothing on the instance had yet executed a job. Not a check of the code.
-- **A pull request gets the `test` gate, and nothing else.** `publish-dev.yml` runs `test` on a PR
-  and skips `publish`, so a PR shows a real status - it used to show none. **Run the gates yourself
+**Run the gates yourself
   before you push anyway**: the runner is strictly one job at a time (`capacity = 1`), so a `dev`
   push queues `test` and then `publish` behind whatever is running, and a red gate means that push
   published nothing. The same commands the gate runs:

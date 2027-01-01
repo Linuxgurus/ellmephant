@@ -2,11 +2,13 @@
 set -eu
 cd "$(dirname "$0")/../.."
 
+registry=harbor.vn.linuxguru.net
+
 builder_image() {
-  base=$(docker buildx imagetools inspect rust:1-bookworm --format '{{.Manifest.Digest}}' 2>/dev/null || true)
+  base=$(docker buildx imagetools inspect harbor.vn.linuxguru.net/dockerhub/library/rust:1-bookworm --format '{{.Manifest.Digest}}' 2>/dev/null || true)
   if [ -z "$base" ]; then return 0; fi
-  tag=$({ cat Cargo.toml Cargo.lock Dockerfile.test Dockerfile.gate-builder .forgejo/workflows/gate-builder.yml; printf '%s' "$base"; } | sha256sum | cut -c1-8)
-  ref="harbor.vn.linuxguru.net/library/ellmephant-gate-builder:gate-$tag"
+  tag=$({ cat Cargo.toml Cargo.lock Dockerfile.gate-builder Dockerfile.gate .forgejo/workflows/gate-builder.yml; printf '%s' "$base"; } | sha256sum | cut -c1-8)
+  ref="$registry/library/ellmephant-gate-builder:gate-$tag"
   if docker buildx imagetools inspect "$ref" >/dev/null 2>&1; then printf '%s' "$ref"; fi
 }
 
@@ -25,18 +27,31 @@ spec:
     spec:
       restartPolicy: Never
       containers:
-        - name: build
-          image: harbor.vn.linuxguru.net/library/ci-base:0.4.1
-          command: ["/harness/build.sh"]
+        - name: gate
+          image: "$registry/library/ci-base:0.4.1"
+          command: ["/bin/sh", "-c", 'eval "\$GATE_SCRIPT"']
           securityContext:
             privileged: true
           env:
-            - { name: REPO_URL,   value: "https://git.vn.linuxguru.net/${REPO}.git" }
-            - { name: GIT_REF,    value: "${SHA}" }
-            - { name: DOCKERFILE, value: "Dockerfile.test" }
-            - { name: IMAGE,      value: "localhost/gate:${SHA}" }
-            - { name: BUILDER,    value: "${builder}" }
-            - { name: PUSH,       value: "0" }
+            - { name: REPO_URL, value: "https://git.vn.linuxguru.net/${REPO}.git" }
+            - { name: GIT_REF,  value: "${SHA}" }
+            - { name: BUILDER,  value: "${builder}" }
+            - name: GATE_SCRIPT
+              value: |
+                set -eu
+                git clone --quiet "\$REPO_URL" /tmp/repo
+                git -C /tmp/repo fetch --quiet --depth 1 origin "\$GIT_REF"
+                git -C /tmp/repo checkout --quiet FETCH_HEAD
+                cd /tmp/repo
+                echo "== build gate image"
+                buildah build --build-arg "BUILDER=\$BUILDER" -f Dockerfile.gate -t "localhost/gate:\$GIT_REF" .
+                ctr=\$(buildah from "localhost/gate:\$GIT_REF")
+                trap 'buildah rm "\$ctr" >/dev/null 2>&1 || true' EXIT
+                echo "== lint"
+                buildah run "\$ctr" -- sh -c 'cd /src && cargo fmt --all --check && cargo clippy --all-targets --all-features -- -D warnings'
+                echo "== test"
+                buildah run "\$ctr" -- sh -c 'cd /src && cargo test --locked && cargo test --locked --no-default-features'
+                echo "== gate passed"
           resources:
             requests: { cpu: "2", memory: 2Gi }
             limits:   { cpu: "4", memory: 8Gi }
@@ -44,8 +59,10 @@ YAML
 }
 
 job_state() {
-  if [ "$(kubectl -n ci-builds get "job/$1" -o jsonpath='{.status.succeeded}' 2>/dev/null)" -ge 1 ] 2>/dev/null; then echo complete; return; fi
-  if [ "$(kubectl -n ci-builds get "job/$1" -o jsonpath='{.status.failed}' 2>/dev/null)" -ge 1 ] 2>/dev/null; then echo failed; return; fi
+  succ=$(kubectl -n ci-builds get "job/$1" -o jsonpath='{.status.succeeded}' 2>/dev/null || true)
+  if [ "${succ:-0}" -ge 1 ] 2>/dev/null; then echo complete; return; fi
+  fail=$(kubectl -n ci-builds get "job/$1" -o jsonpath='{.status.failed}' 2>/dev/null || true)
+  if [ "${fail:-0}" -ge 1 ] 2>/dev/null; then echo failed; return; fi
   kubectl -n ci-builds get "job/$1" >/dev/null 2>&1 || echo gone
 }
 
@@ -69,8 +86,8 @@ relay() {
 }
 
 builder=$(builder_image)
-echo "gate dependencies: ${builder:-none}"
-builder=${builder:-rust:1-bookworm}
+echo "gate base image: ${builder:-Harbor toolchain image (no dependency image)}"
+builder=${builder:-harbor.vn.linuxguru.net/dockerhub/library/rust:1-bookworm}
 
 job=$(create_job)
 echo "build job: $job"

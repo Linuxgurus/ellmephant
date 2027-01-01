@@ -67,8 +67,10 @@ YAML
 }
 
 job_state() {
-  if [ "$(kubectl -n ci-builds get "job/$1" -o jsonpath='{.status.succeeded}' 2>/dev/null)" -ge 1 ] 2>/dev/null; then echo complete; return; fi
-  if [ "$(kubectl -n ci-builds get "job/$1" -o jsonpath='{.status.failed}' 2>/dev/null)" -ge 1 ] 2>/dev/null; then echo failed; return; fi
+  succ=$(kubectl -n ci-builds get "job/$1" -o jsonpath='{.status.succeeded}' 2>/dev/null || true)
+  if [ "${succ:-0}" -ge 1 ] 2>/dev/null; then echo complete; return; fi
+  fail=$(kubectl -n ci-builds get "job/$1" -o jsonpath='{.status.failed}' 2>/dev/null || true)
+  if [ "${fail:-0}" -ge 1 ] 2>/dev/null; then echo failed; return; fi
   kubectl -n ci-builds get "job/$1" >/dev/null 2>&1 || echo gone
 }
 

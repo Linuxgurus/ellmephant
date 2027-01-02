@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use common::temp_store;
 use ellmephant::embed::HashEmbedder;

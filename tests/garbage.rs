@@ -1,6 +1,6 @@
 //! #253 — `memory_garbage` nominates, never acts; every number is decomposed; reading writes nothing.
 
-mod common;
+use crate::common;
 
 use common::temp_store;
 use ellmephant::db;

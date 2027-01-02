@@ -1,5 +1,5 @@
+use crate::common;
 use ellmephant::names::Pen;
-mod common;
 
 use std::sync::{Arc, Barrier};
 

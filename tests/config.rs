@@ -133,3 +133,10 @@ fn paths_hang_off_the_root_and_ensure_creates_the_layout() {
     let explicit = Paths::from_root(root);
     assert_eq!(explicit.root(), root);
 }
+
+#[path = "architecture.rs"]
+mod architecture;
+#[path = "cli.rs"]
+mod cli;
+#[path = "credential_import_roots.rs"]
+mod credential_import_roots;

@@ -1,6 +1,6 @@
 //! #255 — tag collisions and the tag-only merge.
 
-mod common;
+use crate::common;
 
 use common::temp_store;
 use ellmephant::db;

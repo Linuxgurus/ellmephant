@@ -1,6 +1,6 @@
 //! #274 — the written smart-caveman ruler, advisory on write and never a refusal.
 
-mod common;
+use crate::common;
 
 use common::temp_store;
 use ellmephant::db;

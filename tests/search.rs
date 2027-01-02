@@ -966,3 +966,22 @@ fn a_fused_listing_that_was_cut_says_so() {
     assert!(wire.contains("\"truncated\":true"), "{wire}");
     assert!(wire.contains("\"total\":5"), "{wire}");
 }
+
+#[path = "chunks.rs"]
+mod chunks;
+#[path = "fts.rs"]
+mod fts;
+#[path = "hybrid.rs"]
+mod hybrid;
+#[path = "search_probe.rs"]
+mod search_probe;
+#[path = "search_stages.rs"]
+mod search_stages;
+#[path = "usage_fields.rs"]
+mod usage_fields;
+#[path = "vec_kind_filter.rs"]
+mod vec_kind_filter;
+#[path = "vec_projection_change.rs"]
+mod vec_projection_change;
+#[path = "wire.rs"]
+mod wire;

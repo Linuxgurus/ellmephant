@@ -681,3 +681,8 @@ fn a_deleted_key_leaves_no_queue_entry() {
         "the deleted key's entry went with it"
     );
 }
+
+#[path = "reembed_no_outage.rs"]
+mod reembed_no_outage;
+#[path = "serve_wiring.rs"]
+mod serve_wiring;

@@ -1,6 +1,6 @@
+use crate::common;
 use ellmephant::names::Key;
 use ellmephant::names::Pen;
-mod common;
 
 use common::temp_store;
 use ellmephant::db;

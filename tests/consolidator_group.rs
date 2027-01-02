@@ -1,6 +1,6 @@
 //! #396 — store-side consolidator v2: neighbour pull + group consumption.
 
-mod common;
+use crate::common;
 
 use ellmephant::config::Paths;
 use ellmephant::db;

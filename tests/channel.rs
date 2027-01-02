@@ -384,3 +384,12 @@ fn history_requires_a_known_pen() {
     .expect_err("unknown pen");
     assert!(err.to_string().contains("no pen"), "{err}");
 }
+
+#[path = "channel_contract.rs"]
+mod channel_contract;
+#[path = "channel_stream.rs"]
+mod channel_stream;
+#[path = "mail.rs"]
+mod mail;
+#[path = "mail_contract.rs"]
+mod mail_contract;

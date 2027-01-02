@@ -1,5 +1,5 @@
+use crate::common;
 use ellmephant::names::{Key, Pen};
-mod common;
 
 use common::temp_store;
 use ellmephant::config::{Config, Paths};

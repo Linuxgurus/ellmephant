@@ -1153,3 +1153,14 @@ fn a_v65_store_drops_the_channel_ledger_and_seeds_a_read_position() {
     assert_eq!(read("reader2", "general"), Some(2));
     assert_eq!(read("reader2", "changes"), Some(3));
 }
+
+#[path = "migration_drop_hash.rs"]
+mod migration_drop_hash;
+#[path = "migration_links.rs"]
+mod migration_links;
+#[path = "migrations.rs"]
+mod migrations;
+#[path = "project_memory_migration.rs"]
+mod project_memory_migration;
+#[path = "record.rs"]
+mod record;

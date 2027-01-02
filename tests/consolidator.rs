@@ -1114,3 +1114,12 @@ mod http_tests {
         assert!(body.contains("target-note"), "{body}");
     }
 }
+
+#[path = "claims.rs"]
+mod claims;
+#[path = "consolidator_group.rs"]
+mod consolidator_group;
+#[path = "consolidator_merge_split.rs"]
+mod consolidator_merge_split;
+#[path = "dupes.rs"]
+mod dupes;

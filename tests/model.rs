@@ -1,3 +1,4 @@
+mod common;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -317,3 +318,6 @@ fn real_fetch_of_qwen3_embedding() {
     assert!(manifest.is_complete(&out, model::REQUIRED_FILES));
     assert!(model::verify(&spec).unwrap().is_empty());
 }
+
+#[path = "embed.rs"]
+mod embed;

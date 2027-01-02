@@ -295,3 +295,32 @@ fn upsert_preserves_counters() {
     assert_eq!(got.title, "A2");
     assert_eq!((got.visits, got.times_useful), (1, 1));
 }
+
+#[path = "append.rs"]
+mod append;
+#[path = "fold.rs"]
+mod fold;
+#[path = "forget.rs"]
+mod forget;
+#[path = "from_record.rs"]
+mod from_record;
+#[path = "links.rs"]
+mod links;
+#[path = "memory_diff.rs"]
+mod memory_diff;
+#[path = "merge.rs"]
+mod merge;
+#[path = "occurrence_key.rs"]
+mod occurrence_key;
+#[path = "provenance.rs"]
+mod provenance;
+#[path = "rename.rs"]
+mod rename;
+#[path = "shape.rs"]
+mod shape;
+#[path = "snapshot.rs"]
+mod snapshot;
+#[path = "version_cas.rs"]
+mod version_cas;
+#[path = "versions.rs"]
+mod versions;

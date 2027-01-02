@@ -1,7 +1,7 @@
 use ellmephant::db;
 use rusqlite::Connection;
 
-mod common;
+use crate::common;
 
 fn columns(conn: &Connection, table: &str) -> Vec<String> {
     let mut stmt = conn

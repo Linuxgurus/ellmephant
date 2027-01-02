@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use ellmephant::db;
 use ellmephant::embed::{HashEmbedder, VecSpec};

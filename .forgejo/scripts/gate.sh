@@ -44,7 +44,7 @@ spec:
                 git -C /tmp/repo checkout --quiet FETCH_HEAD
                 cd /tmp/repo
                 echo "== build gate image"
-                buildah build --build-arg "BUILDER=\$BUILDER" -f Dockerfile.gate -t "localhost/gate:\$GIT_REF" .
+                buildah build --layers=false --build-arg "BUILDER=\$BUILDER" -f Dockerfile.gate -t "localhost/gate:\$GIT_REF" .
                 ctr=\$(buildah from "localhost/gate:\$GIT_REF")
                 trap 'buildah rm "\$ctr" >/dev/null 2>&1 || true' EXIT
                 echo "== lint"

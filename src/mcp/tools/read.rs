@@ -348,6 +348,33 @@ impl MemoryServer {
     }
 
     #[tool(
+        name = "hygiene_index",
+        description = "Derived hygiene REGISTRY — one row per live memory tagged `hygiene-type`: `type`, `key`, `cost` (from `hygiene-cost-<level>`), `state` (`live`, `wip` from `WIP: DO NOT FOLLOW YET`, `declined` from `DECLINED`/`REOPEN`, `placeholder` from `PLACEHOLDER`), `last_run` (newest date among live rows tagged `hygiene-run:<type>`; null when none exist), `open_triggers` (live rows carrying `needs-<type>` or `needs-<key>`, with their keys), `next_action`, and `suspect` (true when a declined type has a run record, open trigger, or explicit met REOPEN marker). Read-only and derived at call time: adding a type is a memory write with `hygiene-type` plus its cost tag; deleting every run record empties `last_run`. A run record carries `hygiene-run:<type>` and is written even for an empty pass. Scope: every live memory is readable (no private tier), so every reader sees the whole registry.",
+        annotations(
+            title = "Hygiene registry",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn hygiene_index(
+        &self,
+        _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+        Parameters(_): Parameters<ListParams>,
+    ) -> std::result::Result<String, String> {
+        let report = self
+            .with_read("hygiene_index", |s| s.hygiene_index())
+            .await?;
+        tracing::info!(
+            tool = "hygiene_index",
+            types = report.rows.len(),
+            "hygiene registry"
+        );
+        crate::wire::hygiene::to_wire_json(&report).map_err(|e| e.to_string())
+    }
+
+    #[tool(
         name = "memory_stats",
         description = "Read-only digest of the whole store — counts, size, tag/link shape, top tags, usage (`visits`/`times_useful`), top useful, **top connected** (`top_connected`: the top 10 keys by undirected degree — distinct live neighbours across both link columns — with `connected_total` the sum of degrees, `connected_tail` below the cut, and `connected_distribution` buckets `zero`/`one`/`two_to_five`/`six_plus`; `top_connected` sums + `connected_tail` = `connected_total` = 2*edges), age, and the ENCODE QUEUE (`encode_pending` documents still owing a vector, `encode_failed` those the encoder gave up on, `encode_oldest_s` how long the oldest has waited; `short_term_pending` unencoded short-term rows that are not expired, `short_term_oldest_unencoded_age_s` how long the oldest such row has waited, `null` when none are pending). A non-empty `encode_pending` is normal — a write schedules its document and returns; a growing `encode_oldest_s` means the worker is not keeping up. ★ Links are undirected judged edges: `edges` counts rows with both ends live, split into `legacy_edges` (migrated unjudged `[[link]]` pairs) and `judged_edges` (precision denominator). `linked`/`orphans` follow the edge table PLUS the target deadline: an edge to an expired target does NOT count (the row is an orphan); `memory_health.woven` and `linked` count the same set, so `linked_not_woven` is 0. Read `edges_definition`/`linked_definition`/`orphans_definition` in the reply.",
         annotations(

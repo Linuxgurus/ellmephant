@@ -302,6 +302,32 @@ pub(super) fn health_text(h: &store::health::Health) -> String {
     out
 }
 
+pub(super) fn hygiene_text(report: &store::hygiene::Report) -> String {
+    let mut out = format!(
+        "hygiene registry — {} type(s); {}\n",
+        report.rows.len(),
+        report.scope_note
+    );
+    out.push_str(&format!(
+        "  {:<18} {:<9} {:<12} {:<12} {:<6} {}\n",
+        "type", "cost", "state", "last run", "open", "next action"
+    ));
+    for row in &report.rows {
+        let cost = row.cost.as_deref().unwrap_or("-");
+        let last_run = row.last_run.as_deref().unwrap_or("-");
+        let state = if row.suspect {
+            format!("{} SUSPECT", row.state)
+        } else {
+            row.state.to_string()
+        };
+        out.push_str(&format!(
+            "  {:<18} {:<9} {:<12} {:<12} {:<6} {}\n",
+            row.kind, cost, state, last_run, row.open_triggers, row.next_action
+        ));
+    }
+    out
+}
+
 pub(super) fn memory_text(mem: &store::Memory) -> String {
     let mut out = format!("{}\n", mem.key);
     out.push_str(&format!("  {:<8}{}\n", "title", mem.title));

@@ -289,6 +289,30 @@ fn garbage_args(p: &Params) -> Result<crate::store::garbage::Args, String> {
     })
 }
 
+pub async fn hygiene_index(
+    server: Server,
+    _caller: crate::identity::Caller,
+    RawQuery(raw): RawQuery,
+) -> ApiResult<Response> {
+    let params = Params::parse(raw.as_deref());
+    let json = params.json();
+    match server
+        .with_read("hygiene_index", move |s| s.hygiene_index())
+        .await
+    {
+        Ok(index) => present(
+            StatusCode::OK,
+            json,
+            &report(
+                index,
+                |r| crate::wire::hygiene::to_wire_json(r).unwrap_or_default(),
+                hygiene_text,
+            ),
+        ),
+        Err(e) => Err(ApiError::store(json, e)),
+    }
+}
+
 pub async fn dupes(
     server: Server,
     _caller: crate::identity::Caller,

@@ -14,6 +14,7 @@ pub mod encode;
 pub mod expire;
 pub mod garbage;
 pub mod health;
+pub mod hygiene;
 pub mod key;
 pub mod kind;
 pub mod links;

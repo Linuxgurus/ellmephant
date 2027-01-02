@@ -1,5 +1,6 @@
 pub mod dupes;
 pub mod garbage;
+pub mod hygiene;
 pub mod search;
 
 use serde::Serialize;

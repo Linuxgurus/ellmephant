@@ -152,6 +152,11 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/hygiene",
+        tool: "hygiene_index",
+    },
+    Route {
+        method: "GET",
         path: "/dupes",
         tool: "memory_dupes",
     },

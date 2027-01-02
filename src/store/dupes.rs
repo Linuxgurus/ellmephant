@@ -4,7 +4,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::error::Result;
-use crate::index::vec::{self, Knn};
+use crate::index::vec;
 
 mod facts;
 mod signals;
@@ -12,8 +12,6 @@ use self::facts::*;
 use self::signals::pair_signals;
 
 pub const DEFAULT_MAX_DISTANCE: f32 = 0.05;
-
-const NEIGHBOURS: usize = 3;
 
 const DUPLICATE_OVERLAP: f64 = 0.85;
 
@@ -79,6 +77,25 @@ pub fn find(conn: &Connection, max_distance: f32, limit: usize) -> Result<Vec<Du
     Ok(find_with_facts(conn, max_distance, limit)?.0)
 }
 
+struct ActiveChunk<'a> {
+    id: i64,
+    vector: &'a [f32],
+    norm: f32,
+}
+
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let (a_chunks, a_tail) = a.as_chunks::<8>();
+    let (b_chunks, b_tail) = b.as_chunks::<8>();
+    let mut sums = [0.0f32; 8];
+    for (x, y) in a_chunks.iter().zip(b_chunks) {
+        for k in 0..8 {
+            sums[k] += x[k] * y[k];
+        }
+    }
+    let tail: f32 = a_tail.iter().zip(b_tail).map(|(x, y)| x * y).sum();
+    sums.iter().sum::<f32>() + tail
+}
+
 fn find_with_facts(
     conn: &Connection,
     max_distance: f32,
@@ -99,33 +116,40 @@ fn find_with_facts(
             rows.into_values().map(|f| (f.key.clone(), f)).collect(),
         ));
     }
-    let k = (NEIGHBOURS + 1).saturating_mul(8).min(total_chunks).max(2);
+    let active: Vec<ActiveChunk<'_>> = chunks
+        .iter()
+        .filter(|(id, _)| rows.contains_key(id))
+        .map(|(id, vector)| {
+            let norm = dot(vector, vector).sqrt();
+            ActiveChunk {
+                id: *id,
+                vector,
+                norm,
+            }
+        })
+        .collect();
+    let floor = (1.0 - max_distance) - 1e-3;
     let mut best_pairs: HashMap<(i64, i64), f32> = HashMap::new();
-    for (id, vector) in &chunks {
-        if !rows.contains_key(id) {
-            continue;
-        }
-        let hits = vec::knn_chunks_each(
-            conn,
-            vector,
-            &Knn {
-                k,
-                max_distance: Some(max_distance),
-            },
-            Some("memory"),
-        )?;
-        for (other, distance) in hits {
-            if other == *id || distance > max_distance {
+    for i in 0..active.len() {
+        let a = &active[i];
+        for b in &active[i + 1..] {
+            if a.id == b.id {
                 continue;
             }
-            let (lo, hi) = if *id < other {
-                (*id, other)
+            let denom = a.norm * b.norm;
+            let dot = dot(a.vector, b.vector);
+            if dot < floor * denom {
+                continue;
+            }
+            let distance = 1.0 - dot / denom;
+            if distance.is_nan() || distance > max_distance {
+                continue;
+            }
+            let (lo, hi) = if a.id < b.id {
+                (a.id, b.id)
             } else {
-                (other, *id)
+                (b.id, a.id)
             };
-            if !rows.contains_key(&lo) || !rows.contains_key(&hi) {
-                continue;
-            }
             let entry = best_pairs.entry((lo, hi)).or_insert(distance);
             if distance < *entry {
                 *entry = distance;

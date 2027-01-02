@@ -3,6 +3,7 @@ name = "ellmephant"
 version = "1.4.2"
 edition = "2024"
 rust-version = "1.88"
+autotests = false
 description = "Single-binary, SQLite-backed long-term memory for AI agents"
 license = "MIT"
 repository = "https://github.com/jdblack/ellmephant"
@@ -22,6 +23,54 @@ path = "src/lib.rs"
 [[bin]]
 name = "ellmephant"
 path = "src/main.rs"
+
+[[test]]
+name = "bench"
+path = "tests/bench.rs"
+
+[[test]]
+name = "channel"
+path = "tests/channel.rs"
+
+[[test]]
+name = "config"
+path = "tests/config.rs"
+
+[[test]]
+name = "consolidator"
+path = "tests/consolidator.rs"
+
+[[test]]
+name = "db"
+path = "tests/db.rs"
+
+[[test]]
+name = "encode_worker"
+path = "tests/encode_worker.rs"
+
+[[test]]
+name = "http"
+path = "tests/http.rs"
+
+[[test]]
+name = "maintain"
+path = "tests/maintain.rs"
+
+[[test]]
+name = "model"
+path = "tests/model.rs"
+
+[[test]]
+name = "search"
+path = "tests/search.rs"
+
+[[test]]
+name = "short_term"
+path = "tests/short_term.rs"
+
+[[test]]
+name = "store"
+path = "tests/store.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }

@@ -644,3 +644,18 @@ fn deleting_chunks_twice_is_safe() {
     );
     assert_eq!(vec::chunk_count(&conn).unwrap(), 0);
 }
+
+#[path = "expiry.rs"]
+mod expiry;
+#[path = "garbage.rs"]
+mod garbage;
+#[path = "health.rs"]
+mod health;
+#[path = "protected.rs"]
+mod protected;
+#[path = "stats.rs"]
+mod stats;
+#[path = "style.rs"]
+mod style;
+#[path = "tags_audit.rs"]
+mod tags_audit;

@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use ellmephant::config::Paths;
 use ellmephant::db;

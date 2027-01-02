@@ -1,7 +1,7 @@
 //! #258 — `from_record`: the promoter's stamp on a memory row.
 use ellmephant::names::{Key, Pen};
 
-mod common;
+use crate::common;
 
 use common::temp_store;
 use ellmephant::db;

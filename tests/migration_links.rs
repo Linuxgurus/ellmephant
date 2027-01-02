@@ -1,6 +1,6 @@
 //! #523 — one-off migration from prose `[[key]]` tokens to judged undirected edges.
 
-mod common;
+use crate::common;
 
 use common::temp_store;
 use ellmephant::db;

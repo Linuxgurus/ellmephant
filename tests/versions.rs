@@ -1,5 +1,5 @@
+use crate::common;
 use ellmephant::names::{Key, Pen};
-mod common;
 
 use common::{count, temp_store};
 use ellmephant::embed::HashEmbedder;

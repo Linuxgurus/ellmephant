@@ -1,6 +1,7 @@
 //! #391 — the short-term memory queue schema: short_term, short_term_discard, and their word indexes.
 //! remember() writes here; the consolidator (soma/brain) reads it. No behaviour lives in this schema.
 
+mod common;
 use ellmephant::config::Paths;
 use ellmephant::db;
 use rusqlite::Connection;
@@ -263,3 +264,14 @@ fn a_discard_text_update_reindexes() {
     assert!(discard_matches(&conn, "discarded").is_empty());
     assert_eq!(discard_matches(&conn, "corrected"), vec![did]);
 }
+
+#[path = "memory_search_short_term.rs"]
+mod memory_search_short_term;
+#[path = "remember.rs"]
+mod remember;
+#[path = "reminisce.rs"]
+mod reminisce;
+#[path = "short_term_report.rs"]
+mod short_term_report;
+#[path = "short_term_vec.rs"]
+mod short_term_vec;

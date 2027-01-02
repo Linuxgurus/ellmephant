@@ -1,7 +1,7 @@
 //! #273 — usage and degree are readable through `memory_search`, both as fields and as
 //! predicates, and reading them does not write to `visits`.
 
-mod common;
+use crate::common;
 
 use common::temp_store;
 use ellmephant::db;

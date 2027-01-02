@@ -1,7 +1,7 @@
 //! #256 — `memory_rename`: one transaction, same authority as delete, links/preload follow.
 use ellmephant::names::Key;
 
-mod common;
+use crate::common;
 
 use common::temp_store;
 use ellmephant::db;

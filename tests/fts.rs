@@ -1,5 +1,5 @@
+use crate::common;
 use ellmephant::names::Key;
-mod common;
 
 use common::temp_store;
 use ellmephant::db;

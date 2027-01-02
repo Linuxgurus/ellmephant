@@ -1,3 +1,4 @@
+mod common;
 use ellmephant::names::Key;
 use ellmephant::names::Pen;
 use std::sync::{Arc, Mutex};
@@ -2841,3 +2842,16 @@ async fn tool_sets_is_served_over_http_and_core_carries_the_default_doors() {
     assert!(doc["sets"]["channels"].as_array().is_some(), "{doc}");
     assert!(doc["notes"]["channels"].as_str().is_some(), "{doc}");
 }
+
+#[path = "authority_contract.rs"]
+mod authority_contract;
+#[path = "create_no_embed.rs"]
+mod create_no_embed;
+#[path = "credential.rs"]
+mod credential;
+#[path = "credential_import.rs"]
+mod credential_import;
+#[path = "mcp.rs"]
+mod mcp;
+#[path = "pen_authority.rs"]
+mod pen_authority;

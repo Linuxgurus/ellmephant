@@ -2,7 +2,7 @@ use ellmephant::embed::HashEmbedder;
 use ellmephant::names::{Key, Pen};
 use ellmephant::store::{self, Memory};
 
-mod common;
+use crate::common;
 use common::temp_store;
 
 const DIM: usize = 8;

@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use common::{count, temp_store};
 use ellmephant::db;

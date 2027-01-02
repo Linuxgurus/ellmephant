@@ -396,6 +396,10 @@ impl Session {
         store::health::compute(&self.conn)
     }
 
+    pub fn hygiene_index(&self) -> Result<store::hygiene::Report> {
+        store::hygiene::compute(&self.conn)
+    }
+
     pub fn garbage(&self, args: &store::garbage::Args) -> Result<store::garbage::Report> {
         store::garbage::find(&self.conn, args)
     }

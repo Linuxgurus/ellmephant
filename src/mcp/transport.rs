@@ -122,6 +122,7 @@ fn routes(
         .route("/bootstrap", axum::routing::get(surface::bootstrap))
         .route("/stats", axum::routing::get(surface::stats))
         .route("/memory-health", axum::routing::get(surface::memory_health))
+        .route("/hygiene", axum::routing::get(surface::hygiene_index))
         .route(
             "/history",
             axum::routing::get(surface::history).delete(surface::history_erase),

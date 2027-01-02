@@ -38,6 +38,7 @@ wrappers over the same `Session`. This adds a door; it does not move one.
 | `GET /metrics` | Prometheus text exposition of the same probe (build info, readiness, store counts, encode queues, snapshot age) | **implemented** |
 | `GET /bootstrap` | the boot payload in one read | **implemented** |
 | `GET /stats`, `GET /dupes` | the read surfaces | **implemented** |
+| `GET /hygiene` | the derived hygiene registry: one row per `hygiene-type` with cost, state, last run, open triggers and next action | **implemented** |
 | `GET /memory/{key}` | one memory, body included, plus its undirected `links` | **implemented** |
 | `GET /search?q=&k=&tag=` | the query surface; matching unfiled short-term items ride in `short_term` marked `provisional: true` | **implemented** |
 | `GET /reminisce?query=&limit=&k=` | short-term first, marked provisional | **implemented** |
@@ -147,6 +148,7 @@ becomes a compatibility shim for clients that speak it rather than a dependency 
 | `memory_unrelate` | `POST /memory/unrelate` | **implemented** |
 | `memory_upvote` | `POST /memory/{key}/upvote` | **implemented** |
 | `memory_stats` | `GET /stats` | **implemented** |
+| `hygiene_index` | `GET /hygiene` | **implemented** |
 | `memory_dupes` | `GET /dupes` | **implemented** |
 | `memory_garbage` | `GET /garbage` | **implemented** |
 | `memory_reembed` | `POST /reembed` | **implemented** — QUEUES (`{queued: N}`); the worker does the work |
